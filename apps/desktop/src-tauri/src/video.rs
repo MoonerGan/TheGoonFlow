@@ -291,6 +291,9 @@ fn finish_store(
         if !media::put_video(&opened.conn, item_id, mime, bytes) {
             return Err("could not write the video into the vault".into());
         }
+        // #76 S7: the file the bytes came from names its own extension, and `ext:`
+        // reads the tag rather than re-guessing a suffix at query time.
+        crate::ingest::note_extension_tag(&opened.conn, item_id, Some(origin), Some(bytes));
     }
     let mut report = VideoStoreReport {
         stored_bytes: bytes.len() as u64,

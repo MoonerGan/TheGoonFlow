@@ -401,6 +401,12 @@ pub fn classify(url: &str) -> Option<SiteRef> {
 #[derive(Debug, Default)]
 pub struct Meta {
     pub title: Option<String>,
+    /// What the **file** calls itself: the last path segment of a `sources.url`, a
+    /// `file:///` path, or a local file's own name (a full url works equally well —
+    /// the extraction strips the rest). #76 stage S7: this is where the `extension`
+    /// tag comes from, and `ext:` reads that tag, so nothing about a query is left
+    /// to re-guessing a suffix later.
+    pub file_name: Option<String>,
     /// original bytes to store inside the vault (images only — videos stay as links)
     pub store_bytes: Option<Vec<u8>>,
     /// bytes used to generate the thumbnail (may differ from the stored original)
@@ -1845,6 +1851,7 @@ async fn direct_media(
     let kind = media_ext(&host_of(url).1).ok_or("not a recognizable media file")?;
     if kind == "video" {
         return Ok(Meta {
+            file_name: Some(url.to_string()),
             note: Some("video — kept as link (videos stay outside the encrypted DB)".into()),
             ..Default::default()
         });
@@ -1873,7 +1880,12 @@ async fn direct_media(
     // answers an HTML error page at status 200. Unusable bodies are never stored
     // and never handed to the thumbnailer, and the note says what happened.
     let size = bytes.len();
-    let mut meta = Meta::default();
+    // The url is the only name this path has for the file, and `extension_of` strips
+    // the query a CDN appends (`…/4444.jpg?9000003` is a jpg whatever the host says).
+    let mut meta = Meta {
+        file_name: Some(url.to_string()),
+        ..Default::default()
+    };
     let Some(mime) = store_bytes_in(&mut meta, bytes, media::MAX_MEDIA_BYTES) else {
         if meta.note.is_none() {
             meta.note = Some("direct file link — the host's bytes were not storable art".into());
@@ -2028,10 +2040,18 @@ fn is_drive_path(s: &str) -> bool {
 
 /// file:/// URL → read from disk. Images get stored+thumbnailed; videos stay
 /// as path links (opening uses the OS handler).
-pub fn local_file(url: &str) -> Result<Meta, String> {
-    let rest = url.strip_prefix("file://").ok_or("not a file url")?;
+/// A `file:///` source url back into a path on this machine. Public because the
+/// facts job (#78) stats and reads those files, and this is the same decoding
+/// [`local_file`] uses: the url is how the vault remembers a path, so the path it
+/// turns back into has to come from one rule, not two.
+pub fn file_url_path(url: &str) -> Option<std::path::PathBuf> {
+    let rest = url.strip_prefix("file://")?;
     let decoded = percent_decode(rest.split('?').next().unwrap_or(rest));
-    let path = local_path(&decoded)?;
+    local_path(&decoded).ok()
+}
+
+pub fn local_file(url: &str) -> Result<Meta, String> {
+    let path = file_url_path(url).ok_or("not a file url")?;
     if !path.is_file() {
         return Err("local file is not reachable right now".into());
     }
@@ -2043,6 +2063,7 @@ pub fn local_file(url: &str) -> Result<Meta, String> {
     if kind == "video" {
         return Ok(Meta {
             title: Some(stem),
+            file_name: Some(path.to_string_lossy().to_string()),
             note: Some("video on disk — open from the item's source link".into()),
             ..Default::default()
         });
@@ -2050,6 +2071,7 @@ pub fn local_file(url: &str) -> Result<Meta, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("cannot read local file: {e}"))?;
     let mut m = Meta {
         title: Some(stem),
+        file_name: Some(path.to_string_lossy().to_string()),
         ..Default::default()
     };
     // #50: even for a file the user pointed at, the type we store is the type the
@@ -2200,6 +2222,9 @@ pub async fn clip(state: &Core, url: String) -> Result<ClipReport, String> {
     db::insert_item(conn, &item).map_err(|e| e.to_string())?;
     db::insert_source(conn, &id, &s.site, &url, s.remote_id.as_deref(), Some(&now))
         .map_err(|e| e.to_string())?;
+    // #76 S7: a direct file link names its own file, and the stored bytes carry a
+    // mime; a post page names nothing, which is why the fallback exists.
+    note_extension_tag(conn, &id, Some(&url), meta.store_bytes.as_deref());
 
     let mut stored_image = false;
     if let Some(bytes) = &meta.store_bytes {
@@ -2391,6 +2416,37 @@ pub async fn check_updates(state: &Core, job: &JobHandle) -> Result<UpdateReport
 /// Apply a fetched [`Meta`] onto an existing item: stored image, thumbnail,
 /// tags, and — only where the current title is a placeholder — title/version.
 /// Returns `(thumbnail, tags_added, title_updated)`.
+/// Record what the file calls itself, as an `extension` tag (#76 stage S7).
+///
+/// Two answers, in order of trust: the name the file carries (a `sources.url`, a
+/// `file:///` path, a path on disk), and the mime of bytes the vault now holds —
+/// that mime is sniffed **from the bytes**, never from what a url's suffix looks
+/// like, which is the rule #50 established. Neither answering is a normal state,
+/// not a failure to hide: an item with no extension tag simply does not match
+/// `ext:…`, and does not match `-ext:…` either, until the facts job's backfill
+/// sweeps it (the same honesty as an un-measured size).
+pub fn note_extension_tag(
+    conn: &rusqlite::Connection,
+    item_id: &str,
+    name: Option<&str>,
+    stored: Option<&[u8]>,
+) {
+    if let Some(name) = name {
+        if let Ok(Some(_)) = db::set_item_extension_tag(conn, item_id, name) {
+            return;
+        }
+    }
+    let mime = stored
+        .and_then(goon_core::media::detect_mime)
+        .or_else(|| stored.and_then(goon_core::media::detect_video_mime));
+    let Some(ext) = mime.and_then(goon_core::media::mime_extension) else {
+        return;
+    };
+    if let Ok(tag) = db::tag_get_or_create_site(conn, "", ext, db::TYPE_EXTENSION) {
+        let _ = db::link_item_tag(conn, item_id, tag);
+    }
+}
+
 pub fn apply_meta(
     conn: &rusqlite::Connection,
     item_id: &str,
@@ -2404,6 +2460,15 @@ pub fn apply_meta(
     if let Some(bytes) = &meta.thumb_bytes {
         thumb = media::put_thumbnail(conn, item_id, bytes);
     }
+    // #76 S7: every enrich path lands here, so this is where a fetched item learns
+    // its own file name; the stored bytes' mime is the fallback for the item whose
+    // source names a page rather than a file.
+    note_extension_tag(
+        conn,
+        item_id,
+        meta.file_name.as_deref(),
+        meta.store_bytes.as_deref(),
+    );
     let mut tags = 0usize;
     for t in meta.tags.iter().take(40) {
         if db::add_item_tag(conn, item_id, t, db::TYPE_CONTENT).is_ok() {
@@ -3992,6 +4057,7 @@ mod tests {
         .await
         .unwrap_or_else(|e| Meta {
             title: None,
+            file_name: None,
             store_bytes: None,
             thumb_bytes: None,
             images: Vec::new(),

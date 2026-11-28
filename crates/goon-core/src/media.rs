@@ -424,6 +424,36 @@ pub fn video_mime(ext: &str) -> Option<&'static str> {
     })
 }
 
+/// Mime → the extension that mime's files are spelled with. This is the direction
+/// the **extension backfill** needs (#76 stage S7): the vault holds bytes whose own
+/// magic said `image/jpeg`, and the item's source url names no file at all, so the
+/// mime is the only honest answer available — and it is a weaker answer than a real
+/// file name, which is why the backfill asks the url first.
+///
+/// `image/jpeg` answers `jpg`, not `jpeg`: the tag mirrors what files are called, and
+/// `ext:jpg`/`ext:jpeg` both work as queries because the parser folds them (S2). A
+/// mime with no single obvious spelling (`application/octet-stream`, `video/mpeg`)
+/// answers `None` rather than guessing one.
+pub fn mime_extension(mime: &str) -> Option<&'static str> {
+    Some(match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        "image/avif" => "avif",
+        "image/heif" => "heif",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "video/quicktime" => "mov",
+        "video/x-msvideo" => "avi",
+        "video/x-ms-wmv" => "wmv",
+        "video/x-flv" => "flv",
+        _ => return None,
+    })
+}
+
 /// Store the video bytes as the item's single `video` row (deduped by hash).
 /// The mime that gets **recorded** is the one the bytes show (#46/#50); the
 /// caller's mime — usually read off a file name or URL suffix — is only the

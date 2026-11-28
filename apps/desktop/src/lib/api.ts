@@ -80,13 +80,6 @@ export type ItemDetail = {
   tags: TagOnItem[];
 };
 
-export type TagCount = {
-  id: number;
-  name: string;
-  typeKey: string;
-  count: number;
-};
-
 export type ThumbPayload = { id: string; mime: string; data: string };
 
 export type GameImportReport = {
@@ -307,6 +300,51 @@ export const filterSuggest = (view: QueryView, text: string, limit = 12) =>
  *  badge under another name, and a facet badge above a filtered grid is the bug this card
  *  exists to end. */
 
+// ---------- the facts job (#76 stage S7, #78) ----------
+/** The two questions the *Measure my files* button asks, kept as **two fields** on
+ *  purpose: "this vault has rows nobody has read yet" and "a measurement is running
+ *  right now" are different sentences, and a label that prints one of them for both
+ *  is the lie invariant 27 is about. Neither is a count — the backend answers each
+ *  with a `LIMIT 1` existence probe, so a library of any size answers in one read. */
+export type FactsStatus = { pending: boolean; running: boolean };
+export const factsStatus = () => invoke<FactsStatus>("facts_status");
+
+/** One run of the facts job: the row counts it earned, the refusal reasons it found,
+ *  and `summaryText`, the sentence the activity strip shows. The command refuses a
+ *  second concurrent run with its own sentence, which is why the button calls this
+ *  without asking first. */
+export type FactsReport = {
+  mediaRows: number;
+  mediaPixels: number;
+  mediaMotion: number;
+  mediaVideos: number;
+  mediaDurations: number;
+  mediaSilent: number;
+  diskRows: number;
+  diskMeasured: number;
+  diskChanged: number;
+  diskGone: number;
+  linkRows: number;
+  linkMeasured: number;
+  linkRefused: number;
+  extFromUrl: number;
+  extFromMime: number;
+  extFromPath: number;
+  extIgnorant: number;
+  stopped: boolean;
+  elapsedMs: number;
+  refusals: string[];
+  errors: string[];
+  /** Where the wall-clock went, per pass, so a long run says which of its four
+   *  things was slow. */
+  storedMs: number;
+  diskMs: number;
+  linkMs: number;
+  tagsMs: number;
+  summaryText: string;
+};
+export const measureFiles = () => invoke<FactsReport>("measure_files");
+
 export const siteStats = (kind?: string) =>
   invoke<SiteCount[]>("site_stats", { kind: kind ?? null });
 
@@ -394,10 +432,12 @@ export type StorePictureReport = {
   tile: boolean;
   note: string | null;
 };
+/** There is no unscoped `top_tags` command any more (#76 ruling 1): a tag list that
+ *  ignores the current query shows counts the page cannot agree with, so the only
+ *  survivor is the query-scoped one the sidebar uses. Nothing here may re-add a
+ *  binding to a command that no longer exists. */
 export const storeSourceImage = (itemId: string, url: string) =>
   invoke<StorePictureReport>("store_source_image", { itemId, url });
-export const topTags = (limit = 40, kind?: "game" | "media") =>
-  invoke<TagCount[]>("top_tags", { limit, kind: kind ?? null });
 /** `site` records **who spells this tag** (schema v10): the site slug that uses
  *  that exact name, so `tags.site` is real provenance rather than a guess
  *  (invariant 21). Omit it for a tag you typed yourself, whose provenance is

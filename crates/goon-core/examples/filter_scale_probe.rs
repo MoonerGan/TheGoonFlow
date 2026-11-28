@@ -59,6 +59,10 @@ const QUERIES: &[&str] = &[
     "type:video length>2m -stored:vault",
     "ext:gif ext:mp4",
     "ext:gif",
+    // Stage S7 moved `-ext:` from `NOT (name = ?)` to the term's own `name <> ?`, so
+    // the negation is measured next to the positive form it is supposed to cost the
+    // same as.
+    "-ext:gif",
 ];
 
 fn main() -> Result<(), String> {

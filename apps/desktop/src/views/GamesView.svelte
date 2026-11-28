@@ -17,6 +17,7 @@
     clearItemSuggestions,
     deleteItems,
     dismissSuggestion,
+    factsStatus,
     filterSuggest,
     findMatches,
     getKindStats,
@@ -26,6 +27,7 @@
     importGameZip,
     listMatchSuggestions,
     listUpdates,
+    measureFiles,
     mergeItems,
     dismissPair,
     pairingSuggestions,
@@ -44,7 +46,7 @@
   } from "../lib/api";
   import { bad, info } from "../lib/toast.svelte";
   import { evictMedia } from "../lib/mediacache.svelte";
-  import { jobState, onActivityChange } from "../lib/activity.svelte";
+  import { jobState, noteJobStart, onActivityChange } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
   import ReportBar from "../components/ReportBar.svelte";
@@ -73,6 +75,13 @@
   const importJob = $derived(jobState("games"));
   const updatesJob = $derived(jobState("updates"));
   const matchesJob = $derived(jobState("matches"));
+  /** `cancelled` counts as running: the sweep is still reading files until its last
+   *  batch notices Stop, so a second *Measure my files* is not on offer yet. */
+  const factsJob = $derived(jobState("facts"));
+  const measuring = $derived(factsJob === "running" || factsJob === "cancelled");
+  /** The last measurement's summary, so the job's numbers are not stranded in the
+   *  activity strip that disappears a few seconds later. */
+  let factsNote = $state<string | null>(null);
   const updateCount = $derived(updates.length);
 
   // ---------- the query box (#76 stage S6) ----------
@@ -161,10 +170,12 @@
 
   /** Two `status:` terms cannot both be true: `items.status` is one column, so
    *  `status:seen status:played` is an empty grid by construction, not a search that
-   *  found nothing. Same reasoning as the media view's `ext:` (an item carries exactly
-   *  one extension tag). `stored:` is left alone because an item can be `stored:vault`
-   *  *and* `stored:disk`. */
-  const SINGLE_VALUED = ["ext", "status"];
+   *  found nothing. `ext:` is not on this list — the games grammar refuses it as an
+   *  unknown key — and stage S7 deleted it from the media view's list for the same
+   *  reason the copy-paste was wrong there: an item is not limited to one `extension`
+   *  tag. `stored:` is left alone because an item can be `stored:vault` *and*
+   *  `stored:disk`. */
+  const SINGLE_VALUED = ["status"];
   const conflict = $derived.by(() => {
     const byKey = new Map<string, string[]>();
     for (const raw of tokens()) {
@@ -323,6 +334,43 @@
     void load();
     return onActivityChange(() => void load());
   });
+
+  /** *Measure my files* (#76 stage S7): one click, one facts job — the same job the
+   *  media view starts, because it is one sweep of the whole library, not one per
+   *  view. A second concurrent click is answered by the command's "already running"
+   *  sentence, and when the job ends the activity subscription above re-runs this
+   *  view's query, so `needsFacts` is read from the vault again. */
+  async function measureFilesNow() {
+    try {
+      // Same as the media view: the strip must be looking while the job starts, or the
+      // row that carries its Stop control never appears on screen.
+      noteJobStart("facts");
+      const r = await measureFiles();
+      // The job's own sentence, plus the one thing it cannot tell from inside: whether
+      // any row is **left** un-asked. A host that refuses still answers its row, and a
+      // sweep that was stopped leaves rows behind, so "stopped early" and "this vault is
+      // still un-measured" are two statements and only `facts_status` separates them.
+      const after = await factsStatus().catch(() => null);
+      factsNote =
+        after === null
+          ? r.summaryText
+          : `${r.summaryText} — ${
+              after.pending
+                ? "rows are still waiting, and the next run resumes where this one stopped"
+                : "every row in this vault has been asked"
+            }`;
+      report = factsNote;
+      // Re-read the grid here rather than waiting for the activity poll to notice: a
+      // small vault can start and finish the job between two polls, and a card that
+      // keeps saying "not measured yet" after the sweep did finish is the lie this
+      // stage exists to remove. The subscription is still what refreshes the grid for a
+      // job started from the other view.
+      void load();
+    } catch (e) {
+      factsNote = `${e}`;
+      report = `${e}`;
+    }
+  }
 
   function toggleSelect(item: ItemSummary) {
     const next = new Set(selectedIds);
@@ -669,6 +717,8 @@
     <span class="query-count">
       {#if total === null}
         … matches
+      {:else if needsFacts && measuring}
+        measuring now
       {:else if needsFacts && total === 0}
         not measured yet
       {:else}
@@ -825,16 +875,29 @@
         {/each}
       {/if}
 
-    {:else if needsFacts && items.length === 0 && conflict === null}
+    {:else if (needsFacts || measuring) && items.length === 0 && conflict === null}
       <div class="empty facts-row">
-        <strong>Not measured yet.</strong><br />
-        This query asks about facts the vault has never read off the files — sizes, durations,
-        picture dimensions. A NULL fact never matches, so this is not "nothing has it", it is
-        "nobody has looked".
-        <br /><br />
-        <button disabled title="the facts pass is stage S7 of #76: one cancellable job that reads the vault's own files">
-          Measure my files
-        </button>
+        {#if measuring}
+          <strong>Measuring now.</strong><br />
+          One job is reading what each file says about itself: sizes, durations, picture
+          dimensions, the extension the file it points at carries. Its progress is in the
+          activity strip, where it can also be stopped — and both views re-read themselves
+          when it ends, because a sweep that was stopped halfway is not a library that was
+          measured.
+        {:else}
+          <strong>Not measured yet.</strong><br />
+          This query asks about facts the vault has never read off the files — sizes,
+          durations, picture dimensions, what extension a file calls itself. A NULL fact
+          never matches, so this is not "nothing has it", it is "nobody has looked".
+          <br /><br />
+          <button
+            onclick={measureFilesNow}
+            title="one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word"
+          >
+            Measure my files
+          </button>
+          {#if factsNote}<span class="hint">{factsNote}</span>{/if}
+        {/if}
       </div>
     {:else if items.length === 0}
       <div class="empty">

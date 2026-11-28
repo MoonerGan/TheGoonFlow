@@ -213,6 +213,10 @@ pub async fn import_bookmarks(
                             let conn = &mut opened.conn;
                             if let Some(bytes) = &meta.store_bytes {
                                 media::put_full_image(conn, &id, bytes);
+                                // #76 S7: a bookmark whose url names a file grows the
+                                // `extension` tag from that name; a page bookmark gets
+                                // it from the bytes just stored, and neither is a guess.
+                                ingest::note_extension_tag(conn, &id, Some(&bm.url), Some(bytes));
                             }
                             if let Some(bytes) = &meta.thumb_bytes {
                                 if media::put_thumbnail(conn, &id, bytes) {

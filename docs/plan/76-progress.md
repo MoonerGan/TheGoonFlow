@@ -1568,4 +1568,313 @@ the answer the term for that value gives) and TESTING items to **50** (50 is new
 grid, typed into for real). No gaps, nothing renumbered, and `main`'s items 30 and 39 are
 untouched.
 
-S7 (the facts job) does not start until this stage is reviewed; #77 depends on S6 landing.
+## S7 — the facts job: what a file will say about itself, and what it will not (2026-11-28)
+
+### What the stage was
+
+plan §7 item 7 was one line: "duration-probe + disk-size refresh as one cancellable job kind".
+The card's two placeholders — the inert *Measure my files* button and `ext:` as a term that could
+parse but never filter — were both waiting on it. What shipped is one job with **four bounded
+passes**, each resumable by its own marker, plus the honest UI around it:
+
+1. **stored originals** — `db::refine_stored_facts`: pixel size, motion, duration, read from the
+   vault's own bytes by `substr`, inside SQLCipher.
+2. **files on disk** — every `sources` row whose url is `file:///` gets a `stat` and, for a video,
+   its container atoms; a size that changed **updates** the fact rather than being skipped.
+3. **links** — at most two `Range:` reads per source row; size from `Content-Length`, duration from
+   the atoms if the host honours `Range` and NULL if it does not.
+4. **the extension sweep** — the `extension` tag for items the writers did not tag: a fourth pass
+   inside the same job, with its own cursor in `meta.ext_backfill_cursor`, not a migration step.
+
+Two rulings from the S6 acceptance were settled here as well (DEVELOPMENT §6 item 9,
+`docs/plan/76-rulings.md`): `db::top_tags` + its command + its `api.ts` binding are deleted, and the
+rustfmt question is answered with a documented rule rather than a 470-line reflow.
+
+### Why the extension tag lives inside this job
+
+`ext:` had grammar, a predicate, an autocomplete row and a doc entry since stage S2, and not one
+writer: every `ext:` query in a real vault answered nothing, in both polarities. It could have been
+a `migrate_v11` step, and that would have been the wrong shape — deriving a tag for every item means
+reading every item, and unlock must not block (D15). So the sweep is a pass with a cursor: the first
+click makes progress, a Stop keeps it, and the next run continues. The writers were wired in the same
+commit (`ingest::Meta.file_name` + `note_extension_tag`, `importer::tag_local_extension`,
+`bookmarks.rs`, `video.rs`), which is what makes the sweep's count mean *new* work rather than
+"everything, again".
+
+### What the files themselves taught (four readers, four surprises)
+
+`crates/goon-core/src/facts.rs` is a new pure module: no decoder, no FFmpeg, no network. 13 pins, and
+its fixture bytes are a **public non-test** `facts::fixtures` module so the core db tests, the desktop
+job tests and the loopback-server test argue about the same bytes.
+
+- **mp4**: `mvhd`'s `timescale` and `duration` are **u32**. Read them as u64 and the length is wrong,
+  not merely bigger — the first version of the reader did exactly that and passed its own test,
+  because the fixture happened to have zero bytes in the high half.
+- **WebM/EBML**: an element whose **value bits are all set** has an *unknown* size, not that number as
+  a size. The first reader tested the wrong bit pattern and read 1 000 ms out of a file that said
+  980. `an_unknown_element_size_is_all_value_bits_set` is the pin.
+- **AVI**: length and frame size come from the `avih` list — a different shape, and it needs no second read.
+- **Which second read, if any**: `plan_second` says `Second::At{offset,len}` when `moov` sits after
+  `mdat`, `Second::Tail{len}` when the index is at the end of the file, and **nothing** for EBML and
+  AVI. A container cut before its answer returns `None`; `a_webm_cut_before_the_answer_says_nothing`
+  is what stops a truncated download becoming a zero-length video.
+- **A stored gif is read whole**, not head-capped. The first cut of the stored pass capped every row
+  at 256 KB, which would have reported a 400 KB two-frame gif as *still* — an invented fact, and the
+  exact class this card exists to close. A stored row's byte count is already known, so
+  `media::MAX_MEDIA_BYTES` bounds the read honestly.
+
+### The `local` url rule, found while measuring and not while designing
+
+The obvious implementation of the sweep was "take the extension from `sources.url`". The first run
+against the games fixture said why that is a lie: a `local` url is a **path**, and a path may be a
+folder. `Games\Doctor.Who` would have produced an `extension` tag of `who` — a fact nobody measured,
+on an item nobody read. So a `sources.url` whose site is `local` is **never** read for an extension;
+`backfill_extension_tags` orders `site = 'local'` last and skips it; the item that gets an `ext:` tag
+from a path is the one the **disk pass** tagged, from a path it `stat`'d as a file; and
+`tag_local_extension` refuses unless `path.is_file()`. Evidence order, pinned in
+`an_extension_tag_comes_from_the_name_then_the_mime_and_never_a_guess`: a name the writers recorded →
+a path the job proved is a file → the mime of bytes the vault holds → nothing. And because `ext:`
+self-negates, an untagged item answers neither `ext:gif` nor `-ext:gif` — the same honesty as a NULL
+size (invariant 39).
+
+### Three sentences, not one
+
+The card used to have one sentence and a dead button. It has three states now, and the UI may not
+reuse one for another:
+
+| state | card | count line | control |
+| --- | --- | --- | --- |
+| rows exist that nobody has read | "Not measured yet." | `not measured yet · N in the library` | enabled, and its title names the byte caps |
+| a job is running | "Measuring now." | `measuring now` | **not offered** |
+| everything has been asked | no card | `N matches` | n/a |
+
+`SearchPage::needs_facts` is vault-aware (`plan.needs_facts() && db::facts_missing()` — three
+index-backed `LIMIT 1` reads on the new v11 partial indexes), so a grid never claims "nobody has
+looked" about a vault that has been looked at. `facts_status` answers `{pending, running}` as two
+fields because they are two questions. `measure_files` refuses a second run with "a measurement is
+already running — see the activity strip", and the job runs through `state.jobs.start("facts", …)`, so
+one-per-kind, Stop and the strip come from `jobs.rs` rather than a second mechanism invented for it.
+Both views call `void load()` when the job returns rather than waiting for the activity poll: a
+903-row vault can start and finish a sweep between two polls, and a card still apologising after the
+sweep finished is the lie this stage exists to remove.
+
+### What the probe caught, and one thing only a clean clippy run caught
+
+1. **The `-has:tags` queue went empty, and that is correct.** The media image importer now records an
+   `extension` tag for the file it stores, so the probe's "untagged" third picture is not tagless any
+   more, and *no tags* answers **0** where the S5/S6 probe asserted 1. The assertion was rewritten to
+   the true state; the games grid keeps the non-trivial version of that case (1 match), because a game
+   **folder** is not a file and gets no extension tag.
+2. **The `ext:gif ext:mp4` "cannot both be true" hint was deleted, not kept.** Its premise was "an
+   item carries exactly one `extension` tag"; one import makes one item out of several files, so the
+   premise is false and the hint contradicted the vault's own data. `status:` genuinely is one column,
+   so the check stays on the games view, and case 29 pins it there.
+3. **The games view's `conflict` list still carried `ext`** — copy-paste from a view whose grammar
+   refuses `ext:` entirely. Now `["status"]`.
+4. **The facts job has to be sampled, not snapshotted**, and its fixture has to be big enough to see.
+   The three states that matter exist only while the job runs, so the probe polls the DOM every 50 ms
+   across the run. Twice that was the probe's own bug before it was the app's: first it crashed on a
+   card that unmounts for a frame while both views re-query mid-sweep; then a 303-row sweep finished
+   inside one idle poll interval, so the strip row with its **Stop** button was never on screen. The
+   fixture is 900 stub video paths now for that reason, and `noteJobStart` asks the strip to look the
+   moment a job is started — a job whose Stop button never reached the screen is not cancellable,
+   whatever the registry says.
+5. **`npm run build` does not type-check.** The first live run of the click printed
+   `ReferenceError: noteJobStart is not defined` into the report strip: `GamesView.svelte` called the
+   new helper and never imported it, and vite/esbuild emitted a call to an unbound name. The Rust
+   suite, `npm run build` and the app all said nothing. `npx svelte-check` is what names it, which is
+   why it is in the gate list rather than treated as optional, and why the probe's *one click* case
+   prints the report strip's sentence instead of trusting that a button does something.
+6. **Seven clippy warnings, all in this stage's own code, and only visible after `cargo clean`.** An
+   incremental clippy run said nothing; `cargo clean -p goon-core -p goonflow-desktop` followed by
+   `cargo clippy --workspace --all-targets` printed seven: a needless `as u64` on a value that was
+   already `u64`, a `match` doing an equality check, a `clone` used to build a one-element slice
+   (`std::slice::from_ref` instead), `Default::default()` plus a field assignment where a struct
+   literal says the same thing, a `///` block left floating above a blank line so clippy attached it
+   to the following function, a `let`-then-return in a test, and a hand-rolled `(n + b - 1) / b`
+   where `div_ceil` exists. All seven fixed; the clippy row below is the run after that. The lesson
+   is the one TESTING §1 already carries in its gate list — a cached crate is an unlinted crate.
+
+### Probe cases this stage added or rewrote
+
+37 recorded states now (23 media, 14 games), against S6's 26. Case 4 (two `ext:` terms: an honest
+zero, and **no** conflict hint), case 8 (*no tags* answers 0, with the reason), case 9 (`length>30s`
+over three just-imported pictures: no card, an honest zero — the old "not measured yet" assertion
+there was itself the lie, because the writers stamp `probed_at` on bytes they store), cases 11-15 (the
+paging walk across **four** pages: 300 / 600 / 900 / 903 of 903, the short last page, and
+"That is all of it" only at the end), case 18 (900 un-read video paths: the card, the sentence, an
+enabled button whose title names the byte caps), case 19 (the games grid asks the same un-answered
+question), case 20 (one click: a `measuring` row with a Stop control, "Measuring now." on the card, no
+second sweep offered, the count line refusing a number, and the job's own sentence printed), case 21
+(both grids afterwards: no card, the measured zero), case 22 (a folder is not a file, so it carries no
+extension, in either direction), cases 23-25 (`size<10` answers 900, `ext:gif` answers 0, `-ext:gif`
+answers 903), and case 29 (two stages ANDed is still named). The games-facts card case moved from the
+end of the run to beside the media one, because the **one** click answers both views.
+
+### Measured
+
+| gate | measured |
+| --- | --- |
+| `cargo test --workspace` | **276 passed / 0 failed / 9 ignored** — goon-core 152, desktop 118 + 9 ignored, vault 4, locator 2. Net +32 against S6 |
+| `cargo test -p goon-core audit -- --nocapture` | run **after** staging: `fixture audit: 117 tracked text files, 74 content-shaped urls, 0 not obviously fake`. The same run before `git add` said 115 / 73 / 0 — the audit's surface is `git ls-files`, and the two new `facts.rs` files were untracked until then |
+| `cargo clippy --workspace --all-targets` after `cargo clean -p goon-core -p goonflow-desktop` | **0 warnings**. It was not 0 the first time: a clean run found seven, all of them in this stage's own code — a needless `as u64` on a value that was already `u64`, a `match` doing an equality check, a `clone` used to make a one-element slice, `Default::default()` plus a field assignment, a floating `///` block that clippy read as documenting the next function, a `let`-and-return in a test and a hand-rolled `(n + b - 1) / b`. All seven fixed before this table was written |
+| `npm run build` then `npx svelte-check --tsconfig ./tsconfig.json --output human` | build clean in 1.18 s; JS asset 173.74 kB → **175.89 kB** (gzip 62.93), CSS unchanged at 16.93 kB — the facts card and its second sentence. svelte-check **0 errors / 0 warnings**, and it is the only gate that names case 20's missing import |
+| `rustfmt --edition 2021 --config skip_children=true` over the 12 touched `.rs` files | exit 0 and no diff beyond the feature; `git status --short` after staging lists exactly **21 modified + 2 new** paths, and `cookies.rs` / `http.rs` / `ingest.rs` / `media.rs` / `video.rs` were not reflowed around their `mod` children |
+| `node tools/char-audit.js` (22 files, every touched path) | **CLEAN** |
+| `node tools/filter-ui-probe.js --write-report` then a plain run | 37 states, `VERDICT: all cases OK`, then "report reproduces docs/probes/filter-ui-probe.md byte for byte (**706 lines, 34 257 bytes)**" |
+| `node tools/viewer-layout-probe.js` | three `OK:` lines (2400×1600, 1200×3000, 600×400 in a 1380×860 window) and `VERDICT: all cases OK`, exit 0 |
+| `node tools/viewer-real-media-probe.js` | `VERDICT: 0 of 20 cases broken`, exit 0 — ten items at two window sizes, two of them skipped by the probe's own skip line (`GOON_EH_COOKIE not set, and this host is a login wall`): eighteen measured, two not measured, which is the honest report rather than a shorter list |
+| the facts job, live, in the probe's vault | `0 stored, 903 on disk, 0 links measured — refused: 3 folder, 900 no container — extension tags: 0 named by url, 0 by mime, 0 by path, 3 nothing to ask` |
+
+The probe row was measured **three** times and the third run is the one quoted: after the other
+gates had passed, `cargo clean` had deleted `target\debug\GoonFlow.exe` and `npm run build` had
+rewritten `dist`, so `assertFreshExe` refused to start at all. Rebuilding both and re-running
+produced the byte-for-byte line, and nothing else in the tree had changed — same 706 lines, same
+34 257 bytes, both of the last two runs. The two viewer probes below ran against that same rebuilt
+exe, not an earlier one.
+
+The last line is the whole stage in one sentence: the four-byte stubs have a size and no container, the
+three game folders are folders, and the **writers** had already tagged every file, so the sweep had
+nothing left to do. That sentence ends in a wall clock, and the clock is the one part of it that does
+not reproduce: the same 903 rows, with the same counts and the same refusals, took **3.7 s** in one
+run, **9.9 s** and **9.8 s** in the two reproduction runs, and **10.6 s** after a `cargo clean` and a
+rebuild — nearly 3× spread. So the probe asserts the *states* and prints the seconds, and no
+wall-clock figure from the live probe is quoted anywhere as this job's cost.
+
+The 10 000-row fixture (TESTING item 52) is where the cost is studied, in the **release** profile with
+`site_settings.rate_ms = 0`: measured **twice**, once as written and once after this stage's clippy
+fixes. Invocation A: run 1 **77.4 s** — 27.0 s stored, 12.5 s disk, 4.1 s links, 33.8 s the extension
+sweep — run 2 (the resume) **16.1 s**. Invocation B, same fixture, same code paths: run 1 **87.8 s**
+(28.6 / 13.1 / 4.4 / 41.6), resume **18.1 s**. Every **count** was identical in both: 7 280 stored rows
+read, 1 720 disk rows, 1 000 links asked / 850 answered, refusals `150 answered 404, 200 gone, 150
+ignored Range, 500 no atoms`, extension tags `2 306 by url, 5 824 by mime, 1 520 by path, 350 nothing
+to ask` (10 000 items, one answer each), the resume adding nothing while the same 350 items stay
+ignorant. The whole job differed by **10.4 s** between invocations and the sweep by **7.8 s** — 13 %
+and 23 % — so what this fixture supports is a *shape* of cost (which pass, how many rows, what
+refused) and a range of seconds, never one number. `BATCH`: **37 calls of 200 rows in 74.2 s against
+1 uncapped call in 75.3 s** in A, **78.8 s against 78.6 s** in B — the vault-lock hand-off is under
+1 % either way, so the batches stay and Stop keeps landing between them.
+
+`filter_scale_probe` was **re-run**, because this stage changed a predicate's shape: at 100 k items
+`ext:gif` **40 / 40 ms** (5 524 matches) and `-ext:gif` **247 / 251 ms** (55 728 matches). The 6× gap
+is the price of the self-negation rule. Everything else reproduced at its S3/S5 order of magnitude,
+which is the check that v11's two partial indexes cost the old queries nothing.
+
+**One number this stage could not explain, recorded rather than smoothed over.** The stored pass
+measured 76 s in an earlier revision of the same test and **27.0 s / 28.6 s** in the two invocations
+of this one, same fixture, same counts. The per-row diagnostic inside the test says **360 ms / 354 ms**
+of slice reads (6 662 640 B), **74.6 s / 75.0 s** for those same updates one-per-transaction and
+**133 ms / 134 ms** for them in one transaction — the diagnostic reproduces to within 2 %, while the
+pass that actually does the work sits between the batched and the unbatched loop and moves 13 %
+between invocations. Per-commit cost is clearly the dominant term and the fix is clearly a batch
+transaction — but no single wall-clock figure from these runs should be quoted as the job's cost until
+that variance is understood. TESTING item 52 carries the same caveat and DEVELOPMENT §3 says
+"recorded, not guessed".
+
+### The new `#[ignore]`, named
+
+`cargo test --workspace` went from **8 ignored to 9**. The ninth is
+`facts::tests::scale_ten_thousand_rows_three_shapes_and_refusing_hosts` in
+`apps/desktop/src-tauri/src/facts.rs`, and it is the only ignore this stage added.
+
+*Why it is ignored*: it is a measurement, not a check. It builds 10 000 rows — 7 280 stored
+originals, 1 520 real files on disk, 1 000 links served by four loopback listeners — and holds the
+vault lock while it does it. In the gate run that would turn a 1.1 s suite into a minutes-long one
+whose numbers are stale the moment anyone edits the fixture.
+
+*What has to be true for it to run*: the **release** profile (the same fixture took 214.9 s in debug
+against 77.4 s in release, so debug answers the same question 3× slower); `--ignored` stated out
+loud, and `--nocapture` to see the figures it exists to print; disk under `%TEMP%` for a throwaway
+vault and its stub files — **25.4 MB of vault, 18.2 MB of stubs**, measured, and the vault folder is
+usually left behind afterwards because the connection is still open when the test tries to delete it;
+and the ability to bind **127.0.0.1 on an ephemeral port** — four listeners, one per host behaviour,
+and no outbound network, no cookie and no real host anywhere in it.
+It pins `site_settings.rate_ms = 0` for its own fixture lane, because the thing being timed is the
+job and not the courtesy delay a real site is owed (#15) — that delay is accounted for in prose, in
+*Left deliberately*, rather than hidden by the fixture.
+
+*What is not skipped*: every count quoted from it in TESTING item 52 is an `assert_eq!` inside the
+test — rows read per pass, durations answered, each refusal class, the extension-evidence split, and
+the sum being exactly one answer per item. A fixture that drifted under the quoted numbers fails the
+run. Only the wall clocks are printed rather than asserted, and that is deliberate: see the
+unresolved stored-pass variance below.
+
+### The live case list, and what real material said
+
+`tools/viewer-real-media-probe.js` reads its links from
+`tools/viewer-real-media-cases.json`, which is gitignored and does not exist in this worktree — and
+never should, because that list addresses particular items on content sites and this repository is
+public (DEVELOPMENT §4 item 30, and the audit that enforces it). It was read from the other checkout
+through `GOON_PROBE_CASES`, so the file stayed outside the tree; the copy used for this stage's run
+is a scratch file under `%TEMP%`, untracked, and nothing in it — no url, no title, no cookie —
+appears in this repository, in these docs, or in the issue report.
+
+What that run came back with, described by shape rather than by name: ten items, clipped through the
+app's own `clip_url` from three image boards (two rows, six rows and one row) plus one folder the
+video importer tracks, measured at two window sizes — `VERDICT: 0 of 20 cases broken`. The throwaway
+vault that run leaves in `%TEMP%` was then read once with a scratch rusqlite reader (created, run,
+**deleted**: it is not in the tree, and its absence is why the numbers below are described rather
+than commanded):
+
+- **schema 11, with no `ext_backfill_cursor` row** — the v11 migration ran on material that is not a
+  fixture, and the facts job has never been asked in that vault.
+- **all ten items already carry an `extension` tag** — three gif, two jpeg, two jpg, two mp4, one
+  png. That is the **writers**, not the backfill: every one of those tags was written at clip time by
+  `note_extension_tag`, from the name the fetched url carried or the mime of the bytes stored.
+- **the eight stored stills answer their own pixel size and byte count** (roughly half a megabyte to
+  about nineteen), four of them answer `animated`, and the two stored `video/mp4` rows carry a byte
+  count and **no duration with `probed_at` NULL** — the `put_video` / `put_full_image` disagreement
+  recorded below, appearing on real material rather than on a stub.
+- **every `sources` row has `bytes` NULL** — the job never ran there, so `size:` against those rows
+  is the *Not measured yet* state, not a zero. That is the UI claim this stage is about, holding on
+  the operator's own library.
+
+The probe notes the job writes were checked for leaks while they were being written: a note is built
+from a status code, a declared size, a byte cap or a reqwest error — **never a url** — which is why
+the audit of this stage's files found nothing to cut.
+
+### Deviations from the plan, and one thing the plan said that was wrong
+
+- plan §3 described the extension tag as something the **backfill** would produce. The order came out
+  the other way: the writers tag, the sweep catches what they missed, and `db::has_extension_tag` gates
+  the sweep so its count means new work. That is why the report splits `url / mime / path / nothing`:
+  four different questions, and one number would hide which one is doing the work.
+- plan §7 item 7 said "duration-probe + disk-size refresh". The job needed a **fourth** pass
+  (extension tags) and a **tail** range read for links, because a `moov`-after-`mdat` mp4 — the shape
+  most non-optimised encoders produce — cannot be measured from its head at all. A head-only duration
+  probe would have answered "no atoms" for most of a real video library.
+- Open decision 5 ("unknown never matches `length:` predicates") is true but incomplete in a way worth
+  naming: a row that was **asked** and refused must not be re-asked, so `probed_at` is stamped even when
+  the answer is nothing. Without that, a cancelled sweep re-asks every refusing host forever and the
+  pending count never falls.
+- `put_video` leaves `probed_at` NULL while `put_full_image` stamps it — the two stored paths disagree,
+  and probe case 18 depends on that difference (the 900 stub video paths are exactly the un-read rows).
+  Recorded rather than unified: a stored video's atoms are not read at import, and stamping it anyway
+  would mark a fact nobody measured as measured.
+
+### Left deliberately
+
+- **A batch transaction for the stored pass.** The measurement above says that is where the next 60 s of
+  this job lives. Not in this commit: changing the commit shape of a pass that is also required to stay
+  resumable deserves its own measurement.
+- **A per-site lane note in the UI.** The fixture runs at `site_settings.rate_ms = 0`. A real sweep of
+  1 000 links against a real booru is minutes, not seconds: 700 ms per site by default, 10.5 s for
+  e-hentai. The job respects the lane (`SiteQueue::reserve`, rate from `db::site_rate_ms`), which is
+  correct behaviour and the reason its wall clock is not the fixture's.
+- **`probe_note` is not surfaced per item in the UI.** Each row's refusal is in the database
+  (`media.probe_note` / `sources.probe_note`) and counted in the job's report; putting it on a tile is a
+  design with its own decisions, not a fact this stage owes.
+- **The job's numbers live in the strip of the view that started it.** Switch tabs and the sentence goes
+  away, like any report strip. The fix is a durable measurement log, which is a different card.
+
+### Numbering after this commit
+
+DEVELOPMENT invariants run to **39** (38: a fact is read off a file, once, and a refusal is an answer;
+39: `ext:` is the name a file carries, and an untagged item matches neither polarity). TESTING items run
+to **52** (51: the facts job and what a file will actually say about itself; 52: what that job costs at
+10 000 rows). DEVELOPMENT §1 gained the formatting rule, §3 is now the v11 data model, and §6 item 9
+records ruling 1. No gaps, nothing renumbered.
+
+S7 was the last stage of plan §7. #77 depends on S6 and S7 landing; merging, the release rebuild,
+`verify-artifact.ps1` and the field round belong to the user.
+

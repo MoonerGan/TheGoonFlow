@@ -368,6 +368,20 @@ not a facet of any grid. Two decisions this section left open, made in the open:
   instead of being copied. Two copies of one block is how two grids start to look
   different without anyone deciding that.
 
+**S7 as built (2026-11-28): the two placeholders in this section became a job and a tag.**
+*Measure my files* is enabled on both grids and starts the facts job; its card now has three
+different sentences, one per state — "Not measured yet." (rows exist nobody has read),
+"Measuring now." (a job is running, and no second sweep is offered), and no card at all once
+every row has been asked, at which point the grid's count line prints the number instead of
+refusing to. While the job runs the count line says `measuring now`, so a grid never wears a
+number it has not earned, and the job's own numbers outlive the activity strip by being
+echoed into the view's report bar. The *not measured yet* row is now vault-aware —
+`SearchPage::needs_facts() && db::facts_missing()` — so a vault whose rows were all probed at
+import shows an honest zero rather than an apology. And the one sentence in the old MediaView
+that this stage made false ("An item has exactly one `ext:` value…") is rewritten: one import
+can make one item out of several files, so a gallery legitimately carries several extension
+tags and `ext:gif ext:mp4` is not unsatisfiable by construction.
+
 ---
 
 ## 6. Performance
@@ -413,6 +427,24 @@ CREATE INDEX media_item_kind_idx  ON media(item_id, kind);        -- has:/stored
   probe (§8) must show the worked-example set under ~50 ms end-to-end before the
   card is Done.
 
+**Measured again for S7 (2026-11-28), because this stage changed a predicate.** The
+extension half of `ext:`/`type:video` used to be a term the grammar could not express, and
+S7 gave its **negation** a shape of its own: `-ext:gif` is now `t.name <> ?` on the tag
+semi-join rather than `NOT (… = ?)` around it. Re-run of `filter_scale_probe` at the same
+100k-item fixture, with those two rows added to `QUERIES`: `ext:gif` **40 ms p50 / 40 ms
+p95** over 5 524 matches, `-ext:gif` **247 ms / 251 ms** over 55 728 — the negation walks
+every item that carries an extension tag, and that 6× gap is the price of the self-negation
+rule (DEVELOPMENT invariant 39, TESTING item 52). Everything else in that report reproduced
+at its S3/S5 order of magnitude, which is the check that the new indexes (v11's two partial
+ones) did not cost the old queries anything.
+
+The facts job itself is the first thing in this card that is **slow on purpose**: a 10 000-row
+sweep measured **77-79 s** (TESTING item 52), which is why it is a cancellable job with a
+resume marker rather than a click that blocks. A real library's link pass will be slower
+than the fixture's, because the fixture's lane runs at `site_settings.rate_ms = 0` while a
+real site lane waits 700 ms between requests (10.5 s on e-hentai): 1 000 links is minutes
+against a real host. Recorded here so nobody reads the fixture's 4 s link pass as a promise.
+
 ---
 
 ## 7. Sequencing and dependencies
@@ -448,6 +480,15 @@ facts already true).
    what the stage found on the way is in `76-progress.md`.
 7. **S7 — facts jobs**: duration-probe + disk-size refresh as one cancellable
    job kind (`jobs.rs`, D15); `+ Video` import writes them going forward.
+   **Built 2026-11-28** as the plan asks — `state.jobs.start("facts", …)`, so
+   one-per-kind, Stop and the activity strip come from `jobs.rs` rather than a parallel
+   mechanism — plus one thing §7 did not say and §3 asked for: the `extension` tag backfill
+   is a **fourth pass inside this same job**, cursor in `meta.ext_backfill_cursor`, so an
+   old vault gets `ext:` answers without a migration step blocking unlock. The importers
+   also write the tag going forward (`ingest::Meta.file_name`, the media/video/game import
+   paths, `bookmarks.rs`), which is what keeps the backfill's numbers meaning *new* work.
+   What this stage found on the way — including a stored pass whose cost nobody has
+   explained yet — is in the S7 entry of `76-progress.md`.
 
 Overlap with **#73 (settings tab)**: freeze the `stored: vault|disk|link`
 vocabulary in S1/S2 as the shared contract. When #73 lets the user point big
@@ -498,7 +539,8 @@ New checks this card needs:
    disabled *Measure my files* button, page-2-by-cursor over a 303-item library with no
    page-number control, and the predicate shape each tag term got printed in the page.
    TESTING item 49 states the limits with it (`ext:` unfilterable until S7 backfills the
-   extension tag; *Measure my files* inert until S7).
+   extension tag; *Measure my files* inert until S7 — both true of the S5/S6 tree, and S7 is
+   what closes them: see the S7 note below).
    **Added by S6 (TESTING item 50): the games grid, in the same probe, same vault.** Three
    game folders through `import_game_folder`, moved onto three pipeline stages by
    `update_item`, two of them tagged and one stripped to nothing: `status:` selects a stage,
@@ -509,6 +551,23 @@ New checks this card needs:
    came back would fail the run. The fixtures were corrected by the measurement, not the
    app: the game importer writes the engine as a tag, so the first version of these cases
    (which assumed an untagged import) failed on exactly that.
+
+   **Added by S7 (TESTING item 52): the same probe now clicks *Measure my files*.** That
+   paragraph's "inert" clause is what this stage removed, so the case that asserted a
+   disabled button had to be rewritten rather than kept: over 900 video paths the importers
+   left un-read, the card must appear, say "Not measured yet.", and offer a **working**
+   button whose title names the byte caps. One click must put a `measuring` row with a Stop
+   control in the activity strip, change the card to "Measuring now." and stop offering a
+   second sweep — three states that exist only *while the job runs*, so the probe samples the
+   DOM every 50 ms across the run instead of trusting one snapshot to land inside it.
+   Afterwards the same committed query must be an honest zero (the view re-reads itself when
+   the job ends), `size<10` answers 900 because the disk pass read those four-byte sizes, and
+   `-ext:gif` answers 903 because every item now carries the name its own file carries — while
+   the games grid answers **0**, because its three rows are folders. The games view's card is
+   checked too, and answers off the same single sweep. Case 9 (three
+   just-imported pictures, `length>30s`) flipped the other way: the writers stamp `probed_at`
+   on bytes they store, so that vault has been looked at, and a bare zero is the honest
+   answer — the old "not measured yet" assertion there would itself have been the lie.
 
 5. Manual checklist additions for the field round (chip click-to-remove, preset
    chips, Games `status:` replacing the old rails, dupes/Vault untouched).

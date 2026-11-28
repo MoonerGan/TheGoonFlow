@@ -2,6 +2,7 @@ mod bookmarks;
 mod companion;
 mod cookies;
 mod extract;
+mod facts;
 mod http;
 mod importer;
 mod ingest;
@@ -1291,16 +1292,10 @@ fn get_item(
 
 // ---------- tags (M1) ----------
 
-#[tauri::command]
-fn top_tags(
-    state: tauri::State<'_, AppState>,
-    limit: Option<i64>,
-    kind: Option<String>,
-) -> Result<Vec<goon_core::db::TagCount>, String> {
-    let inner = state.inner.lock().unwrap();
-    let opened = inner.opened.as_ref().ok_or("vault is locked")?;
-    goon_core::db::top_tags(&opened.conn, limit.unwrap_or(40), kind.as_deref()).map_err(err)
-}
+// #76 ruling 1: the old `top_tags` command is gone, with `db::top_tags` behind it.
+// Nothing called it after stage S6 deleted the games tag cloud, and the tag rows
+// the filter box does offer come from `filter_suggest`, which counts the current
+// result set (`db::top_tags_matching`) instead of the whole library.
 
 /// Which site spells this tag, as a `tags.site` row. Any site GoonFlow can talk
 /// to is allowed (the same list the Sources panel and `known_sites` show, `local`
@@ -2166,6 +2161,54 @@ async fn import_video_files(
     report
 }
 
+// ---------- the facts job (#76 stage S7 / #78) ----------
+
+/// *Measure my files*: one cancellable job that reads what each file says about
+/// itself (size, length, pixels) and writes the `extension` tag for vaults written
+/// before the writers recorded it. One job per kind, so a second click gets its own
+/// sentence rather than a second sweep of the same library; the numbers it returns
+/// are the same numbers `job.finish` prints, because a job that just says "done"
+/// leaves the user guessing whether it looked at four files or forty thousand.
+#[tauri::command]
+async fn measure_files(state: tauri::State<'_, AppState>) -> Result<facts::FactsReport, String> {
+    let job = state
+        .jobs
+        .start("facts", "measure my files")
+        .ok_or("a measurement is already running — see the activity strip")?;
+    job.set_note("reading what each file says about itself");
+    let report = facts::measure(&state, &job).await;
+    job.finish(&report.summary());
+    Ok(report)
+}
+
+/// The two questions *Measure my files* asks before it is worth clicking, each
+/// answered by an index probe (`LIMIT 1` existence checks) rather than a count:
+/// does this vault still hold rows nobody has measured, and is the job running
+/// right now? They stay two fields on purpose. "Not measured yet" and "already
+/// measuring" are different sentences, and printing one label for both is the lie
+/// invariant 27 is about.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FactsStatus {
+    pending: bool,
+    running: bool,
+}
+
+#[tauri::command]
+fn facts_status(state: tauri::State<'_, AppState>) -> Result<FactsStatus, String> {
+    let running = state
+        .jobs
+        .snapshot()
+        .iter()
+        .any(|j| j.kind == "facts" && !j.finished);
+    let inner = state.inner.lock().unwrap();
+    let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+    Ok(FactsStatus {
+        pending: goon_core::db::facts_pending(&opened.conn).map_err(err)?,
+        running,
+    })
+}
+
 // ---------- per-item re-enrichment (M2.6) ----------
 
 #[tauri::command]
@@ -2440,7 +2483,6 @@ pub fn run() {
             set_complete,
             clip_url,
             get_item,
-            top_tags,
             add_item_tag,
             remove_item_tag,
             known_sites,
@@ -2459,6 +2501,8 @@ pub fn run() {
             import_image_files,
             import_bookmarks,
             import_video_files,
+            facts_status,
+            measure_files,
             re_enrich_item,
             re_enrich_items,
             add_source,

@@ -37,6 +37,58 @@ Explicit requirement from review: *"As long as the filter applies to the full se
 
 ---
 
+## Rulings from the S6 acceptance (2026-11-28) — both settled inside the S7 commit
+
+The S6 acceptance asked for two decisions rather than letting them sit as loose ends. Both
+are answered here, and both are implemented or documented in the S7 commit.
+
+### 1. `db::top_tags` and its wire binding are deleted, not annotated
+
+S6 deleted the games tag cloud and left `db::top_tags`, the `top_tags` command and the
+`topTags` binding in `api.ts` standing, annotated in DEVELOPMENT §6 item 9 as "no caller,
+kept to keep this commit readable". The acceptance rejected keeping a dead read path alive
+by that argument, and the reason is in invariant 37 rather than in tidiness: **an unscoped
+tag-count command is the exact shape this card exists to end.** A vault-wide count is not a
+smaller version of a query-scoped count — it is a different question, and the moment it is
+on the wire something will wear it above a filtered grid. So all three are gone
+(`top_tags`, its `tauri::generate_handler!` entry, `topTags`, and the `TagCount` type
+nothing was reading), with a comment in `api.ts` saying why it must not come back. Two unit
+pins that used `top_tags` as the "old way" were re-pointed at `top_tags_matching`, which is
+the read the box actually runs.
+
+The general rule this leaves behind: when a stage deletes the last caller of a read path,
+the *same* stage deletes the path. "Delete it in a later commit" is only honest when a
+later commit is named; here it never was.
+
+### 2. The tree is not rustfmt-2021-canonical, and the docs now say so
+
+Two ways to settle the ambiguity, and the acceptance left the choice to the implementing
+stage:
+
+- a `style:`-only commit running rustfmt over `cookies.rs`, `media.rs`, `http.rs`,
+  `video.rs` (and `ingest.rs`, which S6 left half-reflowed), making
+  `cargo fmt --all -- --check` clean; or
+- one sentence in DEVELOPMENT §1 saying the repo is **not** rustfmt-2021-canonical, and
+  that the gate is rustfmt over the files a change touches.
+
+**Chosen: the sentence.** Not for laziness — for three reasons that are about review, not
+about formatting. First, the reflow is ~470 lines across five files with no behaviour in
+them, and pushing it inside a stage that also changes a facts job, a job protocol and two
+grids hides the change a reviewer came to read; the S5 review already complained about 75
+lines of incidental reflow. Second, "canonical" would be a promise the tooling here cannot
+keep: `rustfmt --config skip_children=true` is what the gate uses, which deliberately
+leaves inline `mod tests` unformatted, so the tree is canonical *for the code it chooses to
+format* either way. Third, the trap that caused the original confusion — rustfmt on the
+crate root rewriting four siblings — is a property of how the files are laid out, and it
+survives a one-off cleanup: the next contributor who formats `lib.rs` re-creates it. The
+durable fix is the sentence plus the TESTING recipe, not a commit that goes stale.
+
+`cargo fmt --all -- --check` therefore still reports those five files, and TESTING's gate
+list now says which gate is real (`rustfmt --edition 2021 --config skip_children=true` on
+the touched files, then `git status --short` to catch what it rewrote on its own).
+
+---
+
 ## Scope note: blockers are inside this card
 
 Anything that blocks the booru-like tag/search feature is **in scope for #76 itself**; genuinely complex pieces get sub-issues rather than being left as a sentence in a comment. That is how the two sub-issues above are filed, and it is the rule the implementing agent works under.

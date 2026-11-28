@@ -10,12 +10,14 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import {
     deleteItems,
+    factsStatus,
     filterSuggest,
     getKindStats,
     getThumbs,
     importBookmarks,
     importImageFiles,
     importVideoFiles,
+    measureFiles,
     mergeItems,
     dismissPair,
     pairingSuggestions,
@@ -31,7 +33,7 @@
   } from "../lib/api";
   import { bad, info } from "../lib/toast.svelte";
   import { evictMedia } from "../lib/mediacache.svelte";
-  import { jobState, onActivityChange } from "../lib/activity.svelte";
+  import { jobState, noteJobStart, onActivityChange } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
   import ReportBar from "../components/ReportBar.svelte";
@@ -69,6 +71,15 @@
   const imagesJob = $derived(jobState("images"));
   const videosJob = $derived(jobState("videos"));
   const bookmarksJob = $derived(jobState("bookmarks"));
+  /** `cancelled` counts as running: the sweep is still reading files until its last
+   *  batch notices Stop, and a button that offered "Measure my files" then would
+   *  start a second one. */
+  const factsJob = $derived(jobState("facts"));
+  const measuring = $derived(factsJob === "running" || factsJob === "cancelled");
+  /** The summary of the last measurement this view asked for. `report` is the strip
+   *  that carries the one-sentence outcome of every action here, so the numbers the
+   *  job counted are not left inside the activity strip alone. */
+  let factsNote = $state<string | null>(null);
   const pairCount = $derived(pairs.length);
 
   // ---------- the query box (#76 stage S5) ----------
@@ -154,32 +165,12 @@
     },
   ];
 
-  /** `ext:gif ext:mp4` and friends cannot be satisfied: an item carries exactly one
-   *  `extension` tag (`db::set_item_extension_tag`), so ANDing two of them is an empty
-   *  grid by construction, not a search that found nothing. The grammar is right to
-   *  AND — the box has to notice and say so. Only `ext:` is single-valued for certain:
-   *  an item can be `stored:vault` *and* `stored:disk`, and a gallery item can hold a
-   *  still and a video, so `stored:` and `type:` are left alone. */
-  const SINGLE_VALUED = ["ext"];
-  const conflict = $derived.by(() => {
-    const byKey = new Map<string, string[]>();
-    for (const raw of tokens()) {
-      const negated = raw.startsWith("-");
-      const tok = negated ? raw.slice(1) : raw;
-      const m = /^([a-z]+):/.exec(tok);
-      if (!m || negated) continue;
-      if (!SINGLE_VALUED.includes(m[1])) continue;
-      const seen = byKey.get(m[1]) ?? [];
-      if (!seen.includes(tok)) seen.push(tok);
-      byKey.set(m[1], seen);
-    }
-    for (const [key, terms] of byKey) {
-      if (terms.length > 1) {
-        return `${terms.join(" ")} cannot both be true: an item has exactly one \`${key}:\` value, so this matches nothing`;
-      }
-    }
-    return null;
-  });
+  /** Stage S7 deleted the media view's "cannot both be true" check. Its only subject
+   *  was `ext:`, and an item is no longer limited to one `extension` tag — one import
+   *  can make one item out of several files — so a hint that says `ext:gif ext:mp4`
+   *  cannot be true is now a lie about the vault's own data, and a query like that is
+   *  simply a zero the grid reports honestly. `status:` really is single-valued (one
+   *  column on `items`), and the games view keeps that check. */
 
   const cursor = $derived<PageCursor | undefined>(
     items.length
@@ -322,6 +313,46 @@
     void load();
     return onActivityChange(() => void load());
   });
+
+  /** *Measure my files* (#76 stage S7): one click starts the one facts job. The
+   *  command answers a second concurrent click with its own sentence — "already
+   *  running" — which is a different sentence from the card's "not measured yet",
+   *  and the two must never be printed by the same label. When the job ends, the
+   *  activity subscription above re-runs this view's query, so `needsFacts` is
+   *  re-read from the vault instead of the card sitting there claiming the library
+   *  has never been looked at. */
+  async function measureFilesNow() {
+    try {
+      // Ask the strip to look now: while the app is idle it polls every ~4 s, and a
+      // sweep over a few thousand disk rows can start and finish inside one interval,
+      // leaving no Stop button on screen for the job that is, right now, reading files.
+      noteJobStart("facts");
+      const r = await measureFiles();
+      // The job's own sentence, plus the one thing it cannot tell from inside: whether
+      // any row is **left** un-asked. A host that refuses still answers its row, and a
+      // sweep that was stopped leaves rows behind, so "stopped early" and "this vault is
+      // still un-measured" are two statements and only `facts_status` separates them.
+      const after = await factsStatus().catch(() => null);
+      factsNote =
+        after === null
+          ? r.summaryText
+          : `${r.summaryText} — ${
+              after.pending
+                ? "rows are still waiting, and the next run resumes where this one stopped"
+                : "every row in this vault has been asked"
+            }`;
+      report = factsNote;
+      // Re-read the grid here rather than waiting for the activity poll to notice: a
+      // small vault can start and finish the job between two polls, and a card that
+      // keeps saying "not measured yet" after the sweep did finish is the lie this
+      // stage exists to remove. The subscription is still what refreshes the grid for a
+      // job started from the other view.
+      void load();
+    } catch (e) {
+      factsNote = `${e}`;
+      report = `${e}`;
+    }
+  }
 
   function toggleSelect(item: ItemSummary) {
     const next = new Set(selectedIds);
@@ -580,9 +611,6 @@
   {#if queryError}
     <p class="query-error">{queryError}</p>
   {/if}
-  {#if conflict}
-    <p class="query-conflict">{conflict}</p>
-  {/if}
 
   <div class="query-presets">
     <span class="hint">presets</span>
@@ -634,6 +662,8 @@
     <span class="query-count">
       {#if total === null}
         … matches
+      {:else if needsFacts && measuring}
+        measuring now
       {:else if needsFacts && total === 0}
         not measured yet
       {:else}
@@ -712,38 +742,47 @@
         {/each}
       {/if}
 
-    {:else if needsFacts && items.length === 0 && conflict === null}
+    {:else if (needsFacts || measuring) && items.length === 0}
       <div class="empty facts-row">
-        <strong>Not measured yet.</strong><br />
-        This query asks about facts the vault has never read off the files —
-        sizes, durations, picture dimensions, whether a file is animated, what extension it
-        calls itself. A NULL fact never matches, so this is not "nothing has it", it is
-        "nobody has looked".
-        <br /><br />
-        <button disabled title="the facts pass is stage S7 of #76: one cancellable job that reads the vault's own files">
-          Measure my files
-        </button>
+        {#if measuring}
+          <strong>Measuring now.</strong><br />
+          One job is reading what each file says about itself: sizes, durations, picture
+          dimensions, the extension each file carries. Its progress is in the activity
+          strip, where it can also be stopped — and this grid re-reads itself when it ends,
+          because a measurement that was cancelled halfway is not a library that was measured.
+        {:else}
+          <strong>Not measured yet.</strong><br />
+          This query asks about facts the vault has never read off the files —
+          sizes, durations, picture dimensions, whether a file is animated, what extension it
+          calls itself. A NULL fact never matches, so this is not "nothing has it", it is
+          "nobody has looked".
+          <br /><br />
+          <button
+            onclick={measureFilesNow}
+            title="one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word"
+          >
+            Measure my files
+          </button>
+          {#if factsNote}<span class="hint">{factsNote}</span>{/if}
+        {/if}
       </div>
     {:else if items.length === 0}
       <div class="empty">
         <strong>{queryError
           ? "Nothing is shown: the box does not parse."
-          : conflict
-            ? "Nothing is shown: the box says this cannot match."
-            : querying
-              ? `Nothing matches "${committed}".`
-              : "No media in the vault."}</strong><br />
-        {#if conflict}
-          {conflict} A fact that was never measured would read *Not measured yet* instead: a
-          NULL column never matches, so an unmeasured vault is not a vault without it.
-          <br /><br />
-        {/if}
+          : querying
+            ? `Nothing matches "${committed}".`
+            : "No media in the vault."}</strong><br />
         {#if querying}
           Tags match exactly, case and all: <code>Big_Breasts</code> finds nothing where
           <code>big_breasts</code> does. A bare word is one tag, <code>tag:"…"</code> is an exact
           name including its namespace, a quoted phrase searches titles, and
-          <code>source:ehentai</code> pins provenance. An item has exactly one
-          <code>ext:</code> value, so <code>ext:gif ext:mp4</code> is empty by construction.
+          <code>source:ehentai</code> pins provenance. An <code>ext:</code> value is the name a
+          file carries: one file, one value, and a gallery that imported three formats answers
+          <code>ext:</code> three times over — a value the writers recorded, never a suffix the
+          query guessed. A fact this vault has never read off a file would say
+          *Not measured yet* rather than sit in this zero: a NULL column never matches, so an
+          unmeasured vault is not a vault without it.
           <br /><br />
         {/if}
         <em>+ Clip URL</em> takes a single link — a booru post, a gallery, a direct image/video URL, or a

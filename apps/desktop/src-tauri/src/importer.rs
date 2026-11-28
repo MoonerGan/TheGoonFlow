@@ -186,6 +186,18 @@ fn describe_empty_scan(root: &Path, notes: &ScanNotes) -> String {
     msg
 }
 
+/// #76 stage S7: the `extension` tag for an import that just stored a pointer to a
+/// file. Refused unless the path is a **file**: `ext:` is a fact about a file, and a
+/// folder whose name happens to hold a dot (`Games\Doctor.Who`) would otherwise turn
+/// into an extension nobody ever measured. The facts job's backfill is the safety net
+/// for whatever this misses, not a licence to skip it here.
+fn tag_local_extension(conn: &rusqlite::Connection, item_id: &str, path: &std::path::Path) {
+    if !path.is_file() {
+        return;
+    }
+    let _ = db::set_item_extension_tag(conn, item_id, &path.to_string_lossy());
+}
+
 pub fn import_game_folder(
     state: &Core,
     root: String,
@@ -232,7 +244,18 @@ pub fn import_game_exe(
         .ok_or("cannot determine game folder from that exe")?
         .to_path_buf();
     let mut report = GameImportReport::default();
-    import_game_dirs(state, &[dir], &mut report, job);
+    import_game_dirs(state, std::slice::from_ref(&dir), &mut report, job);
+    // The folder is what the vault points at and a folder has no extension; the exe
+    // the user clicked is the file this item launches, and `ext:exe` is its fact.
+    if report.imported > 0 {
+        let url = format!("file:///{}", dir.to_string_lossy().replace('\\', "/"));
+        let inner = state.inner.lock().unwrap();
+        if let Some(opened) = inner.opened.as_ref() {
+            if let Some(id) = db::source_item_id(&opened.conn, "local", &url) {
+                tag_local_extension(&opened.conn, &id, &path);
+            }
+        }
+    }
     Ok(report)
 }
 
@@ -294,6 +317,8 @@ pub fn import_game_zip(
             db::insert_item(conn, &item).map_err(|e| e.to_string())?;
             db::insert_source(conn, &id, "local", &url, None, Some(&now))
                 .map_err(|e| e.to_string())?;
+            // The zip is the file this item points at, so `ext:zip` is a fact.
+            tag_local_extension(conn, &id, &path);
             if let Some(tag) = info.tag {
                 if let Ok(tag_id) = db::tag_get_or_create(conn, tag, db::TYPE_SITE_FLAG) {
                     let _ = db::link_item_tag(conn, &id, tag_id);
@@ -381,6 +406,9 @@ fn import_game_dirs(
             let _ = db::delete_item(conn, &id);
             continue;
         }
+        // A folder has no extension, so this is usually a no-op here; the exe the
+        // user clicked on gets the tag in `import_game_exe`, where the file is known.
+        tag_local_extension(conn, &id, dir);
 
         if let Some(tag) = engine.tag {
             if let Ok(tag_id) = db::tag_get_or_create(conn, tag, db::TYPE_SITE_FLAG) {
@@ -464,6 +492,9 @@ pub fn import_image_files(
         } else {
             failed += 1;
         }
+        // The name on disk is the extension: an import that skipped this leaves the
+        // item unanswerable to `ext:` until the facts job's backfill sweeps it.
+        tag_local_extension(conn, &id, std::path::Path::new(p));
     }
     job.set_progress(paths.len(), paths.len(), "");
 
@@ -558,6 +589,9 @@ pub fn import_video_files(
             report.skipped += 1;
             continue;
         }
+        // A tracked video keeps its file's name as a fact, even though its bytes
+        // stay outside the vault (D15).
+        tag_local_extension(conn, &id, path);
         report.imported += 1;
         report.titles.push(title);
         // #16: try a first-frame tile right away (decoding happens with the

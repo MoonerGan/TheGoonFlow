@@ -8,15 +8,22 @@ this card cites was unreadable on any other machine.
 
 The vault is a throwaway one the probe builds itself: three disk-imported pictures in
 three folders (the image importer makes one item per folder), two tagged `big_breasts`,
-one of those also `anal` with site `ehentai`, plus 300 stub video paths so the library
-is 303 rows and the view's 300-row page has a second page behind it. The exe is the
+one of those also `anal` with site `ehentai`, plus 900 stub video paths so the library
+is 903 rows and the view's 300-row page has two more pages behind it. The exe is the
 tree's own debug build; `app_status.vaultRoot` is re-checked against the throwaway path
 before any query is typed.
 
-The games cases at the end run against the same vault: three game folders put through
-the app's own game importer, moved by hand onto three different pipeline stages (Alpha
-`wishlist`, Beta `played`, Gamma left where the importer files games, `downloaded`),
-two of them tagged `renpy`.
+The games fixtures are imported beside the paging ones rather than at the games cases,
+because the facts cases need un-read `local` rows in **both** grids: three game folders
+put through the app's own game importer, moved by hand onto three different pipeline
+stages (Alpha `wishlist`, Beta `played`, Gamma left where the importer files games,
+`downloaded`), two of them tagged. The one *Measure my files* click in this run happens
+on the games grid, and the facts cases then read the same answers back in the media
+grid: one job, both views.
+
+The facts job's own numbers come from the report strip, whose digits belong to the
+machine that ran it, so they are printed as `N` here — what this file pins is the
+sentence and the states around it, not how fast one box measured 903 rows.
 
 Not in here, on purpose: absolute paths, ports, pids, timestamps and pixel positions.
 Those are in the console output; they cannot be compared across machines.
@@ -74,7 +81,7 @@ Those are in the console output; they cannot be compared across machines.
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing is shown: the box does not parse. Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An item has exactly one ext: value, so ext:gif ext:mp4 is empty by construction. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing is shown: the box does not parse. Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
 - sidebar dupes control: `Possible dupes`
 - sidebar sections: `Library`, `Keep current`, `Vault`
 - vault line: `<scratch>\vault`
@@ -86,12 +93,11 @@ Those are in the console output; they cannot be compared across machines.
 - count line: `… matches · 3 in the library`
 - chips: `ext:gif`, `ext:mp4`
 - presets: `no tags`, `local only`, `no local file`
-- conflict: `ext:gif ext:mp4 cannot both be true: an item has exactly one `ext:` value, so this matches nothing`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing is shown: the box says this cannot match. ext:gif ext:mp4 cannot both be true: an item has exactly one `ext:` value, so this matches nothing A fact that was never measured would read *Not measured yet* instead: a NULL column never matches, so an unmeasured vault is not a vault without it. Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An item has exactly one ext: value, so ext:gif ext:mp4 is empty by construction. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing matches "ext:gif ext:mp4". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
 - sidebar dupes control: `Possible dupes`
 - sidebar sections: `Library`, `Keep current`, `Vault`
 - vault line: `<scratch>\vault`
@@ -111,7 +117,7 @@ Those are in the console output; they cannot be compared across machines.
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing is shown: the box does not parse. Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An item has exactly one ext: value, so ext:gif ext:mp4 is empty by construction. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing is shown: the box does not parse. Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
 - sidebar dupes control: `Possible dupes`
 - sidebar sections: `Library`, `Keep current`, `Vault`
 - vault line: `<scratch>\vault`
@@ -162,31 +168,30 @@ Those are in the console output; they cannot be compared across machines.
 ## 8. the no-tags preset
 
 - box: `-has:tags`
-- count line: `1 match · 3 in the library`
+- count line: `0 matches · 3 in the library`
 - chips: `-has:tags`
 - presets: `no tags` (on), `local only`, `no local file`
-- paging: `That is all of it` (disabled)
-- paging hint: `showing 1 of 1`
+- paging: none
+- paging hint: none
 - facts row: absent
-- tiles on screen: 1
-- empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- tiles on screen: 0
+- empty state: `Nothing matches "-has:tags". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
 - sidebar dupes control: `Possible dupes`
 - sidebar sections: `Library`, `Keep current`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 9. a fact nobody measured
+## 9. a fact the writers already read
 
 - box: `length>30s`
-- count line: `not measured yet · 3 in the library`
+- count line: `0 matches · 3 in the library`
 - chips: `length>30s`
 - presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
-- facts row: present
+- facts row: absent
 - tiles on screen: 0
-- empty state: `Not measured yet. This query asks about facts the vault has never read off the files — sizes, durations, picture dimensions, whether a file is animated, what extension it calls itself. A NULL fact never matches, so this is not "nothing has it", it is "nobody has looked". Measure my files`
+- empty state: `Nothing matches "length>30s". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
 - sidebar dupes control: `Possible dupes`
 - sidebar sections: `Library`, `Keep current`, `Vault`
 - vault line: `<scratch>\vault`
@@ -202,7 +207,7 @@ Those are in the console output; they cannot be compared across machines.
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "source:ehentai". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An item has exactly one ext: value, so ext:gif ext:mp4 is empty by construction. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing matches "source:ehentai". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
 - sidebar dupes control: `Possible dupes`
 - sidebar sections: `Library`, `Keep current`, `Vault`
 - vault line: `<scratch>\vault`
@@ -211,11 +216,11 @@ Those are in the console output; they cannot be compared across machines.
 ## 11. page 1 of a result that does not fit
 
 - box: none
-- count line: `303 matches · 303 in the library`
+- count line: `903 matches · 903 in the library`
 - chips: none
 - presets: `no tags`, `local only`, `no local file`
 - paging: `Load more` (enabled)
-- paging hint: `showing 300 of 303`
+- paging hint: `showing 300 of 903`
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
@@ -228,13 +233,47 @@ Those are in the console output; they cannot be compared across machines.
 ## 12. page 2, by cursor
 
 - box: none
-- count line: `303 matches · 303 in the library`
+- count line: `903 matches · 903 in the library`
+- chips: none
+- presets: `no tags`, `local only`, `no local file`
+- paging: `Load more` (enabled), `Back to start` (enabled)
+- paging hint: `showing 600 of 903`
+- facts row: absent
+- tiles on screen: 600
+- empty state: none
+- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 13. a third page, with three rows still behind it
+
+- box: none
+- count line: `903 matches · 903 in the library`
+- chips: none
+- presets: `no tags`, `local only`, `no local file`
+- paging: `Load more` (enabled), `Back to start` (enabled)
+- paging hint: `showing 900 of 903`
+- facts row: absent
+- tiles on screen: 900
+- empty state: none
+- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 14. the last page is short, and then it is over
+
+- box: none
+- count line: `903 matches · 903 in the library`
 - chips: none
 - presets: `no tags`, `local only`, `no local file`
 - paging: `That is all of it` (disabled), `Back to start` (enabled)
-- paging hint: `showing 303 of 303`
+- paging hint: `showing 903 of 903`
 - facts row: absent
-- tiles on screen: 303
+- tiles on screen: 903
 - empty state: none
 - layout: chips above grid = true, same column = true, chip row parent = `flex/column`
 - sidebar dupes control: `Possible dupes`
@@ -242,14 +281,14 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 13. back to the first page
+## 15. back to the first page
 
 - box: none
-- count line: `303 matches · 303 in the library`
+- count line: `903 matches · 903 in the library`
 - chips: none
 - presets: `no tags`, `local only`, `no local file`
 - paging: `Load more` (enabled)
-- paging hint: `showing 300 of 303`
+- paging hint: `showing 300 of 903`
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
@@ -259,16 +298,16 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 14. a site term, positively
+## 16. a site term, positively
 
 - box: `source:local`
-- count line: `300 matches · 303 in the library`
+- count line: `900 matches · 903 in the library`
 - chips: `source:local`
 - presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
-  - `source:local 300`
-- paging: `That is all of it` (disabled)
-- paging hint: `showing 300 of 300`
+  - `source:local 900`
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 900`
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
@@ -278,14 +317,14 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 15. the same term negated
+## 17. the same term negated
 
 - box: `-source:local`
-- count line: `3 matches · 303 in the library`
+- count line: `3 matches · 903 in the library`
 - chips: `-source:local`
 - presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
-  - `-source:local 300`
+  - `-source:local 900`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 3 of 3`
 - facts row: absent
@@ -297,9 +336,145 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 16. the dupes panel
+## 18. rows nobody has read
 
-- box: `-source:local`
+- box: `length>30s`
+- count line: `not measured yet · 903 in the library`
+- chips: `length>30s`
+- presets: `no tags`, `local only`, `no local file`
+- paging: none
+- paging hint: none
+- facts row: present
+- facts button: `Measure my files` (enabled)
+  - title: `one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word`
+- tiles on screen: 0
+- empty state: `Not measured yet. This query asks about facts the vault has never read off the files — sizes, durations, picture dimensions, whether a file is animated, what extension it calls itself. A NULL fact never matches, so this is not "nothing has it", it is "nobody has looked". Measure my files`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 19. the games grid asks the same question
+
+- box: `size>100mb`
+- count line: `not measured yet · 3 in the library`
+- chips: `size>100mb`
+- presets: `no tags`, `local only`, `no local file`
+- paging: none
+- paging hint: none
+- facts row: present
+- facts button: `Measure my files` (enabled)
+  - title: `one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word`
+- tiles on screen: 0
+- empty state: `Not measured yet. This query asks about facts the vault has never read off the files — sizes, durations, picture dimensions, what extension a file calls itself. A NULL fact never matches, so this is not "nothing has it", it is "nobody has looked". Measure my files`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 20. the click, and what the run showed
+
+- box: `size>100mb`
+- count line: `not measured yet · 3 in the library`
+- chips: `size>100mb`
+- presets: `no tags`, `local only`, `no local file`
+- paging: none
+- paging hint: none
+- facts row: present
+- facts button: `Measure my files` (enabled)
+  - title: `one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word`
+- tiles on screen: 0
+- empty state: `Not measured yet. This query asks about facts the vault has never read off the files — sizes, durations, picture dimensions, what extension a file calls itself. A NULL fact never matches, so this is not "nothing has it", it is "nobody has looked". Measure my files`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 21. measured, so the zero is an answer
+
+- box: `length>30s`
+- count line: `0 matches · 903 in the library`
+- chips: `length>30s`
+- presets: `no tags`, `local only`, `no local file`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "length>30s". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 22. a folder is not a file, so it carries no extension
+
+- box: `-ext:gif`
+- count line: `0 matches · 3 in the library`
+- chips: `-ext:gif`
+- presets: `no tags`, `local only`, `no local file`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "-ext:gif". A stage is one word — status:wishlist, and it composes with the rest. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles and circles, and source:dlsite pins provenance. Tags match exactly, case and all: RenPy finds nothing where renpy does. An item has exactly one status: value, so status:seen status:played is empty by construction. Import games with + Game folder (nested layouts OK), + Game zip (zipped repacks), or + Game .exe (point straight at the launcher). Everything imported is editable — click any card to correct it.`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 23. sizes the disk pass read
+
+- box: `size<10`
+- count line: `900 matches · 903 in the library`
+- chips: `size<10`
+- presets: `no tags`, `local only`, `no local file`
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 900`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 24. an extension nothing here is called
+
+- box: `ext:gif`
+- count line: `0 matches · 903 in the library`
+- chips: `ext:gif`
+- presets: `no tags`, `local only`, `no local file`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "ext:gif". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 25. the same extension negated
+
+- box: `-ext:gif`
+- count line: `903 matches · 903 in the library`
+- chips: `-ext:gif`
+- presets: `no tags`, `local only`, `no local file`
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 903`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 26. the dupes panel
+
+- box: `-ext:gif`
 - count line: none
 - chips: none
 - presets: none
@@ -314,7 +489,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 17. the games grid opens on the whole library
+## 27. the games grid opens on the whole library
 
 - box: none
 - count line: `3 matches · 3 in the library`
@@ -331,7 +506,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 18. status: selects the stage and the count follows it
+## 28. status: selects the stage and the count follows it
 
 - box: `status:wishlist`
 - count line: `1 match · 3 in the library`
@@ -350,7 +525,26 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 19. a stage with nothing on it
+## 29. two stages ANDed is named, not rendered as a search
+
+- box: `status:played status:wishlist`
+- count line: `0 matches · 3 in the library`
+- chips: `status:played`, `status:wishlist`
+- presets: `no tags`, `local only`, `no local file`
+- conflict: `status:played status:wishlist cannot both be true: an item has exactly one `status:` value, so this matches nothing`
+- autocomplete rows:
+  - `status:wishlist 0`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing is shown: the box says this cannot match. status:played status:wishlist cannot both be true: an item has exactly one `status:` value, so this matches nothing A fact that was never measured would read *Not measured yet* instead: a NULL column never matches, so an unmeasured vault is not a vault without it. A stage is one word — status:wishlist, and it composes with the rest. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles and circles, and source:dlsite pins provenance. Tags match exactly, case and all: RenPy finds nothing where renpy does. An item has exactly one status: value, so status:seen status:played is empty by construction. Import games with + Game folder (nested layouts OK), + Game zip (zipped repacks), or + Game .exe (point straight at the launcher). Everything imported is editable — click any card to correct it.`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Library`, `Keep current`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 30. a stage with nothing on it
 
 - box: `status:tracking`
 - count line: `0 matches · 3 in the library`
@@ -368,7 +562,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 20. the five stages, with their counts
+## 31. the five stages, with their counts
 
 - box: `status:`
 - count line: `… matches · 3 in the library`
@@ -391,7 +585,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 21. the no-tags preset on the games grid
+## 32. the no-tags preset on the games grid
 
 - box: `-has:tags`
 - count line: `1 match · 3 in the library`
@@ -408,7 +602,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 22. a bare word is a tag on this view too
+## 33. a bare word is a tag on this view too
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
@@ -417,7 +611,7 @@ Those are in the console output; they cannot be compared across machines.
 - autocomplete rows:
   - `probe-tag 2`
 - diagnostic: `how this query ran (1 tag term)`
-  - `probe-tag: 2 of 306 items -> semi-join`
+  - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 of 2`
 - facts row: absent
@@ -429,7 +623,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 23. a stage and a tag together
+## 34. a stage and a tag together
 
 - box: `status:played probe-tag`
 - count line: `1 match · 3 in the library`
@@ -438,7 +632,7 @@ Those are in the console output; they cannot be compared across machines.
 - autocomplete rows:
   - `probe-tag 1`
 - diagnostic: `how this query ran (1 tag term)`
-  - `probe-tag: 2 of 306 items -> semi-join`
+  - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 1 of 1`
 - facts row: absent
@@ -450,7 +644,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 24. a chip click edits the box, not a parallel state
+## 35. a chip click edits the box, not a parallel state
 
 - box: `probe-tag`
 - count line: `… matches · 3 in the library`
@@ -459,7 +653,7 @@ Those are in the console output; they cannot be compared across machines.
 - autocomplete rows:
   - `probe-tag 1`
 - diagnostic: `how this query ran (1 tag term)`
-  - `probe-tag: 2 of 306 items -> semi-join`
+  - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 (press Enter for the total)`
 - facts row: absent
@@ -471,7 +665,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 25. the query the chip left behind, committed
+## 36. the query the chip left behind, committed
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
@@ -480,7 +674,7 @@ Those are in the console output; they cannot be compared across machines.
 - autocomplete rows:
   - `probe-tag 1`
 - diagnostic: `how this query ran (1 tag term)`
-  - `probe-tag: 2 of 306 items -> semi-join`
+  - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 of 2`
 - facts row: absent
@@ -492,7 +686,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 26. the games sidebar kept its own panels
+## 37. the games sidebar kept its own panels
 
 - box: `probe-tag`
 - count line: none

@@ -1423,32 +1423,48 @@ pub enum FactKey {
 /// The facts job's own progress question, in one read that never counts rows:
 /// is any stored original still un-measured? It is `refine_stored_facts`'s own
 /// `WHERE`, so "no row" means the job has nothing left to do — and "a row" means
-/// there is a *Measure my files* job to run. Note the half this job cannot do
-/// yet: the duration of a vaulted `video` row comes from the media probe stage S7
-/// adds, which is why `FactKey::Duration` also answers to the source probe below.
+/// there is a *Measure my files* job to run. Both kinds are listed because the job
+/// reads both: a `full` original answers pixel size and motion from its header, a
+/// `video` row answers duration and original pixels from its own atoms, and stage
+/// S7 added the second read for a container whose index sits at the end of the file
+/// (`moov` after `mdat`).
 pub const FACTS_PENDING_SQL: &str =
-    "SELECT 1 FROM media WHERE kind = 'full' AND probed_at IS NULL LIMIT 1";
+    "SELECT 1 FROM media WHERE kind IN ('full','video') AND probed_at IS NULL LIMIT 1";
 
-/// Has any source ever been measured at all? `sources.bytes` / `duration_ms` /
-/// `width` / `height` are the cache for disk files and bare links, and nothing
-/// writes them before stage S7, so `size>` on an on-disk-only item is unknown.
+/// The same question about the rows whose bytes the vault does **not** hold: an
+/// on-disk file answers size from `stat` and duration from its own container, a bare
+/// link answers both from ranged reads. `sources.probed_at` is the resume marker
+/// either way, and the v11 partial index is what keeps this a seek rather than a
+/// scan of every source in the library.
+pub const SOURCES_PENDING_SQL: &str = "SELECT 1 FROM sources WHERE probed_at IS NULL LIMIT 1";
+
+/// Has any source been measured at all? `sources.bytes` / `duration_ms` / `width` /
+/// `height` are the cache for disk files and bare links, and a vault whose facts job
+/// has never run has none of them, so `size>` on an on-disk-only item is unknown —
+/// which is a different sentence from "no item is that big".
 pub const SOURCE_FACTS_SEEN_SQL: &str = "SELECT 1 FROM sources WHERE probed_at IS NOT NULL LIMIT 1";
 
-/// Does this vault record file extensions anywhere? `ext:` and the extension arm
-/// of `type:video` read `tags` of the `extension` type, which no writer produced
-/// before stages S4/S7 (#77), so an old vault answers `ext:gif` with "nothing"
-/// truthfully and uselessly — the UI has to say which.
+/// Does this vault record file extensions anywhere? `ext:` and the extension arm of
+/// `type:video` read `tags` of the `extension` type, which no writer produced before
+/// stage S7 (#77), so a vault from before then answers `ext:gif` with "nothing"
+/// truthfully and uselessly — the UI has to say which. `backfill_extension_tags`
+/// closes the gap in bounded passes; until it has run, this is the count that says
+/// the gap is still open.
 pub const EXTENSION_TAGS_SEEN_SQL: &str = "SELECT 1 FROM tags AS t \
      JOIN tag_types AS tt ON tt.id = t.type_id WHERE tt.key = 'extension' LIMIT 1";
 
 /// Which terms plan their own negation instead of being wrapped in `NOT (…)`:
 /// the fact predicates, where `NOT (bytes > ?)` is true for a fact nobody ever
-/// measured. Everything else — tags, sources, `has:`, `stored:`, status, circle,
+/// measured. `ext:` belongs on this list for the same reason: a vault written
+/// before stage S7 has no `extension` tag anywhere, so `NOT (…name = ?)` would
+/// claim the whole library is “not a gif” on the strength of nothing being written
+/// down. Everything else — tags, sources, `has:`, `stored:`, status, circle,
 /// title, dates (both stamp columns are `NOT NULL`) — is honest as a complement.
 fn self_negates(node: &Node) -> bool {
     matches!(
         node,
         Node::Type { .. }
+            | Node::Ext { .. }
             | Node::Size { .. }
             | Node::Length { .. }
             | Node::Width { .. }
@@ -1661,9 +1677,9 @@ fn like_pattern(phrase: &str) -> String {
 /// `shape` is the tag term's predicate shape ([`TagShape`], decision 13). It matters to
 /// the two tag nodes and to nothing else: every other term either reads a column of the
 /// row or already reaches `items` through a correlated `EXISTS`. That includes the two
-/// places [`EXTENSION_SEMI`] is used — `ext:` is the same shape problem and would take the
-/// same rule, but decision 13 measured **tag** terms, so this stage does not pretend
-/// otherwise (plan §9).
+/// places [`EXTENSION_SEMI`] is used — stage S7 measured only **tag** terms, so the
+/// extension term keeps the semi-join shape it was planned with and is left out of the
+/// probe-shape experiment rather than assumed to behave the same (plan §9).
 fn fragment(node: &Node, negated: bool, params: &mut Vec<Value>, shape: TagShape) -> String {
     // A negated *fact* keeps the columns and flips the comparison; a negated
     // anything else keeps the operator and is wrapped in NOT by the caller.
@@ -1755,7 +1771,17 @@ fn fragment(node: &Node, negated: bool, params: &mut Vec<Value>, shape: TagShape
         },
         Node::Ext { ext } => {
             params.push(Value::Text(ext.clone()));
-            format!("{EXTENSION_SEMI}tt.key = 'extension' AND t.name = ?)")
+            if negated {
+                // “Not a gif” is only a fact if somebody wrote down what the file *is*.
+                // An item with no `extension` tag at all — every item in a vault written
+                // before stage S7 — matches neither direction, exactly as a NULL size
+                // matches neither `size>1mb` nor `-size>1mb`. The facts job's backfill is
+                // what turns this arm on; until it has run, the UI says the extensions
+                // are not recorded yet.
+                format!("{EXTENSION_SEMI}tt.key = 'extension' AND t.name <> ?)")
+            } else {
+                format!("{EXTENSION_SEMI}tt.key = 'extension' AND t.name = ?)")
+            }
         }
         Node::Source { site } => {
             params.push(Value::Text(site.clone()));

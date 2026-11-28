@@ -190,6 +190,23 @@ const SNAPSHOT = `const snap = () => {
     empty: text(document.querySelector('.empty')),
     panelTitle: text(document.querySelector('.panel-title')),
     factsRow: !!document.querySelector('.facts-row'),
+    // The facts card's own control (#76 stage S7). A disabled button is a different
+    // sentence from no button at all, so both are read here: the card either offers the
+    // job, says the job is running, or is absent because this vault was measured.
+    factsButton: (() => {
+      const b = document.querySelector('.facts-row button');
+      return b ? { label: text(b), disabled: !!b.disabled, title: b.title || '' } : null;
+    })(),
+    factsNote: text(document.querySelector('.facts-row .hint')),
+    // The activity strip: what the user is shown while a job runs, including whether
+    // the Stop control is there. **Live rows only**, and labels only: a finished row
+    // lingers for twelve seconds and its note carries this machine's timings, so either
+    // one would make the tracked report unrepeatable.
+    activity: [...document.querySelectorAll('.activity-row:not(.activity-done)')].map((r) => ({
+      label: text(r.querySelector('.activity-label strong')),
+      stop: !!r.querySelector('button.danger'),
+    })),
+    reportText: text(document.querySelector('.report-text')),
     tiles,
     // invariant 24 / plan §5: the chips row is one block **above** the grid, never a
     // flex sibling of the thing it describes. Measured, not asserted.
@@ -245,7 +262,7 @@ const PAGE = {
     return { unlocked, vaultRoot: status.vaultRoot, imports, titles, taggedNow: counted.total };
   })()`,
 
-  /** The paging fixtures: 300 video paths. Videos are the cheap bulk, because the
+  /** The paging fixtures: 900 video paths. Videos are the cheap bulk, because the
    *  importer records the path and its `local` source and never stores or decodes the
    *  bytes, so a second page exists without a minute of thumbnailing. */
   bulk: (paths) => `(async () => {
@@ -382,6 +399,122 @@ const PAGE = {
     await sleep(900);
     return { ok: true };
   })()`,
+
+  /** *Measure my files*, sampled rather than snapshotted. A job over 900 rows takes a
+   *  few seconds, and the states that matter (the strip with its Stop button, the card
+   *  that says "Measuring now.", the absence of a second button) only exist while it
+   *  runs — so this polls every 50 ms and reports what it saw across the whole run,
+   *  instead of betting that one snapshot lands in the middle of it. */
+  measureWatch: () => `(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const text = (el) => (el && el.textContent ? el.textContent.replace(/\\s+/g, ' ').trim() : '');
+    const inv = (c, a) => window.__TAURI_INTERNALS__.invoke(c, a || {}, {});
+    const live = () => [...document.querySelectorAll('.activity-row:not(.activity-done)')];
+    const card = () => document.querySelector('.facts-row');
+    const report = () => text(document.querySelector('.report-text'));
+    const start = [...document.querySelectorAll('.facts-row button')].find((b) =>
+      /measure my files/i.test(text(b)),
+    );
+    if (!start) return { err: 'no enabled Measure my files button on the facts card' };
+    const before = { disabled: !!start.disabled, label: text(start), title: start.title || '' };
+    // what the strip already said (a stage change from the fixtures, usually): the view's
+    // own report strip is reused, so only a *changed* sentence counts as this job's answer
+    const beforeReport = report();
+    const statusBefore = await inv('facts_status', {}).catch((e) => ({ err: String(e) }));
+    start.click();
+    const call = (c, a) => inv(c, a).catch((e) => ({ err: String(e && e.message ? e.message : e) }));
+    let statusWhile = null;
+    const seen = [];
+    let sawRow = false;
+    let cardGone = 0;
+    let stripSamples = 0;
+    let lastReport = '';
+    let reportRaw = '';
+    // The second-click probe: while the strip is polling, the card may still show its
+    // button for a few hundred ms after the backend started the job. What protects the
+    // user there is not the DOM, it is the command refusing a second sweep — so we click
+    // it once, deliberately, and look for that sentence.
+    let secondTried = false;
+    let secondOffered = false;
+    let secondRefused = false;
+    for (let i = 0; i < 1200; i += 1) {
+      await sleep(50);
+      const rows = live();
+      if (rows.length) sawRow = true;
+      // The card is read defensively: while the job runs, the activity poll makes both
+      // views re-query, and a grid mid-query briefly has no rows at all — which
+      // unmounts this branch for a frame. That is the view re-reading itself, not a bug;
+      // what this loop is looking for is the sentence, not a particular DOM node.
+      const c = card();
+      if (!c) cardGone += 1;
+      const stripText = rows.map((r) => text(r.querySelector('.activity-label strong'))).join(' ');
+      if (rows.length && /measuring/i.test(stripText)) stripSamples += 1;
+      seen.push({
+        strip: rows.map((r) => text(r.querySelector('.activity-label strong'))),
+        stop: rows.some((r) => !!r.querySelector('button.danger')),
+        card: c ? text(c) : '',
+        count: text(document.querySelector('.query-count')),
+        button: c ? [...c.querySelectorAll('button')].map(text) : [],
+      });
+      const running = seen.some((s) => /measuring now/i.test(s.count || ''));
+      if (running && !secondTried) {
+        secondTried = true;
+        const again = [...document.querySelectorAll('.facts-row button')].find((b) =>
+          /measure my files/i.test(text(b)),
+        );
+        // nothing to click is the good answer: the card stopped offering a second sweep
+        secondOffered = !!again;
+        if (again) again.click();
+      }
+      const rep = report();
+      if (rep && rep !== beforeReport) {
+        if (!reportRaw) reportRaw = rep;
+        if (/extension tags/.test(rep)) lastReport = rep;
+        if (/already running/i.test(rep)) secondRefused = true;
+      }
+      // one read of the backend's own two answers, taken a moment after the click:
+      // 'running' is whether the job exists, 'pending' whether any row is left un-asked
+      if (i === 3) statusWhile = await call('facts_status', {});
+      // Three ways out: the strip showed the job and then let go of it; or the command
+      // returned and the view's own strip is printing an answer (its numbers, or the
+      // reason it has none). The second is the fallback because the activity list is
+      // polled, not pushed.
+      if (
+        (sawRow && rows.length === 0) ||
+        (/extension tags/.test(rep) && i > 20) ||
+        (reportRaw && i > 20)
+      )
+        break;
+    }
+    return {
+      ok: true,
+      before,
+      beforeReport,
+      statusBefore,
+      statusWhile,
+      reportRaw,
+      samples: seen.length,
+      samplesWithoutCard: cardGone,
+      stripSamples,
+      report: lastReport,
+      stripLabel: seen.some((s) => s.strip.some((x) => /measuring/i.test(x))),
+      // only samples *after* the view knew a job was running: before that, the button
+      // being there is the poll lagging, not the app offering a second sweep
+      secondButtonAfterRunning: (() => {
+        const at = seen.findIndex((s) => /measuring now/i.test(s.count || ''));
+        return at >= 0 && seen.slice(at + 1).some((s) => s.button.some((b) => /measure my files/i.test(b)));
+      })(),
+      secondOffered,
+      secondTried,
+      secondRefused,
+      stopButton: seen.some((s) => s.stop),
+      cardSaidMeasuring: seen.some((s) => /measuring now/i.test(s.card || '')),
+      countSaidMeasuring: seen.some((s) => /measuring now/i.test(s.count || '')),
+      // what the strip held, for the log: rows without a label mean the probe's
+      // selector is wrong, and that difference decides whose bug a failure is
+      stripRaw: [...document.querySelectorAll('.activity')].map(text).join(' | ').slice(0, 300),
+    };
+  })()`,
 };
 
 function freePort() {
@@ -460,15 +593,22 @@ function renderReport(seen) {
     '',
     'The vault is a throwaway one the probe builds itself: three disk-imported pictures in',
     'three folders (the image importer makes one item per folder), two tagged `big_breasts`,',
-    'one of those also `anal` with site `ehentai`, plus 300 stub video paths so the library',
-    'is 303 rows and the view\'s 300-row page has a second page behind it. The exe is the',
+    'one of those also `anal` with site `ehentai`, plus 900 stub video paths so the library',
+    'is 903 rows and the view\'s 300-row page has two more pages behind it. The exe is the',
     'tree\'s own debug build; `app_status.vaultRoot` is re-checked against the throwaway path',
     'before any query is typed.',
     '',
-    'The games cases at the end run against the same vault: three game folders put through',
-    'the app\'s own game importer, moved by hand onto three different pipeline stages (Alpha',
-    '`wishlist`, Beta `played`, Gamma left where the importer files games, `downloaded`),',
-    'two of them tagged `renpy`.',
+    'The games fixtures are imported beside the paging ones rather than at the games cases,',
+    'because the facts cases need un-read `local` rows in **both** grids: three game folders',
+    'put through the app\'s own game importer, moved by hand onto three different pipeline',
+    'stages (Alpha `wishlist`, Beta `played`, Gamma left where the importer files games,',
+    '`downloaded`), two of them tagged. The one *Measure my files* click in this run happens',
+    'on the games grid, and the facts cases then read the same answers back in the media',
+    'grid: one job, both views.',
+    '',
+    'The facts job\'s own numbers come from the report strip, whose digits belong to the',
+    'machine that ran it, so they are printed as `N` here — what this file pins is the',
+    'sentence and the states around it, not how fast one box measured 903 rows.',
     '',
     'Not in here, on purpose: absolute paths, ports, pids, timestamps and pixel positions.',
     'Those are in the console output; they cannot be compared across machines.',
@@ -493,6 +633,23 @@ function renderReport(seen) {
     out.push(`- paging: ${s.paging.map((b) => `\`${b.label}\` (${b.disabled ? 'disabled' : 'enabled'})`).join(', ') || 'none'}`);
     out.push(`- paging hint: ${q(s.pagingHint)}`);
     out.push(`- facts row: ${s.factsRow ? 'present' : 'absent'}`);
+    if (s.factsButton) {
+      out.push(
+        `- facts button: \`${s.factsButton.label}\` (${s.factsButton.disabled ? 'disabled' : 'enabled'})`,
+      );
+      out.push(`  - title: ${q(s.factsButton.title)}`);
+    }
+    if (s.factsNote) out.push(`- facts note: ${q(s.factsNote)}`);
+    if (s.activity.length) {
+      out.push(
+        `- activity strip: ${s.activity
+          .map((a) => `\`${a.label}\`${a.stop ? ' (Stop)' : ''}`)
+          .join(', ')}`,
+      );
+    }
+    // The report strip is where a job's numbers land in the view. Its digits are this
+    // machine's, so they are masked here: the sentence's shape is what this file pins.
+    if (s.reportText) out.push(`- report strip: ${q(s.reportText.replace(/\d+(\.\d+)?/g, 'N'))}`);
     out.push(`- tiles on screen: ${s.tiles.length}`);
     out.push(`- empty state: ${q(s.empty)}`);
     if (s.layout) {
@@ -567,18 +724,23 @@ async function main() {
     console.log(`fixture ${f.dir}/${f.file}: ${bytes} B, ${f.w}x${f.h}`);
   }
   // Paging needs a result that does not fit on one page, and the view's page is 300
-  // rows, so three items are not enough: 300 more come from the video importer, which
+  // rows, so three items are not enough: 900 more come from the video importer, which
   // records a path and a `local` source without reading the bytes (so the padding is
-  // four bytes each, and the import is seconds rather than a thumbnailing run).
+  // four bytes each, and the import is seconds rather than a thumbnailing run). That
+  // bulk is also what makes stage S7's facts job **observable**: the activity strip is
+  // polled every 800 ms, and a sweep over 303 rows finished inside one poll interval,
+  // so the states this probe is meant to see (the strip row, its Stop control, the
+  // card's "Measuring now.") existed only between two polls. 900 un-read disk rows put
+  // the job into the seconds, where a running job either shows itself or does not.
   const BULK = [];
   const bulkDir = path.join(SCRATCH, 'bulk');
   fs.mkdirSync(bulkDir, { recursive: true });
-  for (let i = 0; i < 300; i += 1) {
+  for (let i = 0; i < 900; i += 1) {
     const file = path.join(bulkDir, `probe-video-${String(i).padStart(3, '0')}.mp4`);
     fs.writeFileSync(file, Buffer.from([0x00, 0x00, 0x00, 0x20]));
     BULK.push(file);
   }
-  console.log(`paging fixtures: 300 stub video files in ${bulkDir}`);
+  console.log(`paging fixtures: 900 stub video files in ${bulkDir}`);
   // Three game folders for the games cases at the end of the run. Cheap: one text
   // file each, and the game importer reads no bytes.
   const GAMES_DIR = path.join(SCRATCH, 'games');
@@ -739,14 +901,18 @@ async function main() {
       ...(s.tiles.length !== 0 ? [`the grid still shows ${s.tiles.length} tiles for a query that does not parse`] : []),
     ]);
 
-    // 4. an unsatisfiable conjunction of a single-valued key is noticed, not rendered
-    //    as an empty grid (plan §4's `ext:gif ext:mp4`)
+    // 4. an AND of two `ext:` terms is no longer a contradiction. Stage S7 tagged each
+    //    file an import stores, so one item can carry several extension tags and the
+    //    media view's old "cannot both be true" hint was deleted with the assumption it
+    //    rested on. Here it is a plain honest zero: this vault's three pictures call
+    //    themselves png. (The games view keeps the same check for `status:`, which really
+    //    is one column — case 21 below.)
     s = await shot('type ext:gif ext:mp4', PAGE.type('ext:gif ext:mp4'));
     failures += record('two extensions ANDed', s, [
-      ...(!s.conflict ? ['nothing said the conjunction cannot be true'] : []),
-      ...(s.conflict && !/exactly one/.test(s.conflict) ? [`the hint does not explain why: ${JSON.stringify(s.conflict)}`] : []),
-      ...(s.factsRow ? ['a query that is impossible by construction also claimed "not measured yet"'] : []),
-      ...(!/cannot match/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)} instead of naming the conflict`] : []),
+      ...(s.conflict ? [`a hint still claims two ext: terms cannot both be true: ${JSON.stringify(s.conflict)}`] : []),
+      ...(s.tiles.length !== 0 ? [`the grid shows ${s.tiles.length} tiles for two extensions nothing here is called`] : []),
+      ...(s.factsRow ? ['a query over a tag the writers record claimed "not measured yet"'] : []),
+      ...(!/Nothing matches/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)}, expected the honest zero`] : []),
     ]);
 
     // 5. autocomplete rows, with the count of the query already typed
@@ -775,24 +941,36 @@ async function main() {
     ]);
 
     // 8. the #40 queues survive as presets: one click writes the predicate, and the
-    //    old "no tags" queue is what `-has:tags` answers
+    //    old "no tags" queue is what `-has:tags` answers. **Its answer changed in stage
+    //    S7, honestly:** the media image importer now records an `extension` tag for the
+    //    file it stores, so the third picture here — untagged by the probe, but not
+    //    tagless — is no longer an answer to `no tags`. Nothing in this media vault is
+    //    untagged any more, and the queue being empty is the true state rather than
+    //    something the preset lost. The games grid (case 24) still has a genuinely
+    //    untagged row, because a game folder is not a file and gets no extension tag.
     s = await shot('clear first', PAGE.type(''));
     s = await shot('click the no-tags preset', PAGE.clickWhere('.query-presets .preset', 'no tags'));
     s = await shot('Enter', PAGE.press('Enter'));
     failures += record('the no-tags preset', s, [
       ...(s.boxValue !== '-has:tags' ? [`the box holds ${JSON.stringify(s.boxValue)}, the preset should have written -has:tags`] : []),
       ...(!s.presets.some((p) => p.label === 'no tags' && p.on) ? ['the preset does not show as active'] : []),
-      ...(!/\b1 match\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 1 match`] : []),
-      ...(s.tiles.length !== 1 ? [`grid shows ${s.tiles.length} tiles`] : []),
+      ...(!/\b0 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 0 (every stored file now carries its extension tag)`] : []),
+      ...(s.tiles.length !== 0 ? [`grid shows ${s.tiles.length} tiles`] : []),
+      ...(s.factsRow ? ['`-has:tags` claimed an unmeasured fact'] : []),
     ]);
 
-    // 9. a fact predicate on a vault that has never measured that fact says so
+    // 9. a fact predicate over rows the writers already read is an answer, not an
+    //    apology. Stage S7 is what changed this: the importers stamp `probed_at` on the
+    //    bytes they store, so a vault of three just-imported pictures has been looked
+    //    at, and `length>30s` answering zero is the honest result rather than "nobody
+    //    has looked" (invariant 27 cuts both ways).
     s = await shot('type length>30s', PAGE.type('length>30s'));
     s = await shot('Enter', PAGE.press('Enter'));
-    failures += record('a fact nobody measured', s, [
-      ...(!s.factsRow ? ['no "not measured yet" row; a bare zero would read as an answer'] : []),
-      ...(!/not measured yet/.test(s.count || '') ? [`the count line reads ${JSON.stringify(s.count)}, which claims a number for an unmeasured fact`] : []),
-      ...(s.empty && /Nothing matches/.test(s.empty) && !s.factsRow ? ['an unmeasured fact rendered as "nothing matches"'] : []),
+    failures += record('a fact the writers already read', s, [
+      ...(s.factsRow ? [`the facts card appeared although every row in this vault was probed at import: ${JSON.stringify(s.empty)}`] : []),
+      ...(!/Nothing matches/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)}, expected the measured zero`] : []),
+      ...(!/\b0 matches\b/.test(s.count || '') ? [`the count line reads ${JSON.stringify(s.count)}, expected 0 matches`] : []),
+      ...(s.factsButton ? [`a *Measure my files* control for a vault with nothing left to measure: ${JSON.stringify(s.factsButton)}`] : []),
     ]);
 
     // 10. the honest empty: a term that parses and matches nothing says so, and does
@@ -805,38 +983,65 @@ async function main() {
       ...(!/\b0 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}`] : []),
     ]);
 
-    // 11. paging, measured across a real page boundary. 300 video paths are imported
-    //     (one item per file, no bytes read), so the media library is 303 rows and the
-    //     view's 300-row page has a second page behind it. A cursor gives load-more +
+    // 11. paging, measured across a real page boundary. 900 video paths are imported
+    //     (one item per file, no bytes read), so the media library is 903 rows and the
+    //     view's 300-row page has two more pages behind it. A cursor gives load-more +
     //     back-to-start; a page number over a grid that shifts would be a lie
-    //     (invariant 31).
+    //     (invariant 31). The last page is the interesting one: it is the three pictures,
+    //     a short page at the end of a cursor walk, and there is no third page after it.
     const bulk = await ev(PAGE.bulk(BULK));
     if (!bulk.ok) throw new Error(`the paging fixtures would not import: ${JSON.stringify(bulk.report)}`);
     console.log(`paging fixtures: ${bulk.report.imported} video items tracked`);
+    // The games fixtures are imported here rather than at the games cases at the end of
+    // the run, because stage S7's facts cases need a *second* view holding un-read
+    // `local` rows: the card is opened in the media grid and the one click that clears
+    // the whole vault is taken from the games grid. The games cases below read the same
+    // three rows back, so nothing about them changes.
+    const games = await ev(PAGE.games(GAMES_DIR));
+    if (!games.ok) throw new Error(`the games fixtures would not import: ${JSON.stringify(games)}`);
+    console.log(
+      `games fixtures: ${games.report.imported} folders (${games.titles.join(', ')}), ` +
+        `stages ${JSON.stringify(games.stages)}, status:wishlist answers ${games.wishlistTotal}`,
+    );
     await new Promise((r) => setTimeout(r, 1500));
     s = await shot('clear and commit', PAGE.type(''));
     s = await shot('Enter', PAGE.press('Enter'));
     failures += record('page 1 of a result that does not fit', s, [
       ...(s.tiles.length !== 300 ? [`the first page rendered ${s.tiles.length} tiles, expected exactly 300`] : []),
-      ...(!/showing 300 of 303/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}, expected "showing 300 of 303"`] : []),
+      ...(!/showing 300 of 903/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}, expected "showing 300 of 903"`] : []),
       ...(!s.paging.some((b) => b.label === 'Load more' && !b.disabled) ? [`no enabled load-more control: ${JSON.stringify(s.paging)}`] : []),
       ...(s.paging.some((b) => /page \d|next|prev/i.test(b.label)) ? ['a page-number control on a keyset-paged grid'] : []),
-      ...(!/303 matches/.test(s.count || '') ? [`the committed total reads ${JSON.stringify(s.count)}`] : []),
+      ...(!/903 matches/.test(s.count || '') ? [`the committed total reads ${JSON.stringify(s.count)}`] : []),
+      ...(s.paging.some((b) => b.label === 'That is all of it') ? ['an exhausted-result control while two more pages are pending'] : []),
       ...(!s.dupesButton ? ['the *Possible dupes* sidebar item is gone'] : []),
       ...(!s.sidebar.some((x) => /vault/i.test(x)) ? ['no Vault section in the sidebar'] : []),
     ]);
     s = await shot('load more', PAGE.clickWhere('.query-paging button', 'Load more'));
     failures += record('page 2, by cursor', s, [
-      ...(s.tiles.length !== 303 ? [`the grid holds ${s.tiles.length} tiles after load-more, expected 303`] : []),
-      ...(!/showing 303 of 303/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}, expected "showing 303 of 303": an append may not drop a total that was already paid for`] : []),
-      ...(!/303 matches/.test(s.count || '') ? [`the count line reads ${JSON.stringify(s.count)} after load-more, which lost the total`] : []),
+      ...(s.tiles.length !== 600 ? [`the grid holds ${s.tiles.length} tiles after load-more, expected 600`] : []),
+      ...(!/showing 600 of 903/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}, expected "showing 600 of 903": an append may not drop a total that was already paid for`] : []),
+      ...(!/903 matches/.test(s.count || '') ? [`the count line reads ${JSON.stringify(s.count)} after load-more, which lost the total`] : []),
       ...(!s.paging.some((b) => b.label === 'Back to start') ? [`no way back to the first page: ${JSON.stringify(s.paging)}`] : []),
-      ...(s.paging.some((b) => b.label === 'Load more') ? ['a third page offered where the result is exhausted'] : []),
+      ...(!s.paging.some((b) => b.label === 'Load more' && !b.disabled) ? ['the second page says the result is exhausted while more rows are pending'] : []),
+      ...(s.paging.some((b) => /page \d|next|prev/i.test(b.label)) ? ['a page-number control on a keyset-paged grid'] : []),
+    ]);
+    s = await shot('and a third page', PAGE.clickWhere('.query-paging button', 'Load more'));
+    failures += record('a third page, with three rows still behind it', s, [
+      ...(s.tiles.length !== 900 ? [`the grid holds ${s.tiles.length} tiles on page 3, expected 900`] : []),
+      ...(!/showing 900 of 903/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}, expected "showing 900 of 903"`] : []),
+      ...(!s.paging.some((b) => b.label === 'Load more' && !b.disabled) ? ['page 3 says the result is exhausted while three rows are still pending'] : []),
+    ]);
+    s = await shot('and the short last page', PAGE.clickWhere('.query-paging button', 'Load more'));
+    failures += record('the last page is short, and then it is over', s, [
+      ...(s.tiles.length !== 903 ? [`the grid holds ${s.tiles.length} tiles at the end of the walk, expected 903`] : []),
+      ...(!/showing 903 of 903/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}, expected "showing 903 of 903"`] : []),
+      ...(s.paging.some((b) => b.label === 'Load more') ? ['a fifth page offered where the result is exhausted'] : []),
+      ...(!s.paging.some((b) => b.label === 'That is all of it' && b.disabled) ? [`no exhausted control on an exhausted grid: ${JSON.stringify(s.paging)}`] : []),
     ]);
     s = await shot('back to start', PAGE.clickWhere('.query-paging button', 'Back to start'));
     failures += record('back to the first page', s, [
       ...(s.tiles.length !== 300 ? [`the grid holds ${s.tiles.length} tiles after back-to-start, expected the 300 of page 1`] : []),
-      ...(!/showing 300 of 303/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}`] : []),
+      ...(!/showing 300 of 903/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}`] : []),
     ]);
 
     // 12. provenance, now that the vault holds two kinds of local item: the image
@@ -847,9 +1052,10 @@ async function main() {
     s = await shot('type the site the importers write', PAGE.type('source:local'));
     s = await shot('Enter', PAGE.press('Enter'));
     failures += record('a site term, positively', s, [
-      ...(!/300 matches/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 300 (only the video importer writes a sources row)`] : []),
+      ...(!/900 matches/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 900 (only the video importer writes a sources row)`] : []),
       ...(s.tiles.length !== 300 ? [`grid shows ${s.tiles.length} tiles`] : []),
-      ...(s.paging.some((b) => b.label === 'Load more') ? ['*Load more* offered over a result the count says is exhausted (300 of 300)'] : []),
+      ...(!s.paging.some((b) => b.label === 'Load more') ? ['no more rows offered, although the count line says 900'] : []),
+      ...(!/showing 300 of 900/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}, expected "showing 300 of 900"`] : []),
     ]);
     s = await shot('type its negation', PAGE.type('-source:local'));
     s = await shot('Enter', PAGE.press('Enter'));
@@ -858,7 +1064,130 @@ async function main() {
       ...(s.tiles.length !== 3 ? [`grid shows ${s.tiles.length} tiles`] : []),
     ]);
 
-    // 13. *Possible dupes* still opens, and the Vault section still names this vault
+    // 13. the state the *Measure my files* button exists for. The 900 video paths were
+    //     imported after the pictures: their `media` rows and their `local` sources have
+    //     never been read, so this vault genuinely has un-asked rows, and the query that
+    //     asks about them has to say "nobody has looked" rather than answer zero. The
+    //     control is no longer a disabled promise: stage S7 made it the job. Nothing is
+    //     clicked here — the click happens in the games view (case 15), which is the
+    //     other half of the claim: one job answers both grids.
+    s = await shot('type a fact over un-read rows', PAGE.type('length>30s'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('rows nobody has read', s, [
+      ...(!s.factsRow ? ['no facts card, although 900 rows in this vault have never been probed'] : []),
+      ...(!/Not measured yet/.test(s.empty || '') ? [`the card says ${JSON.stringify(s.empty)}`] : []),
+      ...(!/not measured yet/.test(s.count || '') ? [`the count line reads ${JSON.stringify(s.count)}, which claims a number for an unmeasured fact`] : []),
+      ...(!s.factsButton ? ['the card has no control: a query the app cannot answer with a dead button is still un-answered'] : []),
+      ...(s.factsButton && s.factsButton.disabled ? ['the button is disabled: the job exists now, so it is allowed to be clicked'] : []),
+      ...(s.factsButton && !/measure my files/i.test(s.factsButton.label) ? [`the control is labelled ${JSON.stringify(s.factsButton && s.factsButton.label)}`] : []),
+      ...(s.factsButton && !/range/i.test(s.factsButton.title) ? [`the control's title does not say what it reads: ${JSON.stringify(s.factsButton && s.factsButton.title)}`] : []),
+    ]);
+
+    // 14. the games view is asking the same un-answered question: the game importer
+    //     wrote a `local` source row per folder and nobody has read them. Its card
+    //     carries the same control, and this is the one that gets clicked.
+    s = await shot('switch to games', PAGE.openGames);
+    s = await shot('type a fact query here too', PAGE.type('size>100mb'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('the games grid asks the same question', s, [
+      ...(!s.factsRow ? ['no facts card in the games view, although the game importer wrote un-read rows'] : []),
+      ...(!/Not measured yet/.test(s.empty || '') ? [`the games card says ${JSON.stringify(s.empty)}`] : []),
+      ...(!s.factsButton || s.factsButton.disabled ? [`the games view still offers a dead button: ${JSON.stringify(s.factsButton)}`] : []),
+      ...(!/not measured yet/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}`] : []),
+    ]);
+
+    // 15. one click, one job. The strip has to show it running with its Stop control,
+    //     the card has to change its sentence (a third one: "Measuring now."), and it
+    //     must not offer a second sweep while the first is running. Sampled across the
+    //     run, because all three of those states only exist during it. The sample
+    //     reader watches this view's card; the media view's own running state is read
+    //     afterwards (case 16), since both views share the activity subscription.
+    const watch = await ev(PAGE.measureWatch());
+    if (watch.err) throw new Error(watch.err);
+    console.log(
+      `facts job: ${watch.samples} samples, strip=${watch.stripLabel} (${watch.stripSamples} samples), ` +
+        `stop=${watch.stopButton} card=${watch.cardSaidMeasuring} count=${watch.countSaidMeasuring} ` +
+        `second offered=${watch.secondOffered} refused=${watch.secondRefused} extra button=${watch.secondButtonAfterRunning}`,
+    );
+    console.log(`facts job said: ${watch.report}`);
+    console.log(`strip held: ${JSON.stringify(watch.stripRaw)}`);
+    console.log(
+      `facts_status before=${JSON.stringify(watch.statusBefore)} while=${JSON.stringify(watch.statusWhile)}; ` +
+        `report strip went ${JSON.stringify((watch.beforeReport || '').slice(0, 60))} -> ${JSON.stringify((watch.reportRaw || '').slice(0, 200))}`,
+    );
+    failures += record('the click, and what the run showed', s, [
+      ...(!watch.stripLabel ? ['the activity strip never showed a measuring row: the job ran faster than the activity poll, so the sweep is too small to be watched (the fixture must stay big enough to observe it)'] : []),
+      ...(!watch.stopButton ? ['the running job had no Stop control: a job that cannot be stopped is not cancellable'] : []),
+      ...(!watch.cardSaidMeasuring ? ['the card never said "Measuring now." — the un-measured sentence was reused for a running job'] : []),
+      ...(!watch.countSaidMeasuring ? ['the count line kept claiming a number while the job was running'] : []),
+      ...(watch.secondButtonAfterRunning ? ['*Measure my files* was still offered after the view knew a sweep was running'] : []),
+      ...(watch.secondOffered && !watch.secondRefused ? ['a second *Measure my files* was clickable during the run and the backend did not answer it with the "already running" sentence: the guard is one-per-kind, and the user has to be told that'] : []),
+      ...(!watch.report ? ["the view never printed the job's own sentence, so its numbers died with the activity strip"] : []),
+    ]);
+    await new Promise((r) => setTimeout(r, 1500));
+    s = await shot('the strip and the grid after', null);
+
+    // 16. back to the media grid: the apology is gone. The query the media view had
+    //     committed before the job, re-read now that the sweep started in the **other**
+    //     view, is an honest zero — every row was asked, and the ones that could not
+    //     answer say so in their own note. The job's own numbers live in the report
+    //     strip, which is why they survive the activity strip letting go.
+    s = await shot('back to media', PAGE.open);
+    s = await shot('type the same fact again', PAGE.type('length>30s'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('measured, so the zero is an answer', s, [
+      ...(s.factsRow ? ['the facts card is still there after the measurement: this view did not re-read its query'] : []),
+      ...(!/Nothing matches/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)}`] : []),
+      ...(!/\b0 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected the measured 0`] : []),
+      ...(s.activity.length ? [`the strip still shows a running job: ${JSON.stringify(s.activity)}`] : []),
+      // The job's numbers are asserted in case 15, on the strip of the view that started
+      // it. They are **not** expected here: `report` is per-view state, and a sweep started
+      // in the games grid prints its sentence there, not in this grid. That is a limitation
+      // worth naming rather than papering over — switch tabs and the numbers go away, the
+      // same way any report strip expires.
+    ]);
+    // The same sweep covers the games grid, and its three rows are the honest exception
+    // to `ext:`: a game folder is a **folder**, so the disk pass had no file name to take
+    // an extension from and the importer wrote it none. `ext:` self-negates, so the
+    // negation matches nothing there too — the same "nobody measured it" honesty as a NULL
+    // size (DEVELOPMENT invariant 39). The point of this case is that the apology card is
+    // **gone** (the rows were probed) while the answer stays an honest zero.
+    s = await shot('the folders on the games grid', PAGE.openGames);
+    s = await shot('type the negation there', PAGE.type('-ext:gif'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    console.log(`games -ext:gif: ${JSON.stringify(s.count)} over ${s.tiles.length} tiles (the game folders are folders, so they carry no extension tag)`);
+    failures += record('a folder is not a file, so it carries no extension', s, [
+      ...(s.factsRow ? ['the facts card is still up in the games view after the sweep: this view did not re-read its query'] : []),
+      ...(!/\b0 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}: the three game folders should answer neither polarity of \`ext:\``] : []),
+      ...(s.tiles.length !== 0 ? [`grid shows ${s.tiles.length} tiles`] : []),
+    ]);
+    s = await shot('back to media', PAGE.open);
+
+    // 17. the bytes are known now, and so is what each file calls itself. 900 stub
+    //     videos of four bytes each: `size<10` answers them, because the disk pass
+    //     stated their size; `ext:` answers all 903 items because the writers recorded
+    //     the name each file carries; and the negation of an extension asks a real
+    //     question over tagged items instead of matching nothing by accident.
+    s = await shot('type size<10', PAGE.type('size<10'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('sizes the disk pass read', s, [
+      ...(!/900 matches/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 900 (the four-byte stubs)`] : []),
+      ...(s.tiles.length !== 300 ? [`grid shows ${s.tiles.length} tiles on the first page of 900`] : []),
+      ...(s.factsRow ? ['the facts card reappeared for a fact this vault has answered'] : []),
+    ]);
+    s = await shot('type ext:gif', PAGE.type('ext:gif'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('an extension nothing here is called', s, [
+      ...(!/\b0 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 0`] : []),
+      ...(s.factsRow ? ['`ext:` claimed the vault had never been asked, although the writers record the name'] : []),
+    ]);
+    s = await shot('type its negation', PAGE.type('-ext:gif'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('the same extension negated', s, [
+      ...(!/903 matches/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 903 (every item is tagged with a name that is not gif)`] : []),
+    ]);
+
+    // 18. *Possible dupes* still opens, and the Vault section still names this vault
     s = await shot('open possible dupes', PAGE.clickWhere('.sidebar .nav-item', 'Possible dupes'));
     failures += record('the dupes panel', s, [
       ...(!/possible duplicates/i.test(s.panelTitle || '') ? [`the panel title is ${JSON.stringify(s.panelTitle)}`] : []),
@@ -866,20 +1195,15 @@ async function main() {
       ...(!s.vaultLine || !s.vaultLine.includes(VAULT) ? [`the Vault section does not name the throwaway vault: ${JSON.stringify(s.vaultLine)}`] : []),
     ]);
 
-    // 14. the games grid (stage S6). Same session, same throwaway vault: three game
+    // 19. the games grid (stage S6). Same session, same throwaway vault: three game
     //     folders through the app's own game importer, moved onto three different
     //     pipeline stages, two of them tagged. The sidebar rails are gone from this view
     //     as well, so `status:` has to answer the pipeline question, the count line has
     //     to match the tiles under it, and the two #40 queues that were badges have to be
     //     terms. This is the live half of plan §7's S6 line: the unit pins cannot see
-    //     that the view renders the number it was handed.
-    const games = await ev(PAGE.games(GAMES_DIR));
-    if (!games.ok) throw new Error(`the games fixtures would not import: ${JSON.stringify(games)}`);
-    console.log(
-      `games fixtures: ${games.report.imported} folders (${games.titles.join(
-)}), ` +
-        `stages ${JSON.stringify(games.stages)}, status:wishlist answers ${games.wishlistTotal}`,
-    );
+    //     that the view renders the number it was handed. (Those three folders were
+    //     imported further up, next to the paging fixtures, so the facts cases could take
+    //     one sweep from this grid; nothing about them is different here.)
     s = await shot('open the games tab', PAGE.openGames);
     failures += record('the games grid opens on the whole library', s, [
       ...(s.tiles.length !== 3 ? [`the games grid shows ${s.tiles.length} tiles, expected the 3 imported folders`] : []),
@@ -895,7 +1219,7 @@ async function main() {
         : []),
     ]);
 
-    // 15. `status:` is a term like any other: it selects rows, the count beside it is
+    // 20. `status:` is a term like any other: it selects rows, the count beside it is
     //     the number of rows it selects, and it shows up as a chip like any other.
     s = await shot('type the stage term', PAGE.type('status:wishlist'));
     s = await shot('Enter', PAGE.press('Enter'));
@@ -907,7 +1231,20 @@ async function main() {
       ...(s.factsRow ? ['a stage term claimed "not measured yet"'] : []),
     ]);
 
-    // 16. a stage the vault holds nothing on: an honest zero, and an empty state that
+    // 21. two stages ANDed really is impossible — `items.status` is one column — so the
+    //      "cannot both be true" hint stays on this view even though the media view
+    //      dropped its copy of the check (its old subject, `ext:`, became multi-valued in
+    //      stage S7, see media case 4).
+    s = await shot('type two stages', PAGE.type('status:played status:wishlist'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('two stages ANDed is named, not rendered as a search', s, [
+      ...(!s.conflict ? ['nothing said the two stages cannot both be true'] : []),
+      ...(s.conflict && !/exactly one/.test(s.conflict) ? [`the hint does not explain why: ${JSON.stringify(s.conflict)}`] : []),
+      ...(!/cannot match/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)} instead of naming the conflict`] : []),
+      ...(s.tiles.length !== 0 ? [`the grid shows ${s.tiles.length} tiles for an impossible query`] : []),
+    ]);
+
+    // 22. a stage the vault holds nothing on: an honest zero, and an empty state that
     //     says nothing matches instead of borrowing the unmeasured-facts wording.
     s = await shot('type a stage nobody is on', PAGE.type('status:tracking'));
     s = await shot('Enter', PAGE.press('Enter'));
@@ -917,7 +1254,7 @@ async function main() {
       ...(s.factsRow ? ['an unmeasured-facts row for a term that only needs a column'] : []),
     ]);
 
-    // 17. the five stages as autocomplete rows, each wearing the count that term
+    // 23. the five stages as autocomplete rows, each wearing the count that term
     //     answers on top of the query already typed (plan §5). An empty stage is still
     //     offered, as 0: a stage holding nothing is a zero, not a missing word.
     s = await shot('type the keyword alone', PAGE.type('status:'));
@@ -928,7 +1265,7 @@ async function main() {
       ...(!s.suggest.some((x) => /^status:tracking 0$/.test(x)) ? [`rows ${JSON.stringify(s.suggest)}: an empty stage should still be offered, as 0`] : []),
     ]);
 
-    // 18. the presets here write grammar too: *no tags* is the old sidebar queue, and
+    // 24. the presets here write grammar too: *no tags* is the old sidebar queue, and
     //     it is `-has:tags` in the box, counted like the box.
     s = await shot('clear first', PAGE.type(''));
     s = await shot('click the no-tags preset', PAGE.clickWhere('.query-presets .preset', 'no tags'));
@@ -940,7 +1277,7 @@ async function main() {
       ...(!/\b1 match\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}`] : []),
     ]);
 
-    // 19. a stage composes with a tag, and taking the stage chip off changes the grid
+    // 25. a stage composes with a tag, and taking the stage chip off changes the grid
     //     because the box changed — there is no second filter state left to disagree.
     s = await shot('type a bare word', PAGE.type('probe-tag'));
     s = await shot('Enter', PAGE.press('Enter'));
@@ -969,7 +1306,7 @@ async function main() {
       ...(!/showing 2 of 2/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}`] : []),
     ]);
 
-    // 20. what the rails were *for* stays reachable: the panels below the grid are not
+    // 26. what the rails were *for* stays reachable: the panels below the grid are not
     //     the grid's filter, and the Vault section still names this vault.
     s = await shot('open possible dupes', PAGE.clickWhere('.sidebar .nav-item', 'Possible dupes'));
     failures += record('the games sidebar kept its own panels', s, [

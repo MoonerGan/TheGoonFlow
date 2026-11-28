@@ -81,6 +81,29 @@ export function stopJob(id: number) {
   void cancelJob(id).catch(() => {});
 }
 
+/**
+ * A job the UI has just asked the backend to start. While the app is idle the strip
+ * is polled every ~4 s, which is fine for a job that runs for minutes and wrong for
+ * one that runs for seconds: the row with its **Stop** control may never appear, and a
+ * job the user cannot reach a Stop button for is not really cancellable, whatever the
+ * backend says. So after starting a job we ask once immediately and then poll briskly
+ * until the backend confirms it is running (or gives up: it may already have
+ * finished, which is a legitimate answer).
+ *
+ * This does not fake anything in the strip — every row still comes from `list_jobs`.
+ * It only decides *when* to ask.
+ */
+export function noteJobStart(kind: string): void {
+  void poll();
+  let tries = 0;
+  const burst = setInterval(() => {
+    tries += 1;
+    void poll();
+    const last = activity.jobs.filter((j) => j.kind === kind).at(-1);
+    if ((last !== undefined && !last.finished) || tries >= 12) clearInterval(burst);
+  }, 200);
+}
+
 /** "running" | "finished" | "cancelled" | "idle" per job kind, for buttons
  * that must not start a second job of the same kind. */
 export function jobState(kind: string): "running" | "cancelled" | "finished" | "idle" {
@@ -94,7 +117,8 @@ export function jobState(kind: string): "running" | "cancelled" | "finished" | "
  * What the activity strip prints for a job. Every kind the backend starts is
  * listed here: `bookmarks`, `games`, `images`, `videos`, `enrich`, `updates`
  * (lib.rs), plus `clip` (both clip doors: lib.rs `clip_url` and the companion API),
- * `matches`, `video`, `extract` and `image` (lib.rs; #53's one-picture store).
+ * `matches`, `video`, `extract`, `image` (lib.rs; #53's one-picture store) and
+ * `facts` (#76 stage S7: *Measure my files*).
  *
  * An unknown kind falls back to its own name, never to a label that belongs to a
  * different job - that is what made an extension clip read as `updates: clipped …`.
@@ -111,6 +135,7 @@ const JOB_LABELS: Record<string, string> = {
   video: "video store",
   extract: "extract",
   image: "picture store",
+  facts: "measuring",
 };
 
 export function jobLabel(j: JobInfo): string {

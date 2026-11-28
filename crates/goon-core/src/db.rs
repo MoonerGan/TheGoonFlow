@@ -258,6 +258,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if v < 10 {
         migrate_v10(conn)?;
     }
+    if v < 11 {
+        migrate_v11(conn)?;
+    }
     Ok(())
 }
 
@@ -350,6 +353,55 @@ fn migrate_v10(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Schema v11 (#76 stage S7 / #78): the two columns the facts job needs to say
+/// **why** a fact is still missing, and the two partial indexes that let it find
+/// the un-measured rows without scanning the library.
+///
+/// A note column is not decoration. `probed_at` says a row was looked at; it
+/// cannot tell "the host ignores `Range`" from "this container has no duration
+/// atom" from "the file on disk is 12 bytes". Those are different sentences to the
+/// user and different bugs to whoever reads the log next, and all three leave the
+/// same NULL fact — so the reason has to be stored next to the fact, not only in
+/// the job's live strip note, which is gone the moment the job ends.
+///
+/// The indexes are partial on purpose (`WHERE probed_at IS NULL`): they stay small
+/// as the library grows, and once the vault is measured they hold nothing at all.
+/// Idempotent like every other step: each `ALTER` is guarded on `pragma_table_info`
+/// and the indexes are `IF NOT EXISTS`.
+fn migrate_v11(conn: &Connection) -> rusqlite::Result<()> {
+    let mut adds: Vec<String> = Vec::new();
+    for (table, col) in [("media", "probe_note"), ("sources", "probe_note")] {
+        if !has_column(conn, table, col) {
+            adds.push(format!(
+                "ALTER TABLE {table} ADD COLUMN {col} TEXT;",
+                table = table,
+                col = col
+            ));
+        }
+    }
+    conn.execute_batch(&format!(
+        "BEGIN;\n{}\nCOMMIT;",
+        if adds.is_empty() {
+            String::new()
+        } else {
+            adds.join("\n")
+        }
+    ))?;
+    conn.execute_batch(
+        "BEGIN;
+        -- the job's own progress question, as an index seek rather than a scan:
+        -- `WHERE probed_at IS NULL ORDER BY id LIMIT n` is what resume reads.
+        CREATE INDEX IF NOT EXISTS media_pending_probe_idx
+            ON media (id) WHERE probed_at IS NULL;
+        CREATE INDEX IF NOT EXISTS sources_pending_probe_idx
+            ON sources (id) WHERE probed_at IS NULL;
+
+        UPDATE meta SET value = '11' WHERE key = 'schema_version';
+        COMMIT;",
+    )?;
+    Ok(())
+}
+
 /// Timestamps in this schema are epoch **seconds as text** — the shape every
 /// command writes through `now_epoch()` in the desktop app, and the shape the
 /// `added:` / `updated:` query predicates compare against.
@@ -360,52 +412,128 @@ pub fn now_epoch_text() -> String {
         .unwrap_or_default()
 }
 
-/// #76: measure the two facts that can only come from the bytes themselves —
-/// the picture's own pixel size (header read, no decode) and whether the
-/// container says it moves (gif frame count, PNG `acTL`, WebP `ANIM`/`ANMF`).
+/// #76 (stages S1 and S7) / #78: measure the facts that can only come from the
+/// bytes themselves — a picture's own pixel size (header read, no decode), whether
+/// its container says it moves (gif frame count, PNG `acTL`, WebP `ANIM`/`ANMF`),
+/// and for a vaulted video its duration and original pixel size (`mvhd`/`tkhd`, the
+/// EBML `Duration`, or AVI's `avih` — see [`crate::facts`]).
 ///
-/// Not part of `migrate_v10`: this reads every stored original, so it runs as
-/// the facts job (stage S7) rather than inside unlock (D15: jobs, not modal
-/// blocking). It is **bounded and resumable**: `limit` rows per call, a row
-/// already looked at is marked in `media.probed_at` and never re-read, and an
-/// existing measurement is never replaced — `IFNULL` keeps it — so the job can
-/// be cancelled and resumed without un-probing anything (invariant 27).
+/// Not part of `migrate_v10`/`migrate_v11`: this reads the stored originals, so it
+/// runs as the facts job rather than inside unlock (D15: jobs, not modal blocking).
+/// It is **bounded and resumable**: `limit` rows per call, a row already looked at
+/// is marked in `media.probed_at` and never re-read, and an existing measurement is
+/// never replaced — `IFNULL` keeps it — so the job can be cancelled and resumed
+/// without un-probing anything (invariant 27).
 ///
-/// `full` rows only: a re-encoded 360 px tile says nothing about the original's
-/// size or motion, so thumb rows keep `animated` NULL. `duration_ms` is not this
-/// function's to know — no image container says how long a video is, and that
-/// fact comes from the same job's media probe.
+/// Two kinds of row, because the vault holds two, and they are read differently on
+/// purpose. A `full` image is read whole: its animation answer is not in the header
+/// (a cut-off read of a big gif can show one frame and report "still", which is
+/// inventing a fact), and stored originals are bounded by `media::MAX_MEDIA_BYTES`.
+/// A `video` row is read in **two slices at most** — a head slice and, when
+/// [`crate::facts::plan_second`] says the index atom is elsewhere, one more slice.
+/// A stored video can be 900 MB, and `substr` runs inside the encrypted engine, so
+/// reading its atoms never writes a plaintext copy anywhere. `bytes` is already
+/// known for a stored row, so no `Content-Length` dance is needed here.
+///
+/// Thumb rows stay out: a re-encoded 360 px tile says nothing about the original's
+/// size or motion, so `animated` stays NULL on them.
 pub fn refine_stored_facts(conn: &Connection, limit: usize) -> rusqlite::Result<FactScan> {
     let mut out = FactScan::default();
-    let mut rows: Vec<(i64, Vec<u8>)> = Vec::new();
+    let mut rows: Vec<(i64, String, i64)> = Vec::new();
     {
-        // probed_at is the progress marker: a row whose container would not
-        // answer is still a row that was read, and must not be read again.
+        // probed_at is the progress marker: a row whose container would not answer
+        // is still a row that was read, and must not be read again.
         let mut stmt = conn.prepare(
-            "SELECT id, data FROM media
-             WHERE kind = 'full' AND probed_at IS NULL
+            "SELECT id, kind, bytes FROM media
+             WHERE kind IN ('full','video') AND probed_at IS NULL
              ORDER BY id LIMIT ?1",
         )?;
         let mapped = stmt.query_map(params![limit as i64], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            // bytes is a v10 column and a half-finished upgrade can leave it NULL;
+            // 0 then means "the row's own length is unknown", which keeps
+            // plan_second from asking for a slice past the end.
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            ))
         })?;
         for row in mapped {
             rows.push(row?);
         }
     }
-    // IFNULL on the measurements: a container that will not answer here must
-    // not erase a size some earlier path did record (invariant 27 only lets a
-    // fact be unknown, never unknown again).
+    // Second slice: an absolute offset (`substr` is 1-based) or the last N bytes.
+    // Both shapes take the same three parameters, so the call site stays one line;
+    // for the tail shape `?2` and `?3` are the same length, which is what "the last
+    // N bytes" means.
+    let head_sql = "SELECT CAST(substr(data, 1, ?2) AS BLOB) FROM media WHERE id = ?1";
+    let at_sql = "SELECT CAST(substr(data, ?2 + 1, ?3) AS BLOB) FROM media WHERE id = ?1";
+    let tail_sql = "SELECT CAST(substr(data, (0 - ?2), ?3) AS BLOB) FROM media WHERE id = ?1";
+    let whole_sql = "SELECT data FROM media WHERE id = ?1";
+    // IFNULL on the measurements: a container that will not answer here must not
+    // erase a size some earlier path did record (invariant 27 only lets a fact be
+    // unknown, never unknown again).
     let mut upd = conn.prepare(
         "UPDATE media
          SET width = IFNULL(?2, width),
              height = IFNULL(?3, height),
              animated = IFNULL(?4, animated),
-             probed_at = ?5
+             duration_ms = IFNULL(?5, duration_ms),
+             probed_at = ?6,
+             probe_note = ?7
          WHERE id = ?1",
     )?;
-    for (id, data) in rows {
+    for (id, kind, bytes) in rows {
         out.scanned += 1;
+        if kind == "video" {
+            out.video += 1;
+            // A stored original can be 900 MB, and reading all of it to learn one
+            // number is the thing this stage exists to avoid: the atoms live in two
+            // slices at most, and `substr` runs inside the encrypted engine, so no
+            // plaintext copy of a vaulted file is ever written anywhere.
+            let cap = crate::facts::HEAD_CAP as i64;
+            let head: Vec<u8> = conn.query_row(head_sql, params![id, cap], |r| r.get(0))?;
+            let total = if bytes > 0 { Some(bytes as u64) } else { None };
+            // Assigned inside the `if let` below and borrowed by `second`, so it is
+            // declared first: the borrow must outlive the match arm.
+            let slice: Vec<u8>;
+            let mut second: Option<(u64, &[u8])> = None;
+            if let Some(what) = crate::facts::plan_second(&head, total) {
+                let (offset, sql, a, b) = match what {
+                    crate::facts::Second::At { offset, len } => {
+                        (offset, at_sql, offset as i64, len as i64)
+                    }
+                    crate::facts::Second::Tail { len } => {
+                        (crate::facts::END_OF_FILE, tail_sql, len as i64, len as i64)
+                    }
+                };
+                slice = conn.query_row(sql, params![id, a, b], |r| r.get(0))?;
+                second = Some((offset, slice.as_slice()));
+            }
+            let f = crate::facts::video_facts(&head, second);
+            if f.duration_ms.is_some() {
+                out.durations += 1;
+            } else {
+                out.unknown_duration += 1;
+            }
+            upd.execute(params![
+                id,
+                f.width.map(|w| w as i64),
+                f.height.map(|h| h as i64),
+                Option::<i64>::None,
+                f.duration_ms,
+                now_epoch_text(),
+                probe_note("stored video bytes", &f)
+            ])?;
+            continue;
+        }
+        // An image is read whole, because its **animation** answer is not in the
+        // header: a 400 KB gif cut at 256 KB can show one frame and be reported
+        // "still", which is inventing a fact (invariant 27). Pixel size comes from
+        // the front, but the chunk table that says `acTL`/`ANMF`/frame-count runs
+        // through the file, and the stored originals are bounded by
+        // `media::MAX_MEDIA_BYTES` anyway.
+        let data: Vec<u8> = conn.query_row(whole_sql, params![id], |r| r.get(0))?;
         let dims = crate::media::image_dimensions(&data);
         if dims.is_some() {
             out.dims += 1;
@@ -420,9 +548,35 @@ pub fn refine_stored_facts(conn: &Connection, limit: usize) -> rusqlite::Result<
             Some((w, h)) if w > 0 && h > 0 => (Some(w as i64), Some(h as i64)),
             _ => (None, None),
         };
-        upd.execute(params![id, w, h, animated, now_epoch_text()])?;
+        let note = if w.is_none() && animated.is_none() {
+            Some("read the stored bytes; the container answered nothing".to_string())
+        } else {
+            None
+        };
+        upd.execute(params![
+            id,
+            w,
+            h,
+            animated,
+            Option::<i64>::None,
+            now_epoch_text(),
+            note
+        ])?;
     }
     Ok(out)
+}
+
+/// The one-sentence reason a probe left a fact NULL, stored in the row's own
+/// `probe_note`. Stored and not only printed: the job strip's note is gone the
+/// moment the job ends, and three different refusals all leave the same NULL.
+fn probe_note(what: &str, f: &crate::facts::VideoFacts) -> Option<String> {
+    if f.answered_any() {
+        return None;
+    }
+    // One vocabulary for all three probes: the stored, disk and link paths all
+    // quote [`crate::facts::NOTES_NO_ATOMS`], so a row that refused says the same
+    // sentence whichever way its bytes were reached.
+    Some(format!("{what}: {}", crate::facts::NOTES_NO_ATOMS))
 }
 
 /// What one fact-scan pass looked at and what it learned. Returned rather than
@@ -434,6 +588,298 @@ pub struct FactScan {
     pub animated: usize,
     pub still: usize,
     pub unknown_animation: usize,
+    /// stored `video` rows this pass read
+    pub video: usize,
+    /// of those, how many had a duration inside their own atoms
+    pub durations: usize,
+    /// and how many containers could not say — still stamped `probed_at`
+    pub unknown_duration: usize,
+}
+
+/// A source row the facts job has not answered, in resume order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSource {
+    pub id: i64,
+    pub item_id: String,
+    pub site: String,
+    pub url: String,
+    /// the byte size the vault already had for this row (`sources.bytes`)
+    pub known_bytes: Option<i64>,
+}
+
+const PENDING_SOURCE_COLS: &str = "SELECT id, item_id, site, url, bytes FROM sources";
+
+/// The next `limit` sources that have never been measured, after source id
+/// `after_id`. `probed_at` is the marker, so a cancelled job resumes at the first
+/// unanswered row and never measures one row twice.
+pub fn pending_sources(
+    conn: &Connection,
+    limit: usize,
+    after_id: i64,
+) -> rusqlite::Result<Vec<PendingSource>> {
+    let mut stmt = conn.prepare(&format!(
+        "{PENDING_SOURCE_COLS} WHERE probed_at IS NULL AND id > ?1 ORDER BY id LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(params![after_id, limit as i64], map_pending_source)?;
+    rows.collect()
+}
+
+/// The `file:///` sources, in id order, for the **re-stat** pass. Unlike
+/// [`pending_sources`] this walks rows that were measured before: a file that moved
+/// or was replaced on disk has to update its fact rather than keep a stale number,
+/// and the only way to notice is to look again.
+pub fn disk_sources(
+    conn: &Connection,
+    limit: usize,
+    after_id: i64,
+) -> rusqlite::Result<Vec<PendingSource>> {
+    let mut stmt = conn.prepare(&format!(
+        "{PENDING_SOURCE_COLS} WHERE site = 'local' AND id > ?1 ORDER BY id LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(params![after_id, limit as i64], map_pending_source)?;
+    rows.collect()
+}
+
+fn map_pending_source(r: &rusqlite::Row<'_>) -> rusqlite::Result<PendingSource> {
+    Ok(PendingSource {
+        id: r.get(0)?,
+        item_id: r.get(1)?,
+        site: r.get(2)?,
+        url: r.get(3)?,
+        known_bytes: r.get(4)?,
+    })
+}
+
+/// What a probe learned about one source. `None` means *this probe did not measure
+/// it*, which is not the same as measuring it as zero: [`record_source_facts`] keeps
+/// the old value in that case, and writes the new one when there is one — including
+/// a smaller one, because a file replaced on disk is a new fact.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SourceFacts {
+    pub bytes: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+}
+
+impl SourceFacts {
+    pub fn answered_any(&self) -> bool {
+        self.bytes.is_some()
+            || self.duration_ms.is_some()
+            || self.width.is_some()
+            || self.height.is_some()
+    }
+}
+
+/// Records a source probe. `probed_at` is written **even when nothing was
+/// answered**, with the refusal in `probe_note` — that is what keeps the job from
+/// re-asking a host that ignores `Range` on every run, and it is what the report
+/// counts as "refused" rather than as "answered".
+pub fn record_source_facts(
+    conn: &Connection,
+    source_id: i64,
+    facts: &SourceFacts,
+    note: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE sources
+         SET bytes = IFNULL(?2, bytes),
+             duration_ms = IFNULL(?3, duration_ms),
+             width = IFNULL(?4, width),
+             height = IFNULL(?5, height),
+             probed_at = ?6,
+             probe_note = ?7
+         WHERE id = ?1",
+        params![
+            source_id,
+            facts.bytes,
+            facts.duration_ms,
+            facts.width,
+            facts.height,
+            now_epoch_text(),
+            note
+        ],
+    )?;
+    Ok(())
+}
+
+/// What the extension backfill did in one bounded pass.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ExtBackfill {
+    /// items this pass looked at (never more than `limit`)
+    pub scanned: usize,
+    /// extension taken from a `sources.url` — the file's own name
+    pub from_url: usize,
+    /// extension taken from the mime of bytes the vault holds, for items whose
+    /// sources name no file (that mime came from the bytes, never from what a page
+    /// url looks like)
+    pub from_mime: usize,
+    /// items with no name and no stored bytes to ask: they stay extension-less, and
+    /// this is the count `query::EXTENSION_TAGS_SEEN_SQL` exists to make visible
+    pub ignorant: usize,
+    /// true when the pass reached the end of the library and reset its cursor
+    pub finished: bool,
+}
+
+/// #76 stage S7: the `extension` tag for vaults written before the writers recorded
+/// it — every pre-v10 vault, and anything imported by a build that never called
+/// [`set_item_extension_tag`] (it had no callers until this stage). Bounded and
+/// resumable like the rest of the facts job: `limit` items per call, and the cursor
+/// lives in `meta` under `ext_backfill_cursor`.
+///
+/// It deliberately does **not** run inside `migrate_v11`: deriving extensions means
+/// reading rows per item, and a migration step that blocks opening the vault is what
+/// D15 forbids. The order of answers is the honest one — the file's own name first
+/// ([`extension_of`]), then the mime of bytes we hold — and if neither answers the
+/// item keeps no extension tag, so `ext:…` will not match it and `-ext:…` will not
+/// either.
+pub fn backfill_extension_tags(conn: &Connection, limit: usize) -> rusqlite::Result<ExtBackfill> {
+    let mut out = ExtBackfill::default();
+    let cursor: String = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'ext_backfill_cursor'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    // The items that carry no extension tag at all, after the cursor. `NOT EXISTS`
+    // over the three joins is the honest form of "this item has no `ext:` value",
+    // and it is what makes resume cheap: items that now have the tag drop out of the
+    // candidate set instead of being skipped one by one.
+    let mut ids: Vec<String> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT i.id FROM items AS i
+             WHERE i.id > ?1 AND NOT EXISTS (
+                 SELECT 1 FROM item_tags AS it
+                 JOIN tags AS t ON t.id = it.tag_id
+                 JOIN tag_types AS tt ON tt.id = t.type_id
+                 WHERE it.item_id = i.id AND tt.key = 'extension')
+             ORDER BY i.id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![cursor, limit as i64], |r| r.get::<_, String>(0))?;
+        for r in rows {
+            ids.push(r?);
+        }
+    }
+    // The cursor is the highest item id this pass saw. When the candidate set runs
+    // out the sweep is over and the cursor resets, so an item a later import left
+    // extension-less is picked up by the next full sweep.
+    if let Some(last) = ids.last() {
+        set_meta(conn, "ext_backfill_cursor", Some(last.as_str()))?;
+    } else {
+        set_meta(conn, "ext_backfill_cursor", None)?;
+        out.finished = true;
+    }
+    for id in ids {
+        out.scanned += 1;
+        // A remote source url names the file the vault pulled. A `local` one is a
+        // *path*, and a path may be a folder: `Games\Doctor.Who` would turn into
+        // `ext:who`, a fact nobody measured, so the disk probe (which stats the path
+        // and knows the difference) is what tags a local item. Non-local first.
+        let url: Option<String> = conn
+            .query_row(
+                "SELECT url, site FROM sources WHERE item_id = ?1 \
+                 ORDER BY (site = 'local'), id LIMIT 1",
+                params![id],
+                |r| {
+                    let site: String = r.get(1)?;
+                    if site == "local" {
+                        Ok(None)
+                    } else {
+                        r.get::<_, String>(0).map(Some)
+                    }
+                },
+            )
+            .ok()
+            .flatten();
+        if let Some(ext) = url.as_deref().and_then(extension_of) {
+            let tag = tag_get_or_create_site(conn, "", &ext, TYPE_EXTENSION)?;
+            link_item_tag(conn, &id, tag)?;
+            out.from_url += 1;
+            continue;
+        }
+        let mime: Option<String> = conn
+            .query_row(
+                "SELECT mime FROM media WHERE item_id = ?1 AND kind IN ('full','video') LIMIT 1",
+                params![id],
+                |r| r.get::<_, String>(0),
+            )
+            .ok();
+        if let Some(ext) = mime.as_deref().and_then(crate::media::mime_extension) {
+            let tag = tag_get_or_create_site(conn, "", ext, TYPE_EXTENSION)?;
+            link_item_tag(conn, &id, tag)?;
+            out.from_mime += 1;
+            continue;
+        }
+        out.ignorant += 1;
+    }
+    Ok(out)
+}
+
+/// Does this **vault** still lack the facts a plan reads? [`Plan::needs_facts`] is a
+/// statement about the query — `size>` reads `sources.bytes`, and that is true
+/// whether or not anyone has measured the library. This is the other half: has the
+/// job run over the rows this query could match? Both halves are needed before the
+/// UI is allowed to print a number, because "nothing matched" and "nobody looked" are
+/// different sentences (invariant 27) — and once the facts job has finished, the
+/// first sentence has to be allowed to stand on its own.
+///
+/// Three `LIMIT 1` reads, each answered by an index (the v11 partial indexes, and
+/// the `tags` type join) — never a count of rows.
+pub fn facts_missing(conn: &Connection, keys: &[crate::query::FactKey]) -> rusqlite::Result<bool> {
+    use crate::query::FactKey;
+    if keys.is_empty() {
+        return Ok(false);
+    }
+    let any = |sql: &str| -> rusqlite::Result<bool> {
+        let mut stmt = conn.prepare(sql)?;
+        stmt.exists([])
+    };
+    let reads_media = keys.iter().any(|k| {
+        matches!(
+            k,
+            FactKey::Pixels | FactKey::Motion | FactKey::Duration | FactKey::CachedBytes
+        )
+    });
+    if reads_media && any(crate::query::FACTS_PENDING_SQL)? {
+        return Ok(true);
+    }
+    let reads_sources = keys
+        .iter()
+        .any(|k| matches!(k, FactKey::CachedBytes | FactKey::Duration));
+    if reads_sources && any(crate::query::SOURCES_PENDING_SQL)? {
+        return Ok(true);
+    }
+    // `ext:` has nothing to measure: the tag is written by the importers and filled
+    // in by the job's backfill. A vault with no extension tag anywhere cannot answer
+    // it, and that is the state the backfill exists to close.
+    if keys.iter().any(|k| matches!(k, FactKey::Extension))
+        && !any(crate::query::EXTENSION_TAGS_SEEN_SQL)?
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Is there anything left in this vault to measure? Two `LIMIT 1` questions the UI
+/// and the command ask before offering a job — never a count and never a scan. Each
+/// is answered by an index: [`crate::query::FACTS_PENDING_SQL`] for stored
+/// originals, the v11 partial index for un-probed sources.
+pub fn facts_pending(conn: &Connection) -> rusqlite::Result<bool> {
+    for sql in [
+        crate::query::FACTS_PENDING_SQL,
+        crate::query::SOURCES_PENDING_SQL,
+    ] {
+        let pending = conn
+            .prepare(sql)
+            .and_then(|mut s| s.exists([]))
+            .unwrap_or(false);
+        if pending {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn has_column(conn: &Connection, table: &str, col: &str) -> bool {
@@ -841,8 +1287,8 @@ pub struct SearchPage {
     /// `big_breasts`) it is the half worth skipping. A caller holding `None` must not
     /// render a total, not even a zero: unknown has to stay unknown (invariant 27).
     pub total: Option<i64>,
-    /// The plan read a fact column this vault may never have measured
-    /// ([`Plan::needs_facts`]). A zero total **and** `needs_facts` is not an answer
+    /// The plan read a fact column **and** this vault has not measured it yet
+    /// ([`Plan::needs_facts`] for the query, [`facts_missing`] for the library). A zero total **and** `needs_facts` is not an answer
     /// — stage S5 renders "not measured yet · measure my files" for it instead of
     /// a count that reads like one (invariant 27).
     pub needs_facts: bool,
@@ -967,7 +1413,7 @@ pub fn search_items(
         total: with_count
             .then(|| count_matches(conn, scope, plan))
             .transpose()?,
-        needs_facts: plan.needs_facts(),
+        needs_facts: plan.needs_facts() && facts_missing(conn, &plan.unmeasured)?,
         shapes: plan.shapes.iter().map(|note| note.to_string()).collect(),
     })
 }
@@ -1631,6 +2077,24 @@ pub fn set_item_extension_tag(
     Ok(Some(id))
 }
 
+/// Does this item already carry an `extension` tag? The facts job asks before it
+/// tags anything, so a job that re-walks the library cannot report an item it tagged
+/// last time as a fresh answer — the counts in its report have to mean "new work".
+pub fn has_extension_tag(conn: &Connection, item_id: &str) -> rusqlite::Result<bool> {
+    match conn.query_row(
+        "SELECT 1 FROM item_tags AS it
+         JOIN tags AS t ON t.id = it.tag_id
+         JOIN tag_types AS tt ON tt.id = t.type_id
+         WHERE it.item_id = ?1 AND tt.key = 'extension' LIMIT 1",
+        params![item_id],
+        |_| Ok(true),
+    ) {
+        Ok(found) => Ok(found),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The extension a path or url calls its file: lowercased, alnum only, 1..8
 /// characters, query string and fragment stripped. `…/1743761874698456.jpg?x=1`
 /// becomes `jpg`; a site page url (`/g/1234/`) or a bare host yields None.
@@ -1737,33 +2201,11 @@ pub struct TagCount {
     pub count: i64,
 }
 
-/// Tag cloud for a view. `kind` is 'game' | 'media' | None so the Media view
-/// shows media tags and the Games view shows game tags.
-pub fn top_tags(
-    conn: &Connection,
-    limit: i64,
-    kind: Option<&str>,
-) -> rusqlite::Result<Vec<TagCount>> {
-    let mut stmt = conn.prepare(
-        "SELECT t.id, t.name, tt.key, count(*) AS c FROM item_tags it
-         JOIN tags t ON t.id = it.tag_id
-         JOIN tag_types tt ON tt.id = t.type_id
-         JOIN items i ON i.id = it.item_id
-         WHERE (?2 IS NULL
-                OR (?2 = 'game' AND i.kind = 'game')
-                OR (?2 = 'media' AND i.kind IN ('gallery','post')))
-         GROUP BY t.id ORDER BY c DESC, t.name LIMIT ?1",
-    )?;
-    let rows = stmt.query_map(params![limit, kind], |r| {
-        Ok(TagCount {
-            id: r.get(0)?,
-            name: r.get(1)?,
-            type_key: r.get(2)?,
-            count: r.get(3)?,
-        })
-    })?;
-    rows.collect()
-}
+// #76 ruling 1: `top_tags` (the unscoped tag cloud for a view) is gone. Its last
+// caller was the games tag cloud that stage S6 deleted; the tag rows the filter box
+// offers come from [`top_tags_matching`], which counts the *current result set*
+// rather than the whole library, and a second top-tags function that ignored the
+// query would be exactly the kind of number invariant 27 says not to print.
 
 // ---------- item detail (editor / viewer) ----------
 
@@ -2721,6 +3163,9 @@ mod tests {
                 animated: 1,
                 still: 1,
                 unknown_animation: 0,
+                video: 0,
+                durations: 0,
+                unknown_duration: 0,
             },
             "the first two rows by id are the gif and the png"
         );
@@ -3239,13 +3684,15 @@ mod tests {
         )
         .unwrap();
 
-        // Tag write path + tag filter + top tags.
+        // Tag write path + tag filter + the suggestion count that replaced `top_tags`
+        // (ruling 1): the number the filter box shows for a tag is the count inside
+        // the current result set, which here is the whole Games library.
         add_item_tag(&conn, "g1", "renpy", TYPE_CONTENT).unwrap();
         add_item_tag(&conn, "g2", "renpy", TYPE_CONTENT).unwrap();
         let renpy = query::parse("renpy", Scope::Games).unwrap().plan();
         let tagged = search_item_ids(&conn, Scope::Games, &renpy).unwrap();
         assert_eq!(tagged.len(), 2);
-        let tops = top_tags(&conn, 10, None).unwrap();
+        let tops = top_tags_matching(&conn, Scope::Games, &Plan::default(), 10).unwrap();
         assert_eq!(tops[0].name, "renpy");
         assert_eq!(tops[0].count, 2);
         remove_item_tag(&conn, "g2", tops[0].id).unwrap();
@@ -3262,7 +3709,11 @@ mod tests {
         assert_eq!(sites.len(), 2);
         assert!(sites.iter().any(|s| s.site == "f95" && s.count == 1));
         assert!(counts_by_site(&conn, Some("media")).unwrap().is_empty());
-        assert!(top_tags(&conn, 10, Some("media")).unwrap().is_empty());
+        assert!(
+            top_tags_matching(&conn, Scope::Media, &query::Plan::default(), 10)
+                .unwrap()
+                .is_empty()
+        );
 
         // Site settings upsert semantics. #28: the first touch of a site (here,
         // just enabling it) must seed that site's real rate, not a shared 700.
@@ -4604,6 +5055,433 @@ mod tests {
         assert!(
             suggestions(&conn, "ext:big", Scope::Media).is_empty(),
             "big_breasts is a content tag, not a file name"
+        );
+    }
+
+    // ---------- #76 stage S7: what the facts job reads, and what it writes ----
+
+    /// An item row with nothing measured on it, so a test can say "this is a vault
+    /// from before stage S7" without writing the INSERT four times.
+    fn bare_item(conn: &Connection, id: &str, kind: &str) {
+        conn.execute(
+            "INSERT INTO items (id, kind, title, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 'seen', '1760000000', '1760000100')",
+            params![id, kind, format!("Fixture {id}")],
+        )
+        .unwrap();
+    }
+
+    /// The one fact query worth asking a stored video: how long it runs. The answer
+    /// is the container's own `mvhd` number — timescale included — and the row is
+    /// stamped read, so the next run does not read it again.
+    #[test]
+    fn a_stored_videos_length_comes_from_its_own_atoms() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        bare_item(&conn, "s_front", "post");
+        let file = crate::facts::fixtures::mp4_index_first();
+        assert!(crate::media::put_video(
+            &conn,
+            "s_front",
+            "video/mp4",
+            &file
+        ));
+        let (dur, probed): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT duration_ms, probed_at FROM media WHERE item_id = 's_front'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(dur, None, "put_video stores bytes, it measures nothing");
+        assert_eq!(probed, None, "and the row is waiting to be asked");
+
+        let scan = refine_stored_facts(&conn, 20).unwrap();
+        assert_eq!(
+            (
+                scan.scanned,
+                scan.video,
+                scan.durations,
+                scan.unknown_duration
+            ),
+            (1, 1, 1, 0)
+        );
+        let (dur, note): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT duration_ms, probe_note FROM media WHERE item_id = 's_front'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(dur, Some(12_345), "12 345 ticks at timescale 1000");
+        assert_eq!(note, None, "a row that answered has nothing to explain");
+
+        let again = refine_stored_facts(&conn, 20).unwrap();
+        assert_eq!(again.scanned, 0, "the row was asked once, and said yes");
+    }
+
+    /// The other mp4 layout, and the one that makes the second read necessary: the
+    /// body first and the index at the very end, past anything a head slice reaches.
+    /// The head provably contains no index, so the only way this can answer is the
+    /// read of the file's end.
+    #[test]
+    fn a_video_indexed_at_the_end_is_measured_from_the_end() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        bare_item(&conn, "s_end", "post");
+        let (file, moov_at) = crate::facts::fixtures::mp4_index_last();
+        assert!(moov_at > crate::facts::HEAD_CAP as usize);
+        assert!(crate::media::put_video(&conn, "s_end", "video/mp4", &file));
+
+        let scan = refine_stored_facts(&conn, 20).unwrap();
+        assert_eq!((scan.scanned, scan.durations), (1, 1));
+        let dur: Option<i64> = conn
+            .query_row(
+                "SELECT duration_ms FROM media WHERE item_id = 's_end'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dur, Some(45_000), "the tail atom's own number");
+    }
+
+    /// A container that stops before its atoms finish is **not** a zero-length video:
+    /// `duration_ms` stays NULL, `probed_at` is still stamped so nobody re-reads the
+    /// same broken file, and the note says which part refused. Both layouts, because
+    /// a cut file can lose its index at either end.
+    #[test]
+    fn a_truncated_container_answers_nothing_and_is_never_asked_again() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        bare_item(&conn, "s_cut_head", "post");
+        bare_item(&conn, "s_cut_tail", "post");
+        // index at the front, cut inside the movie header
+        let mut front = crate::facts::fixtures::mp4_index_first();
+        front.truncate(crate::facts::fixtures::ftyp().len() + 20);
+        assert!(crate::media::put_video(
+            &conn,
+            "s_cut_head",
+            "video/mp4",
+            &front
+        ));
+        // index at the end, cut 20 bytes into it
+        let (mut back, moov_at) = crate::facts::fixtures::mp4_index_last();
+        back.truncate(moov_at + 20);
+        assert!(crate::media::put_video(
+            &conn,
+            "s_cut_tail",
+            "video/mp4",
+            &back
+        ));
+
+        let scan = refine_stored_facts(&conn, 20).unwrap();
+        assert_eq!(
+            (scan.scanned, scan.durations, scan.unknown_duration),
+            (2, 0, 2),
+            "asked twice, answered never — and none of it is a 0"
+        );
+        let rows: Vec<(String, Option<i64>, Option<String>)> = conn
+            .prepare("SELECT item_id, duration_ms, probe_note FROM media ORDER BY item_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        for (id, dur, note) in rows {
+            assert_eq!(dur, None, "{id}: a broken file is not a 0 second video");
+            let note = note.unwrap_or_else(|| panic!("{id}: the refusal has to be named"));
+            assert!(note.contains(crate::facts::NOTES_NO_ATOMS), "{id}: {note}");
+        }
+        assert_eq!(refine_stored_facts(&conn, 20).unwrap().scanned, 0);
+    }
+
+    /// An image is read **whole**, not head-capped: the motion answer lives in the
+    /// frame table, which runs to the end of the file. A fixture whose second frame
+    /// starts past the read cap turns a capped read into a lie ("still"), so this
+    /// assertion is the reason the stored pass does not slice images.
+    #[test]
+    fn a_stored_gif_is_read_whole_because_motion_lives_past_the_header() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        bare_item(&conn, "s_gif", "gallery");
+        let file = crate::facts::fixtures::gif_second_frame_beyond_head();
+        assert!(file.len() > crate::facts::HEAD_CAP as usize);
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, data, bytes)
+             VALUES ('s_gif', 'full', 'fixture-gif', 'image/gif', ?1, ?2)",
+            params![file, file.len() as i64],
+        )
+        .unwrap();
+
+        let scan = refine_stored_facts(&conn, 20).unwrap();
+        assert_eq!(
+            (scan.scanned, scan.dims, scan.animated, scan.still),
+            (1, 1, 1, 0),
+            "moving, at the size its own header says"
+        );
+        let (animated, w): (Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT animated, width FROM media WHERE item_id = 's_gif'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(animated, Some(1), "two frames is an animation");
+        assert_eq!(w, Some(4));
+        // The bytes fact was already exact when the row was written, and a pass that
+        // cannot answer must not erase it.
+        assert_eq!(
+            conn.query_row::<i64, _, _>(
+                "SELECT bytes FROM media WHERE item_id = 's_gif'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            file.len() as i64
+        );
+    }
+
+    /// Resumability at the row level: a pass bounded to two rows leaves the third
+    /// waiting, the next pass finds exactly that one, and nothing is read twice.
+    /// `probed_at` is the marker for that, so the second run is cheap even on a
+    /// library of ten thousand rows.
+    #[test]
+    fn the_stored_pass_measures_each_row_once_across_a_bounded_run() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let file = crate::facts::fixtures::mp4_index_first();
+        for n in 1..=3 {
+            let id = format!("s_r{n}");
+            bare_item(&conn, &id, "post");
+            assert!(crate::media::put_video(&conn, &id, "video/mp4", &file));
+        }
+        let read = |limit: usize| -> usize { refine_stored_facts(&conn, limit).unwrap().scanned };
+        assert_eq!(read(2), 2, "the limit is a limit");
+        assert_eq!(
+            conn.query_row::<i64, _, _>(
+                "SELECT COUNT(*) FROM media WHERE probed_at IS NOT NULL",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(read(2), 1, "and it resumes where the last pass stopped");
+        assert_eq!(read(2), 0, "until there is nothing left to ask");
+        assert_eq!(
+            conn.query_row::<i64, _, _>(
+                "SELECT COUNT(*) FROM media WHERE duration_ms = 12345",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            3,
+            "every row was measured, none twice"
+        );
+    }
+
+    /// Where an `extension` tag may come from, in order: a source url that names a
+    /// file, then the mime of bytes the vault holds (sniffed from those bytes at
+    /// store time). Never from a folder's path — the disk probe is what decides that
+    /// one, because only it can see the file. The counts are what the UI shows.
+    #[test]
+    fn an_extension_tag_comes_from_the_name_then_the_mime_and_never_a_guess() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        bare_item(&conn, "e_url", "gallery");
+        insert_source(
+            &conn,
+            "e_url",
+            "gelbooru",
+            "https://cdn.example/9/99/fixture.jpg?token=1",
+            None,
+            None,
+        )
+        .unwrap();
+        bare_item(&conn, "e_mime", "gallery");
+        // a post page names no file; the stored bytes do
+        insert_source(
+            &conn,
+            "e_mime",
+            "gelbooru",
+            "https://gb.example/fixture/77",
+            None,
+            None,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, data, bytes)
+             VALUES ('e_mime', 'full', 'fixture-mime', 'image/gif', ?1, ?2)",
+            params![crate::facts::fixtures::gif_frames(1), 35_i64],
+        )
+        .unwrap();
+        bare_item(&conn, "e_dir", "game");
+        // A folder's own name holds a dot. Tagging it would invent `ext:who`.
+        insert_source(
+            &conn,
+            "e_dir",
+            "local",
+            "file:///D:/Games/Doctor.Who",
+            None,
+            None,
+        )
+        .unwrap();
+        bare_item(&conn, "e_none", "game");
+        insert_source(
+            &conn,
+            "e_none",
+            "f95",
+            "https://f95.example/fixture/9",
+            None,
+            None,
+        )
+        .unwrap();
+
+        let first = backfill_extension_tags(&conn, 3).unwrap();
+        assert_eq!(
+            (first.scanned, first.finished),
+            (3, false),
+            "the limit bounds the sweep, and it says it is not finished"
+        );
+        let rest = backfill_extension_tags(&conn, 50).unwrap();
+        assert_eq!(
+            (rest.scanned, rest.finished),
+            (1, false),
+            "one candidate was left in this sweep"
+        );
+        let over = backfill_extension_tags(&conn, 50).unwrap();
+        assert_eq!(
+            (over.scanned, over.finished),
+            (0, true),
+            "the empty batch is how the sweep says it is over"
+        );
+
+        let named = |id: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT t.name FROM item_tags AS it
+                 JOIN tags AS t ON t.id = it.tag_id
+                 JOIN tag_types AS tt ON tt.id = t.type_id
+                 WHERE it.item_id = ?1 AND tt.key = 'extension'",
+                params![id],
+                |r| r.get(0),
+            )
+            .ok()
+        };
+        assert_eq!(named("e_url").as_deref(), Some("jpg"));
+        assert_eq!(named("e_mime").as_deref(), Some("gif"));
+        assert_eq!(named("e_none"), None, "nothing to ask, nothing to write");
+        assert_eq!(
+            named("e_dir"),
+            None,
+            "a folder is not a .who file, whatever its name says"
+        );
+        assert_eq!(
+            (
+                first.from_url + rest.from_url,
+                first.from_mime + rest.from_mime
+            ),
+            (1, 1)
+        );
+        assert_eq!(first.ignorant + rest.ignorant, 2);
+        // The cursor is reset at the end of a sweep, so an item an import left
+        // extension-less afterwards is picked up by the next one — and so are the
+        // items this sweep could not answer for, because nothing here can know they
+        // will stay unanswered. Re-asking two items is cheaper than a library of
+        // items that never get their turn.
+        bare_item(&conn, "e_late", "gallery");
+        insert_source(
+            &conn,
+            "e_late",
+            "ehentai",
+            "https://eh.example/fixture/z.webm",
+            None,
+            None,
+        )
+        .unwrap();
+        let again = backfill_extension_tags(&conn, 50).unwrap();
+        assert_eq!((again.scanned, again.from_url, again.ignorant), (3, 1, 2));
+        assert_eq!(named("e_late").as_deref(), Some("webm"));
+    }
+
+    /// The point of the whole stage, asked as a user asks it: a vault the job has
+    /// run over answers the measured queries, and the page stops saying "not
+    /// measured yet" because the sentence would now be false.
+    #[test]
+    fn a_measured_vault_answers_the_facts_queries_and_stops_apologising() {
+        let conn = query_fixture();
+        let ask = |text: &str| -> (Vec<String>, bool) {
+            let plan = query::parse(text, Scope::Media)
+                .unwrap_or_else(|e| panic!("{text:?}: {}", e.message))
+                .plan();
+            let page = search_items(&conn, Scope::Media, &plan, 300, None, true).unwrap();
+            (
+                page.items.iter().map(|i| i.id.clone()).collect(),
+                page.needs_facts,
+            )
+        };
+        // Before: every fact-shaped question is a promise, not an answer.
+        assert!(ask("ext:gif").1, "no extension tag exists in this vault");
+        assert!(ask("size>100mb").1);
+
+        // What the desktop job does, done here with the same primitives: read the
+        // stored originals, and stamp every source the job cannot learn more from.
+        refine_stored_facts(&conn, 50).unwrap();
+        let pending: Vec<i64> = conn
+            .prepare("SELECT id FROM sources WHERE probed_at IS NULL ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(pending.len(), 6, "the fixture has six un-probed sources");
+        for id in pending {
+            record_source_facts(
+                &conn,
+                id,
+                &SourceFacts::default(),
+                Some("this test stands where the network pass would"),
+            )
+            .unwrap();
+        }
+        backfill_extension_tags(&conn, 50).unwrap();
+
+        assert_eq!(ask("ext:gif").0, ["q_big"], "the gif is the gif");
+        assert_eq!(ask("type:video").0, ["q_video"]);
+        assert_eq!(ask("size>100mb").0, ["q_big"]);
+        assert_eq!(ask("length>30s").0, ["q_video"]);
+        for text in ["ext:gif", "size>100mb", "length>30s", "type:video"] {
+            assert!(
+                !ask(text).1,
+                "{text}: the job has been over every row, so the apology is now a lie"
+            );
+        }
+        // The rows nobody can answer for are still invisible, in both directions:
+        // `q_disk` (a folder import, no bytes, no name) and `q_game` (out of scope).
+        assert_eq!(
+            matched(&conn, "-ext:gif", Scope::Media),
+            ["q_small", "q_unprobed", "q_video"],
+            "not-a-gif is only true of the files whose name is known"
+        );
+    }
+
+    /// The same two questions on a vault nobody has measured. Both directions of
+    /// `ext:` match nothing, because nothing is written down — the same honesty a
+    /// NULL size already keeps, and the reason `-ext:gif` cannot be a plain `NOT`.
+    #[test]
+    fn an_unmeasured_vault_answers_no_extension_query_in_either_direction() {
+        let conn = query_fixture();
+        assert!(matched(&conn, "ext:gif", Scope::Media).is_empty());
+        assert!(
+            matched(&conn, "-ext:gif", Scope::Media).is_empty(),
+            "an unwritten name is not evidence of a different one"
+        );
+        let plan = query::parse("-ext:gif", Scope::Media).unwrap().plan();
+        assert!(
+            search_items(&conn, Scope::Media, &plan, 300, None, true)
+                .unwrap()
+                .needs_facts,
+            "and the page is allowed to say so"
         );
     }
 }

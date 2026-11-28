@@ -1,6 +1,9 @@
 //! Domain model + storage schema for The Goon Flow.
 
 pub mod db;
+/// #78 / #76 stage S7: container readers — what a file's own atoms say about its
+/// length, duration and original pixels, with no decoder involved.
+pub mod facts;
 pub mod media;
 pub mod model;
 pub mod query;
@@ -12,7 +15,11 @@ pub mod query;
 mod audit;
 
 /// Storage schema version, tracked in `meta.schema_version`.
-pub const SCHEMA_VERSION: i64 = 10;
+///
+/// 11 (#76 stage S7 / #78) adds the two probe-note columns and the "still waiting
+/// to be measured" partial indexes; 10 (#76 stage S1) is the tag-provenance and
+/// media-facts rebuild.
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// True when a game's self-reported title identifies the *tool* rather than the
 /// game. Repack installers and RPG Maker / NW.js projects ship placeholder

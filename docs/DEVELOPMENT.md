@@ -186,6 +186,18 @@ npm run build        # production bundle to dist/
 npm run tauri build  # release exe + installers (see §8)
 ```
 
+### Formatting: this tree is not rustfmt-2021-canonical
+
+The workspace is `edition = "2021"` (`Cargo.toml:12`) and has no `rustfmt.toml`, but
+`cookies.rs`, `http.rs`, `ingest.rs`, `media.rs` and `video.rs` are hand-flowed wider than
+rustfmt's default **on purpose**, and test modules are left flowed by the same choice — so
+`cargo fmt --all -- --check` is not clean on `main` and is not expected to become clean.
+The gate is `rustfmt --edition 2021 --config skip_children=true` over **the files a change
+touches** (settled as ruling 2 of the S6 acceptance, which considered and rejected a
+whole-tree style commit: a 470-line reflow in a query-box stage's push is exactly the noise
+that hides the change a reviewer came to read). See TESTING §"the gate list" for the trap
+this creates — rustfmt on the crate root rewrites its siblings.
+
 ## 2. Repo layout
 
 ```
@@ -234,7 +246,7 @@ tools/
   make-icon.ps1     regenerates src-tauri/icons
 ```
 
-## 3. Data model cheat sheet (schema v10, `goon-core/src/db.rs`)
+## 3. Data model cheat sheet (schema v11, `goon-core/src/db.rs`)
 
 - `items` — one row per tracked thing. `kind`: game/gallery/post. `status`:
   pipeline stage (seen/tracking/wishlist/downloaded/played). `version` is a
@@ -259,8 +271,9 @@ tools/
   the same, which is what one bare token matches. `site = ''` means "the user
   typed it / provenance unknown" — the backfill never guesses a site.
   `tag_get_or_create_site` is the write path (`tag_get_or_create` is the `''`
-  case); `add_item_tag` / `remove_item_tag` / `top_tags` are the read+write paths
-  the UI uses.
+  case); `add_item_tag` / `remove_item_tag` are the editor's paths and
+  `top_tags_matching` is the read behind the candidate rows the query box offers —
+  counted through the query already typed, never vault-wide (invariant 37).
 - `media` — thumbnails (`kind='thumb'`, one per item, replaced on update) and
   originals (`kind='full'`, `kind='video'`), content-hash deduped BLOBs. Keeping
   them in the DB keeps the wipe story to "shred one directory". Media dupe suggestions
@@ -274,14 +287,33 @@ tools/
   asked about this row, including when it answered nothing. A thumb row gets
   `bytes` but never `animated`: a re-encoded tile says nothing about the
   original. `db::refine_stored_facts(conn, limit)` is the bounded, resumable
-  pass that fills the facts for rows written before v10; it is a **job** (stage
-  S7), never part of the migration, because it reads every original once and
-  unlock must not block (D15). Measured: 0.014 ms/row for a tiny file, 0.19 ms
-  for a 200 KB one (the BLOB read dominates) — 1 000 rows in 185 ms.
+  pass that measures those facts: a `full` row is read whole (its animation
+  answer is not in its header — a head-capped gif can misreport motion, which is
+  inventing a fact), a `video` row in **at most two `substr` slices**, the second
+  one the tail when `moov` sits after `mdat`. v11 adds `probe_note`: the
+  one-sentence reason a row's facts are still NULL ("read the stored bytes; the
+  container answered nothing"), stored because the job's own note is gone the
+  moment the job ends. Nothing about this runs inside the migration: it is the
+  *Measure my files* job, with progress, Stop, and a resume marker (D15).
+  Measured at 1 000 rows in the S1 follow-up (0.014-0.19 ms/row) and at
+  7 280 rows in stage S7, where the same pass costs **27 s** while an identical
+  one-update-per-row loop in autocommit costs 74.6 s and the same updates inside one
+  transaction cost 133 ms — the pass is dominated by per-row statement and commit work,
+  not by container parsing (360 ms of slice reads). The three numbers do not add up to
+  each other, and TESTING item 52 says so out loud rather than quoting one of them as
+  the truth: a batch transaction is the next stage's performance work, and it is
+  recorded, not guessed.
 - `sources` v10 fact columns — `bytes`, `duration_ms`, `width`, `height`,
-  `probed_at`: the same facts for a file the vault does **not** hold (a
-  `file:///` path stat'ed and cached, or a link measured by a ranged probe).
-  Nothing writes them yet (stage S7); NULL means unprobed and never matches.
+  `probed_at`, and v11's `probe_note`: the same facts for a file the vault does
+  **not** hold (a `file:///` path `stat`ed and cached, or a link measured by at
+  most two `Range:` reads). Written by the facts job's disk and link passes;
+  NULL means unprobed and never matches. `probed_at` is stamped even when nothing
+  was answered, which is what makes "asked and refused" different from "never
+  asked" and what keeps a cancelled sweep from re-asking a refusing host.
+- v11 partial indexes `media_pending_probe_idx` / `sources_pending_probe_idx` —
+  `WHERE probed_at IS NULL`, so `facts_pending` / `pending_sources` are a seek
+  into the un-measured rows rather than a scan of a library that was measured
+  long ago.
 - `site_settings` (v2) — per site: `enabled`, `cookie`, `rate_ms`. Read with
   `site_enabled(conn, site, default)` — the default differs per site (repack
   mirrors ship **off**, D8), so never assume `true`.
@@ -577,10 +609,12 @@ tools/
    function is gone. `counts_by_site` still takes a `kind`, because the Sources panel
    asks a vault-wide question outside any query; the counts beside a grid are the
    query-shaped ones (`top_tags_matching`, `counts_by_site_matching`,
-   `status_counts_matching`). `top_tags` has had no caller since stage S6 deleted the
-   games tag cloud — the tag rows the box offers come from `top_tags_matching` — and
-   it is left in place deliberately rather than tidied away inside a commit that is
-   already deleting one read path.
+   `status_counts_matching`). `top_tags` is **gone** (ruling 1 of the S6 acceptance): it
+   had no caller once S6 deleted the games tag cloud, and an unscoped tag-count command
+   on the wire is exactly the thing invariant 37 exists to end. It survived S6 only so
+   that commit stayed readable; its `TagCount` wire type went with it, and nothing may
+   re-add a vault-wide tag count as a command. The tag rows the box offers carry their
+   own counts, computed through `planned_where`.
 10. **Site names come from `HOST_SUFFIXES`, never from a host label.** Early
     field reports got site "i" (from `i.4cdn.org`) and "wimg". Unknown hosts
     fall back to the *registrable domain*, and booru-CDN file links carrying a
@@ -1017,6 +1051,47 @@ tools/
     matches nothing. The pins are `db::tests::status_terms_answer_what_the_old_client_filter_answered`,
     `db::tests::the_source_queues_are_grammar_and_their_counts_come_from_the_query` and
     the games cases of `tools\filter-ui-probe.js` (TESTING item 50).
+
+38. **A fact is read off a file, once, and a refusal is an answer (#76 stage S7).**
+    `media.bytes` / `duration_ms` / `width` / `height` / `animated` and `sources.bytes` /
+    `duration_ms` / `width` / `height` may hold only something a **file said about
+    itself**: container atoms (`mvhd`, EBML `Duration`, AVI `avih`), the chunk table for
+    motion (`acTL` / `ANMF` / gif's frame descriptors), or a `stat`. Never a decode, never
+    a name, never an average. Three shapes, three honest paths: bytes the vault holds are
+    sliced inside SQLCipher (`substr`, so no decrypted copy is ever written), a file on
+    disk is `stat`ed and read in at most two bounded slices (head, then the index slice
+    when the atom table says the index sits at the end), and a bare link gets **at most
+    two `Range:` reads** — a host that ignores `Range` is refused *before* its body is
+    read, so size can come from `Content-Length` while duration stays NULL. What pins
+    this is `probed_at`: it is stamped **even when nothing was answered**, with the reason
+    in `probe_note`, so a run neither re-asks a refusing host nor skips a row, and
+    `IFNULL` writers mean a failed probe can never erase a fact an earlier path measured.
+    A truncated container answers `None`, not `0`; a host that answers 404, a file that
+    is gone, a folder where a file was expected and a container with no atoms are four
+    different sentences, each named in its row's note and in the job's refusal tally. And
+    the UI says the three states apart — "not measured yet", "measuring now", and the
+    measured zero — because `facts_missing` is vault-aware (`SearchPage::needs_facts`) and
+    a grid re-reads itself when the job ends (TESTING item 51, probe cases 9 and 18-25).
+    The strip is polled, not pushed, so starting a job also asks the strip to look right
+    now (`noteJobStart`): a sweep over a few thousand disk rows can begin and finish inside
+    one idle poll interval, and a job whose **Stop** button never reached the screen is not
+    a cancellable job, whatever the backend's registry says.
+
+39. **`ext:` is the name a file carries, and an untagged item matches neither
+    polarity (#76 stage S7).** The evidence order is fixed: a name the writers recorded
+    at import, then a path the facts job `stat`ed **as a file**, then the mime of bytes
+    the vault actually holds — and then nothing. A `sources.url` whose site is `local` is
+    **never** read for an extension, because a local url is a path and a path may be a
+    folder: `Games\Doctor.Who` would produce `ext:who`, a fact nobody measured
+    (`backfill_extension_tags` orders `site = 'local'` last and skips it; `probe_disk` is
+    what tags a local item, from the file it proved exists). Consequence, pinned in both
+    directions: `ext:` self-negates, so in a vault with no extension tags `ext:gif` and
+    `-ext:gif` both answer nothing — the same honesty as a NULL size, and the reason the
+    tag backfill is a resumable pass inside the facts job rather than a migration step
+    that blocks opening the vault (invariant 27). One item can carry several `extension`
+    tags when one import made one item out of several files, so `ext:gif ext:mp4` is not
+    empty by construction any more; the unsatisfiable-conjunction warning that assumed one
+    value per item was deleted with that assumption.
 
 ## 5. Testing
 
