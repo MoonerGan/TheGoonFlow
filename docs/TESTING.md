@@ -1192,12 +1192,17 @@ the board's *In review* column is the current list.
        `#[ignore]` — the **9th** ignored test in this workspace and the only one this stage
        added. It is ignored because it is a *measurement*, not a gate: it builds 10 000 rows,
        6.6 MB of stored originals, 1 520 real files on disk and four HTTP servers, and holds
-       the vault lock for that long, so leaving it in `cargo test --workspace` would make the
-       gate run minutes long and flaky on a loaded machine. Nothing else in the tree measures
-       this, so ignoring it is not skipping the claim — it is moving it to a run you choose.
+       the vault lock for that long. What "too slow for the gate" means here is measured, not
+       assumed: the nine test binaries of `cargo test --workspace` report **29.4 s** of test
+       time between them (goon-core 152 tests in 1.12 s, goonflow-desktop 118 in 10.69 s,
+       goon-vault 4 in 17.58 s, goon-locator 2 in 0.0 s), and this one test would add
+       **77.4 s** or **87.8 s** to that — two to three times the rest of the gate together, for
+       figures that go stale the moment anyone edits the fixture. Nothing else in the tree
+       measures this, so ignoring it is not skipping the claim — it is moving it to a run you
+       choose.
        For it to run: the **release** profile (the debug profile measured 214.9 s against
-       release's 77.4 s for the same fixture, so debug is a 3× slower answer to the same
-       question), `--ignored` explicitly, `--nocapture` to see the numbers it exists to
+       release's 77.4 s and 87.8 s for the same fixture, so debug answers the same question
+       2.4–2.8× slower), `--ignored` explicitly, `--nocapture` to see the numbers it exists to
        print, disk under `%TEMP%` for a throwaway vault and its stub files — **measured:
        25.4 MB for the vault, 18.2 MB for the 1 520-file stub folder** — and permission to bind
        **127.0.0.1 on an ephemeral port**: four listeners, one per host behaviour, no outbound
@@ -1205,6 +1210,21 @@ the board's *In review* column is the current list.
        it removes the stub folder and fails to remove the vault folder, because the SQLCipher
        connection is still open when it tries — six runs on this machine left six
        `goonflow-facts-scale-*` folders of 24.4–25.4 MB behind in `%TEMP%`.
+       What the eight *other* ignores do when you run them, measured the same day with
+       `cargo test -p goonflow-desktop --lib -- --ignored --skip scale` (debug profile, exit
+       **101**): **four ran and passed** with no credential set
+       (`videothumb::tests::first_frame_live_probe`, `ingest::tests::f95_live_art_probe`,
+       `ingest::tests::match_live_search_smoke`, `http::live_probe::live_site_answers`), and
+       **four panicked by design** —
+       `ingest::tests::eh_cookie_verdicts_live`, `ingest::tests::f95_live_clip_rehearsal`,
+       `ingest::tests::eh_live_clip_rehearsal` and
+       `cookies::tests::live_f95_markers_separate_member_from_guest_under_our_ua` each name the
+       variable they need (`GOON_EH_COOKIE`, `GOON_F95_COOKIE`, `GOON_PROBE_EH_GALLERY`) instead
+       of skipping quietly, because a rehearsal that skips quietly is how #46 hid for a release.
+       So `--ignored` is not a green button and is not meant to be one: on a machine with no
+       cookies it fails, and the failure line says which credential is missing. The scale test
+       is different in kind from all eight — it wants no credential, no cookie and no real host,
+       only the release profile, some disk and a loopback port.
        Its fixture lane pins `site_settings.rate_ms = 0` itself, because what is being timed
        is the job, not the courtesy delay a real site is owed (#15); that delay is real and
        is accounted for in the prose instead. Every **count** quoted below is asserted inside
@@ -1253,8 +1273,9 @@ the board's *In review* column is the current list.
        200 rows in 74.2 s against 1 uncapped call in 75.3 s** in invocation A, and **78.8 s
        against 78.6 s** in invocation B — the same conclusion twice, the vault-lock hand-off
        costs well under 1 %, so `BATCH` stays at 200 and Stop keeps landing between batches.
-       The debug profile took 214.9 s against release's 77.4 s for the same fixture, so the cost
-       is statements and IO, not generated code.
+       The debug profile took 214.9 s against release's 77.4 s (invocation A) and 87.8 s
+       (invocation B) for the same fixture, so the cost is statements and IO, not generated
+       code.
 
        **One finding this stage did not resolve, recorded rather than smoothed over.** The
        test also prints a per-row split of the stored pass, and it contradicts the pass's own

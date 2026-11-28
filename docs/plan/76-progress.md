@@ -1715,7 +1715,8 @@ end of the run to beside the media one, because the **one** click answers both v
 
 | gate | measured |
 | --- | --- |
-| `cargo test --workspace` | **276 passed / 0 failed / 9 ignored** — goon-core 152, desktop 118 + 9 ignored, vault 4, locator 2. Net +32 against S6 |
+| `cargo test --workspace` | **276 passed / 0 failed / 9 ignored** — goon-core 152, desktop 118 + 9 ignored, vault 4, locator 2. Net +32 against S6. The nine test binaries report **29.4 s** of test time between them (1.12 s / 10.69 s / 17.58 s / 0.0 s), which is the figure the ignore below is compared against |
+| `cargo test -p goonflow-desktop --lib -- --ignored --skip scale` | exit **101**, and that is the designed behaviour, not a regression: **four of the eight other ignores ran and passed** with no credential set (`first_frame_live_probe`, `f95_live_art_probe`, `match_live_search_smoke`, `live_site_answers`), **four panicked naming the variable they need** (`GOON_EH_COOKIE`, `GOON_F95_COOKIE`, `GOON_PROBE_EH_GALLERY`) — a rehearsal that skips quietly is how #46 hid for a release. Run after the S7 commit, so it also shows the eight older ignores are unchanged by it and the ninth is separable from them |
 | `cargo test -p goon-core audit -- --nocapture` | run **after** staging: `fixture audit: 117 tracked text files, 74 content-shaped urls, 0 not obviously fake`. The same run before `git add` said 115 / 73 / 0 — the audit's surface is `git ls-files`, and the two new `facts.rs` files were untracked until then |
 | `cargo clippy --workspace --all-targets` after `cargo clean -p goon-core -p goonflow-desktop` | **0 warnings**. It was not 0 the first time: a clean run found seven, all of them in this stage's own code — a needless `as u64` on a value that was already `u64`, a `match` doing an equality check, a `clone` used to make a one-element slice, `Default::default()` plus a field assignment, a floating `///` block that clippy read as documenting the next function, a `let`-and-return in a test and a hand-rolled `(n + b - 1) / b`. All seven fixed before this table was written |
 | `npm run build` then `npx svelte-check --tsconfig ./tsconfig.json --output human` | build clean in 1.18 s; JS asset 173.74 kB → **175.89 kB** (gzip 62.93), CSS unchanged at 16.93 kB — the facts card and its second sentence. svelte-check **0 errors / 0 warnings**, and it is the only gate that names case 20's missing import |
@@ -1779,11 +1780,15 @@ that variance is understood. TESTING item 52 carries the same caveat and DEVELOP
 
 *Why it is ignored*: it is a measurement, not a check. It builds 10 000 rows — 7 280 stored
 originals, 1 520 real files on disk, 1 000 links served by four loopback listeners — and holds the
-vault lock while it does it. In the gate run that would turn a 1.1 s suite into a minutes-long one
-whose numbers are stale the moment anyone edits the fixture.
+vault lock while it does it. Against that, the gate run it would join measures **29.4 s** of test
+time across its nine test binaries (goon-core 152 tests in 1.12 s, goonflow-desktop 118 in
+10.69 s, goon-vault 4 in 17.58 s, goon-locator 2 in 0.0 s). One test that costs 77–88 s and prints
+numbers nobody asserts is not a gate; it is a survey, and its figures go stale the moment anyone
+edits the fixture.
 
 *What has to be true for it to run*: the **release** profile (the same fixture took 214.9 s in debug
-against 77.4 s in release, so debug answers the same question 3× slower); `--ignored` stated out
+against 77.4 s and 87.8 s in the two release invocations, so debug answers the same question
+2.4–2.8× slower); `--ignored` stated out
 loud, and `--nocapture` to see the figures it exists to print; disk under `%TEMP%` for a throwaway
 vault and its stub files — **25.4 MB of vault, 18.2 MB of stubs**, measured, and the vault folder is
 usually left behind afterwards because the connection is still open when the test tries to delete it;
@@ -1827,7 +1832,12 @@ than commanded):
   recorded below, appearing on real material rather than on a stub.
 - **every `sources` row has `bytes` NULL** — the job never ran there, so `size:` against those rows
   is the *Not measured yet* state, not a zero. That is the UI claim this stage is about, holding on
-  the operator's own library.
+  the operator's own library. Read with labels the second time, the queue that job would have had is
+  exact: **ten source rows, nine links and one local file, every one of them `probed_at IS NULL` and
+  `probe_note IS NULL`**, while **all eight stored stills carry `probed_at`** (the import path stamps
+  what it measured itself) and **neither stored mp4 does**. Motion is answered where the container
+  answers it — true on the three gifs and the one png, **NULL on all four jpegs**, not "false" — and
+  the `sources` note column holds nothing because nothing has ever been asked there.
 
 The probe notes the job writes were checked for leaks while they were being written: a note is built
 from a status code, a declared size, a byte cap or a reqwest error — **never a url** — which is why
