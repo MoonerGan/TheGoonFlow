@@ -1,4 +1,34 @@
-# Line endings must never be "helpfully" rewritten for binary assets: the icons,
-# and the AVIF test fixture under crates/goon-core/src/fixtures.
+# Line endings: LF in the repository and LF on disk, on every machine.
+#
+# This is not a style preference. It is what makes a release sha re-derivable from a
+# commit. The frontend bundles source bytes verbatim, so a checkout that materialises
+# CRLF builds a different bundle from the same commit: one multi-line literal in a
+# .svelte file is enough. Measured at dad7a3a, the same commit produced
+# index-CJKblEjr.js (175 892 B) from a working tree whose SetupView.svelte is LF and
+# index-C3OUB6AM.js (175 894 B) from a CRLF checkout, first differing byte at offset
+# 60 143, inside the "Nuke" hint paragraph.
+#
+# The policy has to live here rather than in anyone's config because Git for Windows
+# ships core.autocrlf=true in its own system config (C:/Program Files/Git/etc/gitconfig),
+# so without this file the shipped bytes depend on whoever happens to clone.
+#
+# Every committed blob is already LF - measured: 120 tracked text files, 0 containing a
+# CRLF pair - so this rule needs no renormalisation commit and shows no diff.
+#
+# Two caveats that belong here rather than in a commit message:
+#   * This file does not rewrite working copies that already exist; those keep whatever
+#     they have until they are re-checked out, so an existing tree can still build
+#     different bytes than a fresh one. #80 carries that step.
+#   * tools/filter-ui-probe.js compares the evidence file as raw bytes, so it fails in
+#     any tree whose copy of docs/probes/filter-ui-probe.md is CRLF (35 097 B on disk
+#     against a 34 392 B blob). This rule is what makes a checkout pass it.
+#
+# Rule order matters: gitattributes is last-match-wins, so the broad rule comes first
+# and the binary overrides below must stay below it. Putting `* text=auto` after
+# `*.png binary` would silently re-add text handling to the icons.
+* text=auto eol=lf
+
+# Binary assets must never be "helpfully" rewritten: the icons, and the AVIF test
+# fixture under crates/goon-core/src/fixtures.
 *.avif binary
 *.png binary
