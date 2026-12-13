@@ -331,6 +331,14 @@ export type FactsReport = {
   extFromMime: number;
   extFromPath: number;
   extIgnorant: number;
+  /** The one-time motion re-derive (#76 S7): stamped `full` rows whose `animated` was
+   *  NULL, what their own containers answered, and what still cannot answer.
+   *  `motionAlreadyRan` is the run-after-the-first answer — the sweep remembers
+   *  finishing, so this run read nothing. */
+  motionRows: number;
+  motionDerived: number;
+  motionMute: number;
+  motionAlreadyRan: boolean;
   stopped: boolean;
   elapsedMs: number;
   refusals: string[];
@@ -341,6 +349,9 @@ export type FactsReport = {
   diskMs: number;
   linkMs: number;
   tagsMs: number;
+  /** The motion re-derive's own seconds, kept out of the four-pass tail because that
+   *  pass runs once per vault, not every run. */
+  motionMs: number;
   summaryText: string;
 };
 export const measureFiles = () => invoke<FactsReport>("measure_files");

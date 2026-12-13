@@ -817,6 +817,205 @@ pub fn backfill_extension_tags(conn: &Connection, limit: usize) -> rusqlite::Res
     Ok(out)
 }
 
+/// The `meta` row that holds the motion re-derive sweep's state (#76 S7 should-fix, the
+/// rows half).
+/// Shaped exactly like `ext_backfill_cursor` — one row, one value, written last — with
+/// one difference that is the whole design: when the sweep finishes it does **not**
+/// clear the row, it remembers finishing. The extension sweep has to run again forever,
+/// because an item can gain a tag later; a motion sweep must not, because every writer
+/// that exists after this fix answers motion when it writes the row, so a repeating
+/// sweep would be permanent rent paid to a class of row that no longer exists.
+pub const MOTION_CURSOR_KEY: &str = "motion_backfill_cursor";
+
+/// The reader's own version, written into the marker when the sweep finishes
+/// (`done:<version>`). One-time means *once per thing the reader can answer*: when
+/// [`crate::media::is_animated`] gains a format — animated AVIF, say — bump this and the
+/// sweep runs one more sweep for the class the old reader could not name. Without it the
+/// marker would be a door welded shut, and rows written between the fix and the bump
+/// would stay mute with no way back except deleting the row by hand.
+pub const MOTION_READER_VERSION: u32 = 1;
+
+/// What the marker holds while a sweep is in progress: a bare `media.id`.
+const MOTION_DONE_PREFIX: &str = "done:";
+
+/// Where the motion sweep stands, read out of `meta`.
+enum MotionSweep {
+    /// never run, or a marker this build cannot make sense of: start from the front
+    Fresh,
+    /// part-way, and every `media.id` at or below this one has been read
+    At(i64),
+    /// finished, under the reader version named inside
+    Done { version: u32 },
+}
+
+fn read_motion_sweep(conn: &Connection) -> rusqlite::Result<MotionSweep> {
+    let marker = get_meta(conn, MOTION_CURSOR_KEY);
+    Ok(match marker.as_deref() {
+        None => MotionSweep::Fresh,
+        Some(v) => {
+            if let Some(rest) = v.strip_prefix(MOTION_DONE_PREFIX) {
+                // A `done:<version>` marker. A **lower** version than this build's means
+                // the reader has since learned a format, and the caller re-sweeps; a
+                // higher one (a vault opened by a downgrade) means a reader that knew at
+                // least as much already went through it. A version this build cannot read
+                // at all is treated as version 0, so the cost is a sweep done twice
+                // rather than a class of rows silently never read.
+                MotionSweep::Done {
+                    version: rest.parse().unwrap_or(0),
+                }
+            } else {
+                match v.parse::<i64>() {
+                    // A bare number is the resume cursor: a media id.
+                    Ok(id) => MotionSweep::At(id),
+                    // Anything else is garbage: start over rather than assume done. A
+                    // row skipped forever is worse than a batch read twice.
+                    Err(_) => MotionSweep::Fresh,
+                }
+            }
+        }
+    })
+}
+
+/// What one motion re-derive pass did. Returned rather than logged so a test can assert
+/// the numbers and the job can print them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MotionBackfill {
+    /// rows this pass read (never more than `limit`)
+    pub scanned: usize,
+    /// rows whose own container answered, so `animated` went from NULL to 0 or 1
+    pub derived: usize,
+    /// rows read again and still unable to answer: a container cannot be argued into
+    /// speaking, so these are counted and left alone rather than retried
+    pub mute: usize,
+    /// this pass reached the end of the candidate set and wrote the `done` marker
+    pub finished: bool,
+    /// the marker already said done for this reader version, so this pass read nothing
+    pub already_ran: bool,
+}
+
+/// #76 S7 should-fix: the stored stills an **older build** stamped and
+/// left mute.
+///
+/// [`crate::media::put_full_image`] stamps `media.probed_at` and writes `animated` from
+/// the bytes in hand, and [`refine_stored_facts`] only ever reads rows where
+/// `probed_at IS NULL`. So a jpeg written before `is_animated` learned that jpeg has no
+/// animation mechanism carries `animated = NULL` behind the very stamp that keeps anyone
+/// from reading it again — forever, unable to answer `type:image` or `-type:gif`, and
+/// shown as *Not measured yet* although it was measured. Fixing the reader does not fix
+/// those rows; the vault has to be read once more. This is that read.
+///
+/// Bounded, resumable, and **one-time**:
+///
+/// * bounded — `limit` rows per call, one `SELECT data` each, exactly the read
+///   [`refine_stored_facts`] does for an image: inside SQLCipher, no network, no decode,
+///   and no decrypted copy written anywhere. `data` is `NOT NULL` since schema v1, so
+///   every candidate really does hold bytes and no `IS NOT NULL` guard is needed (a
+///   predicate that can never be false is not a guard); stored originals are capped by
+///   [`crate::media::MAX_MEDIA_BYTES`] anyway.
+/// * resumable — the cursor is the highest `media.id` this pass **finished writing**,
+///   stored only after those writes, so a sweep that dies mid-batch re-reads that batch
+///   instead of skipping it. Re-reading is harmless because the write is
+///   `WHERE animated IS NULL`: a row that already answered is not written again, and a
+///   measured fact never moves backwards (invariant 27).
+/// * one-time — the marker becomes `done:<reader version>` when the candidate set runs
+///   out, and a later call reads zero rows. See [`MOTION_READER_VERSION`] for the one
+///   case that reopens it.
+///
+/// The facts job calls this **before** [`refine_stored_facts`], and the order is the
+/// design, not tidiness: that pass stamps every row it reads, including the rows whose
+/// container cannot answer, so a sweep running afterwards would find rows this same job had
+/// just read and read them again to ask a question that had just been answered "I cannot
+/// tell". Called first, the candidate set is exactly the rows stamped **before this job
+/// started** — the legacy class this pass exists for, and nothing else.
+///
+/// It writes one column and nothing else. `animated` only where it was NULL;
+/// `probed_at` is **never** written, so a row this pass touches cannot lose the stamp
+/// that keeps the stored pass honest; and a row the container cannot answer is left
+/// exactly as it was — NULL, which no `type:` predicate answers and the UI still reports
+/// as not measured. No `probe_note`: that column explains a **refusal** to a probe
+/// (invariant 38), and a row that already said "I cannot tell" gains nothing from being
+/// told twice.
+///
+/// The candidate scan has no index behind it — `probed_at IS NOT NULL AND animated IS
+/// NULL` is the complement of the v11 partial index, not its subject. That is
+/// acceptable exactly because it runs once per reader version: a partial index would
+/// need a new schema version, and the thing that makes this cheap is the marker.
+pub fn backfill_motion_facts(conn: &Connection, limit: usize) -> rusqlite::Result<MotionBackfill> {
+    let mut out = MotionBackfill::default();
+    let cursor = match read_motion_sweep(conn)? {
+        MotionSweep::Done { version } if version >= MOTION_READER_VERSION => {
+            out.already_ran = true;
+            out.finished = true;
+            return Ok(out);
+        }
+        // A `done` marker from an older reader version: the reader learned something, so
+        // the mute class the old one left behind gets one more sweep.
+        MotionSweep::Done { .. } | MotionSweep::Fresh => 0i64,
+        MotionSweep::At(id) => id,
+    };
+    let mut ids: Vec<i64> = Vec::new();
+    {
+        // Rows somebody has already read and left mute — the operator's vault.
+        // `probed_at IS NOT NULL` is what keeps this pass from competing with
+        // `refine_stored_facts`: an un-read row belongs to that pass, which now
+        // answers these formats the first time it looks.
+        let mut stmt = conn.prepare(
+            "SELECT id FROM media
+             WHERE kind = 'full' AND probed_at IS NOT NULL AND animated IS NULL AND id > ?1
+             ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![cursor, limit as i64], |r| r.get::<_, i64>(0))?;
+        for r in rows {
+            ids.push(r?);
+        }
+    }
+    // A short batch is the end of the candidate set; a full one means there may be more
+    // and the caller decides whether to ask again (the facts job does, one batch per
+    // iteration, with Stop between them). Either way the marker is written **last**: an
+    // interrupt here means the next call re-reads this batch, which the
+    // `animated IS NULL` guard below makes harmless. A marker written first would skip a
+    // half-written batch forever, which is the one thing a pass that claims to resume
+    // may not do.
+    let finished = (ids.len() as i64) < limit as i64;
+    let mark_done = |conn: &Connection| -> rusqlite::Result<()> {
+        set_meta(
+            conn,
+            MOTION_CURSOR_KEY,
+            Some(&format!("{MOTION_DONE_PREFIX}{MOTION_READER_VERSION}")),
+        )
+    };
+    if ids.is_empty() {
+        mark_done(conn)?;
+        out.finished = true;
+        return Ok(out);
+    }
+    for id in ids.iter() {
+        out.scanned += 1;
+        let data: Vec<u8> =
+            conn.query_row("SELECT data FROM media WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })?;
+        match crate::media::is_animated(&data) {
+            Some(answer) => {
+                conn.execute(
+                    "UPDATE media SET animated = ?2 WHERE id = ?1 AND animated IS NULL",
+                    params![id, answer as i64],
+                )?;
+                out.derived += 1;
+            }
+            None => out.mute += 1,
+        }
+    }
+    if finished {
+        mark_done(conn)?;
+        out.finished = true;
+    } else {
+        let last = ids[ids.len() - 1];
+        set_meta(conn, MOTION_CURSOR_KEY, Some(&last.to_string()))?;
+    }
+    Ok(out)
+}
+
 /// Does this **vault** still lack the facts a plan reads? [`Plan::needs_facts`] is a
 /// statement about the query — `size>` reads `sources.bytes`, and that is true
 /// whether or not anyone has measured the library. This is the other half: has the
@@ -5278,6 +5477,306 @@ mod tests {
             .unwrap(),
             3,
             "every row was measured, none twice"
+        );
+    }
+
+    /// #76 S7 should-fix, in the vault. A row in the shape the review found:
+    /// written by a build that stamped `probed_at` and left `animated = NULL` for a
+    /// format its reader did not know. Hand-inserted, because the **current** writers
+    /// cannot produce this shape any more — which is precisely why the sweep that fixes
+    /// it is allowed to be one-time. Returns the stamp it was written with, so a test
+    /// can prove the sweep did not roll it back.
+    fn mute_stamped_full(conn: &Connection, id: &str, mime: &str, bytes: &[u8]) -> String {
+        bare_item(conn, id, "gallery");
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, data, bytes, animated, probed_at)
+             VALUES (?1, 'full', ?2, ?3, ?4, ?5, NULL, '1760000000')",
+            params![id, format!("fixture-{id}"), mime, bytes, bytes.len() as i64],
+        )
+        .unwrap();
+        conn.query_row(
+            "SELECT probed_at FROM media WHERE item_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// `(animated, probed_at, probe_note)` for one item's `full` row.
+    fn motion_row(conn: &Connection, id: &str) -> (Option<i64>, Option<String>, Option<String>) {
+        conn.query_row(
+            "SELECT animated, probed_at, probe_note FROM media WHERE item_id = ?1 AND kind = 'full'",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    /// The value a finished sweep leaves in `meta`, spelled the way the writer spells it
+    /// so a version bump does not quietly invalidate the assertions about the shape.
+    fn done_marker() -> String {
+        format!("{MOTION_DONE_PREFIX}{MOTION_READER_VERSION}")
+    }
+
+    /// Every `full` row's id, in sweep order.
+    fn full_row_ids(conn: &Connection) -> Vec<i64> {
+        conn.prepare("SELECT id FROM media WHERE kind = 'full' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get::<_, i64>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    /// The operator's vault, in miniature: a stamped jpeg that answers nothing because
+    /// the build that wrote it did not know jpeg has no animation mechanism. Re-reading
+    /// those bytes once gives the row its fact — and the sweep touches that one column,
+    /// leaves the stamp alone, and takes no row that belongs to `refine_stored_facts`.
+    #[test]
+    fn stamped_stills_that_never_answered_motion_are_read_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let jpg = crate::facts::fixtures::jpeg_still();
+        let jpeg_stamp = mute_stamped_full(&conn, "m_jpeg", "image/jpeg", &jpg);
+        // A second mute row whose bytes genuinely cannot answer: a gif header with no
+        // frame table after it, which is what a cut-off download leaves behind.
+        let cut_stamp = mute_stamped_full(&conn, "m_cut", "image/gif", b"GIF89a");
+        // A bmp that was never stamped at all: the stored pass owns that row, and a
+        // sweep that reached for it would be reading the same file twice per job.
+        bare_item(&conn, "m_unread", "gallery");
+        let bmp = crate::facts::fixtures::bmp_still();
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, data, bytes)
+             VALUES ('m_unread', 'full', 'fixture-unread', 'image/bmp', ?1, ?2)",
+            params![bmp, bmp.len() as i64],
+        )
+        .unwrap();
+
+        let one = backfill_motion_facts(&conn, 20).unwrap();
+        assert_eq!(
+            (one.scanned, one.derived, one.mute),
+            (2, 1, 1),
+            "two mute rows read, one answered, one still cannot say"
+        );
+        assert!(
+            one.finished,
+            "and the sweep reached the end of the candidate set"
+        );
+        assert!(!one.already_ran);
+
+        let (animated, stamp, note) = motion_row(&conn, "m_jpeg");
+        assert_eq!(animated, Some(0), "the container said what it always said");
+        assert_eq!(
+            stamp.as_deref(),
+            Some(jpeg_stamp.as_str()),
+            "probed_at was not rolled back"
+        );
+        assert_eq!(
+            note, None,
+            "and a row with a fact has no apology written into it"
+        );
+        let (animated, stamp, note) = motion_row(&conn, "m_cut");
+        assert_eq!(
+            animated, None,
+            "a container that cannot answer is not talked into one"
+        );
+        assert_eq!(stamp.as_deref(), Some(cut_stamp.as_str()));
+        assert_eq!(note, None, "this pass does not write probe_note at all");
+        let (animated, stamp, _) = motion_row(&conn, "m_unread");
+        assert_eq!(animated, None);
+        assert_eq!(
+            stamp, None,
+            "the stored pass's row stayed the stored pass's row"
+        );
+
+        // The marker is what makes this one-time rather than permanent rent.
+        assert_eq!(
+            get_meta(&conn, MOTION_CURSOR_KEY).as_deref(),
+            Some(done_marker().as_str()),
+            "the sweep remembers finishing, under the reader's version"
+        );
+        let two = backfill_motion_facts(&conn, 20).unwrap();
+        assert_eq!(
+            two,
+            MotionBackfill {
+                finished: true,
+                already_ran: true,
+                ..Default::default()
+            },
+            "run two reads nothing at all, so the job cannot become O(library) forever"
+        );
+        // And the stored pass still has its own work to do on the row it owns.
+        assert_eq!(refine_stored_facts(&conn, 20).unwrap().scanned, 1);
+        let (animated, _, _) = motion_row(&conn, "m_unread");
+        assert_eq!(
+            animated,
+            Some(0),
+            "answered by the pass that reads un-stamped rows"
+        );
+    }
+
+    /// Bounded and resumable, and in the direction that matters: the cursor is written
+    /// **after** the rows it stands for, so an interrupt re-reads a batch instead of
+    /// skipping one. A sweep that skipped would silently leave the operator's jpegs mute
+    /// behind a `done` marker, which is the failure this whole pass exists to prevent.
+    #[test]
+    fn the_motion_sweep_is_bounded_and_never_runs_its_cursor_ahead_of_its_writes() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let jpg = crate::facts::fixtures::jpeg_still();
+        for n in 1..=5 {
+            mute_stamped_full(&conn, &format!("m{n}"), "image/jpeg", &jpg);
+        }
+        let ids = full_row_ids(&conn);
+        assert_eq!(ids.len(), 5);
+
+        // The limit is a limit, and the marker never names a row the pass did not write.
+        let first = backfill_motion_facts(&conn, 2).unwrap();
+        assert_eq!(
+            (first.scanned, first.derived, first.finished),
+            (2, 2, false)
+        );
+        assert_eq!(
+            get_meta(&conn, MOTION_CURSOR_KEY).as_deref(),
+            Some(ids[1].to_string().as_str()),
+            "the cursor is the last row this pass finished, not the last one it looked at"
+        );
+        let answered: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media WHERE animated IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            answered, 2,
+            "and everything at or below it really is answered"
+        );
+
+        let at = std::time::Instant::now();
+        let mut seen = 0usize;
+        let mut derived = 0usize;
+        loop {
+            let pass = backfill_motion_facts(&conn, 2).unwrap();
+            seen += pass.scanned;
+            derived += pass.derived;
+            if pass.finished {
+                break;
+            }
+        }
+        let ms = at.elapsed().as_millis();
+        // Nothing skipped (5 left to read, 5 read) and nothing read twice.
+        assert_eq!(
+            (seen, derived),
+            (3, 3),
+            "the resume picked up exactly where it stopped"
+        );
+
+        let still_mute: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media WHERE animated IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            still_mute, 0,
+            "every stamped mute row in the vault gained its fact"
+        );
+        assert_eq!(
+            get_meta(&conn, MOTION_CURSOR_KEY).as_deref(),
+            Some(done_marker().as_str())
+        );
+        assert_eq!(backfill_motion_facts(&conn, 20).unwrap().scanned, 0);
+        // Printed, not asserted: what one vault of mute stills costs, in the profile this
+        // test happens to run in. The claim these docs quote is the shape — once per
+        // reader version, `limit` rows per batch — the milliseconds are this machine's.
+        println!(
+            "motion re-derive over {} mute stills ({} bytes each): {ms} ms, {:.2} ms per row",
+            5,
+            jpg.len(),
+            ms as f64 / 5.0
+        );
+
+        // A cursor that says "up to here I have been" is honoured: wipe every answer and
+        // hand the marker row 3, and the next pass reads rows 4 and 5 only.
+        conn.execute("UPDATE media SET animated = NULL", [])
+            .unwrap();
+        set_meta(&conn, MOTION_CURSOR_KEY, Some(&ids[2].to_string())).unwrap();
+        let resumed = backfill_motion_facts(&conn, 20).unwrap();
+        assert_eq!(
+            (resumed.scanned, resumed.derived),
+            (2, 2),
+            "rows 1 to 3 were behind the cursor and stayed behind it"
+        );
+
+        // Garbage in the marker costs a re-read, never a skip: the sweep starts from the
+        // front and finds every mute row in the library, including ones an earlier cursor
+        // had walked past. This is the difference between a vault measured twice and one
+        // that quietly never gets measured.
+        conn.execute("UPDATE media SET animated = NULL", [])
+            .unwrap();
+        set_meta(&conn, MOTION_CURSOR_KEY, Some("not-a-cursor")).unwrap();
+        let restarted = backfill_motion_facts(&conn, 20).unwrap();
+        assert_eq!(
+            (restarted.scanned, restarted.derived),
+            (5, 5),
+            "a lost cursor means start over, not assume done"
+        );
+        assert_eq!(
+            get_meta(&conn, MOTION_CURSOR_KEY).as_deref(),
+            Some(done_marker().as_str())
+        );
+    }
+
+    /// What re-opens a finished sweep, and what does not. One-time means *once per thing
+    /// the reader can answer*: a `done` written by an older reader re-sweeps the mute
+    /// class it left behind, a `done` from a newer one (a vault opened by a downgrade)
+    /// stays closed, and a marker this build cannot read at all is treated as the oldest
+    /// possible one — work done twice beats a class of rows never read.
+    #[test]
+    fn the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let jpg = crate::facts::fixtures::jpeg_still();
+        mute_stamped_full(&conn, "m_old", "image/jpeg", &jpg);
+
+        set_meta(&conn, MOTION_CURSOR_KEY, Some("done:0")).unwrap();
+        let old = backfill_motion_facts(&conn, 20).unwrap();
+        assert_eq!(
+            (old.scanned, old.derived, old.already_ran),
+            (1, 1, false),
+            "a sweep under an older reader version runs again"
+        );
+        assert_eq!(
+            get_meta(&conn, MOTION_CURSOR_KEY).as_deref(),
+            Some("done:1"),
+            "and it is remembered under this build's version"
+        );
+
+        set_meta(&conn, MOTION_CURSOR_KEY, Some("done:99")).unwrap();
+        let newer = backfill_motion_facts(&conn, 20).unwrap();
+        assert!(
+            newer.already_ran,
+            "a build that knew at least as much already read this vault"
+        );
+        assert_eq!((newer.scanned, newer.derived), (0, 0));
+
+        set_meta(&conn, MOTION_CURSOR_KEY, Some("done:")).unwrap();
+        mute_stamped_full(&conn, "m_cut2", "image/gif", b"GIF89a");
+        let unread_marker = backfill_motion_facts(&conn, 20).unwrap();
+        assert_eq!(
+            (
+                unread_marker.scanned,
+                unread_marker.derived,
+                unread_marker.mute
+            ),
+            (1, 0, 1),
+            "an unreadable version reads as version 0, so the sweep ran again"
+        );
+        assert_eq!(
+            get_meta(&conn, MOTION_CURSOR_KEY).as_deref(),
+            Some(done_marker().as_str())
         );
     }
 

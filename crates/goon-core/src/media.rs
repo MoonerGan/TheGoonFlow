@@ -120,12 +120,27 @@ pub fn thumbnailable(mime: &str) -> bool {
     )
 }
 
-/// Is this file animated, read out of its **own container chunk table** — no
-/// frame is decoded (76-rulings A). `Some(true)` for a gif with more than one
-/// frame, an APNG (`acTL`) or an animated WebP (`ANIM`/`ANMF`); `Some(false)`
-/// for the same containers saying otherwise; `None` when the container cannot
-/// answer — an mp4 or a motion-poster still image is not probed here, and the
-/// note says "not probed" rather than "not animated".
+/// Is this file animated, read out of its **own container** — no frame is decoded
+/// (76-rulings A). Three answers, and the third one is not a shrug:
+///
+/// * `Some(true)` — a gif with more than one frame descriptor, an APNG (`acTL`) or an
+///   animated WebP (`ANIM`/`ANMF`): the container says it moves.
+/// * `Some(false)` — the container says it does not. That covers both a gif/png/webp
+///   whose chunk table holds no animation chunk **and** a recognised format with no
+///   animation mechanism at all: jpeg, bmp, a one-page TIFF, a one-entry icon. For
+///   those the magic bytes are the whole evidence — there is no second frame anywhere
+///   in the file to count — so they stand on the same footing as a png with no `acTL`,
+///   which this function has always called `Some(false)`.
+/// * `None` — nobody was able to ask: magic this reader does not know, a walk that
+///   runs out part-way (a truncated gif, a TIFF whose IFD is not in the file), a
+///   multi-page TIFF or a multi-entry icon (several pages is not one still picture,
+///   and this reader does not decide what a page means for `type:gif`), or a video
+///   container. `None` matches neither `type:image` nor `-type:gif`, and the UI keeps
+///   its *Not measured yet* card for it (invariant 27).
+///
+/// The second answer is what #76's S7 should-fix was about: jpeg sat in the third
+/// group, so a stored jpeg carried `animated = NULL` forever, answered neither
+/// polarity, and a file that had been measured was shown as never measured.
 pub fn is_animated(bytes: &[u8]) -> Option<bool> {
     if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return gif_frames(bytes).map(|frames| frames > 1);
@@ -137,7 +152,101 @@ pub fn is_animated(bytes: &[u8]) -> Option<bool> {
         let chunks = webp_chunks(bytes)?;
         return Some(chunks.iter().any(|c| c == "ANMF" || c == "ANIM"));
     }
+    // No animation mechanism exists in these two formats, so there is nothing to
+    // walk and nothing to be careful about in a truncated file either: a half-written
+    // jpeg is still a jpeg, and a jpeg still cannot animate. That is a different
+    // claim from "this gif's frame table ran out", which stays `None` above.
+    if bytes.starts_with(b"\xff\xd8\xff") || bytes.starts_with(b"BM") {
+        return Some(false);
+    }
+    // TIFF and icon *are* counted, because their container says how many images it
+    // holds: one page is a still, several is a question this reader does not answer.
+    if let Some(pages) = tiff_page_count(bytes) {
+        return (pages == 1).then_some(false);
+    }
+    if let Some(entries) = ico_entry_count(bytes) {
+        return (entries == 1).then_some(false);
+    }
     None
+}
+
+/// How many IFDs a TIFF chains through its `next` fields. `None` when the magic is
+/// not TIFF, when the chain leaves the file, and when it will not terminate inside
+/// the bound below — a chain that runs off the end or cycles is a truncated or
+/// forged file, and its motion state is unknown, not "one still page" (invariant 27).
+fn tiff_page_count(bytes: &[u8]) -> Option<usize> {
+    let little = if bytes.starts_with(b"II\x2a\x00") {
+        true
+    } else if bytes.starts_with(b"MM\x00\x2a") {
+        false
+    } else {
+        return None;
+    };
+    let at = |off: usize, n: usize| -> Option<&[u8]> {
+        if off + n <= bytes.len() {
+            Some(&bytes[off..off + n])
+        } else {
+            None
+        }
+    };
+    let u16_at = |off: usize| -> Option<u32> {
+        let b = at(off, 2)?;
+        Some(if little {
+            u16::from_le_bytes([b[0], b[1]]) as u32
+        } else {
+            u16::from_be_bytes([b[0], b[1]]) as u32
+        })
+    };
+    let u32_at = |off: usize| -> Option<usize> {
+        let b = at(off, 4)?;
+        Some(if little {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize
+        })
+    };
+    let mut offset = u32_at(4)?;
+    let mut pages = 0usize;
+    // A bound, not a courtesy: a forged `next` can point back into the file and make
+    // this a loop, and a reader that hangs on a stored row is worse than one that
+    // says it cannot tell. Sixty-four pages is far past any file this app stores and
+    // far short of a hang.
+    while offset != 0 {
+        if pages >= 64 {
+            return None;
+        }
+        let entries = u16_at(offset)? as usize;
+        // entry count (2) + entries (12 each) + the `next IFD` offset (4)
+        let next_at = offset.checked_add(2 + 12 * entries)?;
+        if next_at + 4 > bytes.len() {
+            return None;
+        }
+        pages += 1;
+        offset = u32_at(next_at)?;
+    }
+    Some(pages)
+}
+
+/// How many images an `.ico` directory declares, or `None` when the magic is not an
+/// icon, the count field is not in the file, the count is zero (reserved: no reader
+/// calls that an image), or the declared table is not all there — a file that claims
+/// two entries and holds one was cut short, and its answer is unknown.
+fn ico_entry_count(bytes: &[u8]) -> Option<usize> {
+    if !bytes.starts_with(b"\x00\x00\x01\x00") {
+        return None;
+    }
+    if bytes.len() < 6 {
+        return None;
+    }
+    let entries = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    if entries == 0 {
+        return None;
+    }
+    // Each directory entry is 16 bytes, right after the 6-byte header.
+    if bytes.len() < 6 + 16 * entries {
+        return None;
+    }
+    Some(entries)
 }
 
 /// GIF block walk -> the number of image descriptors. A single-frame gif is a
@@ -797,6 +906,7 @@ mod tests {
         gif_with_descriptors, gif_with_frames, png_with_chunk, sample_png, webp,
     };
     use super::*;
+    use crate::facts::fixtures::{bmp_still, ico_entries, jpeg_still, tiff_pages};
 
     /// PNG-headed bytes that differ by one byte, for tests that need several
     /// *distinct* originals on one item (#62). They are only ever sniffed and
@@ -874,6 +984,146 @@ mod tests {
         assert_eq!(is_animated(b"GIF89a"), None);
         assert_eq!(is_animated(b"\x89PNG\r\n\x1a\n\x05"), None);
         assert_eq!(is_animated(b"RIFFxxWEBP"), None);
+    }
+
+    /// #76 S7 should-fix: a format with **no animation mechanism at all** answers
+    /// `Some(false)` instead of the old `None`. `None` meant "nobody could ask", so a
+    /// stored jpeg kept `animated = NULL` forever, answered neither `type:image` nor
+    /// `-type:gif`, and was shown to the operator as *Not measured yet* — a file that
+    /// had been read being reported as a file nobody read. The evidence for these is
+    /// the container itself, which is the same evidence a png with no `acTL` is
+    /// already accepted on.
+    #[test]
+    fn a_container_that_cannot_animate_says_so() {
+        let jpg = jpeg_still();
+        assert_eq!(
+            detect_mime(&jpg),
+            Some("image/jpeg"),
+            "the fixture is a jpeg"
+        );
+        assert!(
+            image::load_from_memory(&jpg).is_ok(),
+            "a real encoder's file, not magic bytes in a void"
+        );
+        assert_eq!(is_animated(&jpg), Some(false));
+        let bmp = bmp_still();
+        assert_eq!(detect_mime(&bmp), Some("image/bmp"), "the fixture is a bmp");
+        assert_eq!(is_animated(&bmp), Some(false));
+        // The magic is the whole answer for a format with no frame to count, so a
+        // header-only file answers too. This is a different claim from a truncated
+        // gif above, whose frame table ran out and stays `None`.
+        assert_eq!(is_animated(b"\xff\xd8\xff\xe0\x00\x10JFIF"), Some(false));
+        assert_eq!(is_animated(b"BM\x36\x00\x00\x00"), Some(false));
+        // Counted containers: one page is a still, several is not one still picture,
+        // and this reader refuses to decide what a page means for `type:gif`.
+        assert_eq!(is_animated(&tiff_pages(1)), Some(false));
+        assert_eq!(is_animated(&tiff_pages(3)), None);
+        assert_eq!(is_animated(&big_endian_tiff()), Some(false));
+        assert_eq!(is_animated(&ico_entries(1)), Some(false));
+        assert_eq!(is_animated(&ico_entries(4)), None);
+        // `None` is unchanged for everything that genuinely cannot answer: magic this
+        // reader does not know, a walk that runs out part-way, a different RIFF
+        // container, and a video.
+        assert_eq!(is_animated(b"<html>Access denied</html>"), None);
+        assert_eq!(
+            is_animated(b"\xff\xd8"),
+            None,
+            "two bytes is not a jpeg header"
+        );
+        assert_eq!(is_animated(&cut(&tiff_pages(1), 6)), None);
+        assert_eq!(is_animated(&cut(&tiff_pages(2), 18)), None);
+        assert_eq!(is_animated(&looping_tiff()), None);
+        assert_eq!(is_animated(b"\x00\x00\x01\x00\x02\x00"), None);
+        assert_eq!(is_animated(&cut(&ico_entries(1), 10)), None);
+        assert_eq!(
+            is_animated(b"\x00\x00\x02\x00\x01\x00"),
+            None,
+            "a .cur is not an .ico"
+        );
+        assert_eq!(is_animated(b"RIFF\x10\x00\x00\x00ACON"), None);
+    }
+
+    /// The one-page fixture in the other byte order (`MM\0*`), which the walk has to
+    /// read big-endian to count at all.
+    fn big_endian_tiff() -> Vec<u8> {
+        let mut out = b"MM\x00\x2a".to_vec();
+        out.extend_from_slice(&[0, 0, 0, 8]); // first IFD, big-endian
+        out.extend_from_slice(&[0, 0]); // zero entries
+        out.extend_from_slice(&[0, 0, 0, 0]); // and no next IFD
+        out
+    }
+
+    /// A file whose only IFD points at **itself**: counting has to stop and say it
+    /// cannot tell rather than spin, because this row is in a vault someone opens.
+    fn looping_tiff() -> Vec<u8> {
+        let mut out = b"II\x2a\x00".to_vec();
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes()); // next IFD = this one, forever
+        out
+    }
+
+    /// Cut a container short, so the table it declares is no longer all there.
+    fn cut(bytes: &[u8], len: usize) -> Vec<u8> {
+        bytes[..len.min(bytes.len())].to_vec()
+    }
+
+    /// What one `full` row says about itself, read as a row rather than five positional
+    /// gets. Named because a five-slot tuple is unreadable at the call site — the order of
+    /// `probed_at` and `note` in a tuple is a fact about the call, not about the vault — and
+    /// because clippy's `type_complexity` says the same thing about the type itself.
+    #[derive(Debug)]
+    struct StoredFacts {
+        animated: Option<i64>,
+        probed_at: Option<String>,
+        width: Option<i64>,
+        height: Option<i64>,
+        probe_note: Option<String>,
+    }
+
+    /// The writer, not just the reader: the row a jpeg import writes carries the
+    /// motion answer **on the day it is written**, stamped and with its pixels, so no
+    /// later pass has to be told to go and ask. Before the fix this row landed with
+    /// `animated = NULL` and `probed_at` set, which is the combination that stays mute
+    /// forever — the stored pass only reads rows nobody has stamped.
+    #[test]
+    fn a_stored_jpeg_answers_motion_on_the_row_that_holds_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        insert_post(&conn, "j1");
+        let jpg = jpeg_still();
+        assert!(put_full_image(&conn, "j1", &jpg));
+        let facts = conn
+            .query_row(
+                "SELECT animated, probed_at, width, height, probe_note FROM media
+                 WHERE item_id = 'j1' AND kind = 'full'",
+                [],
+                |r| {
+                    Ok(StoredFacts {
+                        animated: r.get(0)?,
+                        probed_at: r.get(1)?,
+                        width: r.get(2)?,
+                        height: r.get(3)?,
+                        probe_note: r.get(4)?,
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            facts.animated,
+            Some(0),
+            "the container said it does not move"
+        );
+        assert!(facts.probed_at.is_some(), "and the row says somebody asked");
+        assert_eq!(
+            (facts.width, facts.height),
+            (Some(8), Some(8)),
+            "the same read gave its pixels"
+        );
+        assert_eq!(
+            facts.probe_note, None,
+            "a fact came back, so there is nothing to apologise for"
+        );
     }
 
     /// v10 writes the original's own pixels and byte size on a `full` row, so a

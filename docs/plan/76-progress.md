@@ -1888,3 +1888,159 @@ records ruling 1. No gaps, nothing renumbered.
 S7 was the last stage of plan §7. #77 depends on S6 and S7 landing; merging, the release rebuild,
 `verify-artifact.ps1` and the field round belong to the user.
 
+## S7 review - the mute fact class, the leak, and two prose corrections (2026-12-13)
+
+The review accepted S7 and named one should-fix and one leak, both small enough that the stage stands
+as the last stage of #76. Four things changed. Nothing here is a schema change: the vault is still
+**v11**, and no migration or index was added.
+
+### The defect, in one line
+
+`is_animated` (`media.rs`) answered for gif, png and webp and returned `None` for everything else,
+**including jpeg** - a format with no animation mechanism at all. `put_full_image` stamps `probed_at`
+and writes `animated = is_animated(bytes)`, and `refine_stored_facts` selects only rows where
+`probed_at IS NULL` - so a stored jpeg carried `animated = NULL` behind the very stamp that kept anyone
+from reading it again, forever. `type:image` plans to `m.animated = 0` and `-type:gif` to `animated = 0`,
+so such a row answered **neither polarity**, and the grid kept showing *Not measured yet* for a file that
+had been measured. The reviewer's own read of a real vault is the proof: eight stored stills, all
+stamped, motion answered on four (three gifs and an animated png) and NULL on all four jpegs.
+
+### Fix 1 - a format that cannot animate is allowed to say so
+
+`is_animated` now answers `Some(false)` for a **recognised** body whose format cannot animate: jpeg and
+bmp, where the magic bytes are the whole evidence (there is no second frame anywhere in the file to
+count, so this is the same evidential footing the function already accepted for a png with no `acTL`,
+which it already called `Some(false)`), and a one-page TIFF or a one-entry icon, whose container *does*
+count images and says one. `None` is unchanged where the answer genuinely is not knowable: unrecognised
+magic, a walk that runs out part-way (`gif_frames` on a truncated gif, a TIFF whose IFD is not in the
+file), a multi-page TIFF or multi-entry icon (several pages is not one still picture, and this reader
+does not decide what a page means for `type:gif`), and every video container. The truncation rule from
+invariant 27 is not weakened: `tiff_page_count` returns `None` when the IFD chain leaves the file or
+will not terminate inside the bound, so a forged or cut file is "unknown", never "one still page".
+`.ani` cursors, avif/heif and `.cur` stay `None`, and `detect_mime` was deliberately not touched: tiff
+and ico cannot enter the vault today, so teaching the sniffing path about them would be a change to what
+the app accepts, not a fix to what it remembers.
+
+### Fix 2 - the rows the old reader already wrote, read once
+
+Fixing the reader does not fix the rows it wrote. `backfill_motion_facts` (`db.rs`) reads them: `kind =
+'full' AND probed_at IS NOT NULL AND animated IS NULL AND id > cursor`, bytes taken one row at a time
+inside SQLCipher, the same shape every stored-byte read in this stage uses (invariant 38 - no path, no
+network, no decode, no decrypted copy written anywhere). Bounded by the job's `BATCH`, Stop between
+batches. Resumable: the `meta` cursor `motion_backfill_cursor` is written **after** the batch it stands
+for, so an interrupt re-reads a batch rather than skipping one, and a cursor that is not a number starts
+the sweep again from the front rather than declaring it finished. One-time: the marker ends as
+`done:<reader version>`, every later run reads one `meta` row and does zero work, and only a bump of
+`MOTION_READER_VERSION` - the reader learning a format it could not name - reopens it. That is the
+difference from `ext_backfill_cursor`, which clears itself because an item can gain a tag later: a motion
+sweep that repeats forever is permanent rent paid to a class of row that no longer exists.
+
+It writes one column. Never `probed_at`, so a row it touches cannot lose the stamp the stored pass
+depends on; never `probe_note`, which belongs to a refusal (invariant 38) and this pass is not refusing;
+never pixels. A row whose container still cannot answer is left exactly as it was - NULL, matched by
+nothing, counted as mute rather than retried on every run.
+
+**What it costs, measured on the vault shape it was written for** (scale test, debug profile, exit 0):
+after the ordinary fixture, the test wipes `animated` on the 4 000 stamped `full` rows and clears the
+marker - the same state a `MOTION_READER_VERSION` bump produces - and re-sweeps at the job's own `BATCH`.
+
+```text
+motion re-derive, legacy shape: 4000 stamped mute stills, 4000 rows read in 20 batches
+of 200, 4000 answered, 0 still mute, 41735 ms (10.43 ms per row)
+motion re-derive: run 1 read 0 rows in 19 ms, run 2 read 0 rows, marker Some("done:1")
+```
+
+So: about 10 ms a row, once, and then 19 ms forever - one `meta` read. A few thousand stamped stills is
+tens of seconds on a single run, in the same job that already spends a minute measuring the same library,
+and the sweep's rows are asserted (`every stamped mute still was read once and answered`), the call count
+is asserted (`div_ceil(rows / BATCH) + 1` - the last call finds nothing and writes the marker), and the
+marker is asserted. The fixture's own first run reads zero rows because the sweep runs *before* the stored
+pass; TESTING item 53 carries the pins and the figure.
+
+**One thing the review's brief got wrong, in the direction of more work than needed.** The plan was to
+run this as pass "1b", after the stored pass. Measured, that reads rows twice: `refine_stored_facts`
+stamps every row it reads, mute ones included, so the sweep's candidate set would contain the rows this
+same job had just read and just been told could not answer - a second read of a file, to ask a question
+that had just been answered "I cannot tell". It runs **before** the stored pass now, which makes its
+candidate set exactly the rows stamped before this job started: the legacy class, and nothing else. A row
+the stored pass reads and cannot answer stays mute behind the finished marker, which is correct, and
+becomes reachable again at the one moment it could matter - a reader version bump.
+
+### Fix 3 - the test folders, and the error that was being thrown away
+
+The scale test removed its stub folder and failed to remove its vault folder, because the SQLCipher
+connection was still open: on Windows, deleting a directory that holds an open file fails, and the test
+discarded that failure with `let _ =`. Six runs left six folders; the review's run made eight, and the
+census taken before the first fixed run was **8 folders, 204 342 880 bytes**, 19.1-26.6 MB each, dated
+2026-11-28 and 2026-12-03 - runs from two machines, which is why the sentence in TESTING said six. It now
+closes the vault before deleting anything, sweeps stale `goonflow-facts-scale-*` folders at the start and
+prints what it reclaimed, and deletes both of its own folders with **assertions** rather than `let _ =`,
+then asserts none are left - so a regression fails the run that causes it instead of filling a disk three
+weeks later. Measured on the fixed test (debug profile, 2026-12-13, exit **0**, `1 passed`, 524.28 s):
+`temp cleanup: 0 stale goonflow-facts-scale folder(s), 0 bytes` at the start, because the eight had been
+deleted by hand first, and `temp cleanup: 0 goonflow-facts-scale folder(s) left in %TEMP%` at the end.
+
+The leak was bigger than the eight. `opened_core`, the harness every other facts test uses, never removed
+its vault folder at all: the same census found **49** further `goonflow-facts-*` folders (`job` 14,
+`one-kind` 11, `resume` 11, `seed` 7, `import*` 6). Their cost is directories, not disk - all 49 measured
+**0 bytes**, each an empty `vault` subdirectory, so the database file did go and what leaked was the folder.
+The scale folders were the expensive ones, because there the 24 MB vault really stayed. `opened_core` now
+hands each test a `VaultDir` guard that closes the connection and deletes the folder when the test ends, and
+**prints** the error rather than swallowing it if it cannot. The 49 pre-existing directories were left where
+they are rather than mass-deleted, and the lib-suite run after the fix added none. None of this changed a
+fixture count, which matters because the review's "every count is identical between two machines" claim rests
+on them.
+
+### Fix 4 - two sentences that were imprecise, and one pointer that pointed at the wrong rule
+
+- DEVELOPMENT invariant 38 said `probed_at` is stamped even when nothing was answered, "with the reason in
+  `probe_note`", which overstates the second column: it is written only when **no fact at all** came back
+  (`refine_stored_facts`' image arm tests `w.is_none() && animated.is_none()`, and `probe_note()` returns
+  `None` as soon as anything `answered_any()`). A row that found a size and no duration keeps a NULL note,
+  so `probe_note IS NULL` is not evidence that nothing was refused - the job's refusal tally is where a
+  partial refusal is written down. The two columns answer different questions: `probed_at` says somebody
+  looked, `probe_note` says the look came back completely empty.
+- TESTING item 52 gained the reviewer's run as **invocation C** - a third machine, the **debug** profile,
+  2026-12-03, exit 0, `1 passed`, `finished in 482.61 s` - with its counts, its split block and the
+  conclusion it carries: in C the pass timer (81.9 s) sits **above** the one-update-per-row loop (76.2 s),
+  the ordering that must hold since the pass also reads, while the release runs have it inverted (27.0 s
+  against 74.6 s). So the unresolved finding is a property of the release build or the split block's
+  placement, not of disk caching, and the next measurement is the release build's pass timer rather than a
+  fourth run of this fixture hoping for steadier seconds.
+- One pointer in the brief pointed at the wrong rule, and it is worth naming because the wrong rule is
+  about a different kind of leak. The re-derive's privacy sentence ("no network, no decode, no decrypted
+  copy written anywhere") was to be cited as **DEVELOPMENT §4 item 30** - but item 30 is *nothing in this
+  repository may name a real item on a content site*, which is about committed urls in a public repo, not
+  about where a vault's bytes go. The rule the sweep actually obeys is **invariant 38**: stored bytes are
+  sliced inside SQLCipher, so no decrypted copy is ever written. That is the citation used here and in
+  invariant 40. Item 30 still governs this commit's fixtures: the hand-built TIFF and icon bytes are
+  numbers, and the loopback servers bind `127.0.0.1` with placeholder ids, so the fixture audit's line is
+  unchanged at 74 urls, 0 not obviously fake.
+
+### The mlock flood in a scale log is not a vault bug
+
+The scale log fills with `sqlcipher_mlock: VirtualLock() returned 0 LastError=1453` lines - **465 196** of
+the **466 029** lines in this round's log, a 44.9 MB file - and the review measured **600 120** in its own.
+1453 is `ERROR_QUOTA_EXCEEDED`: SQLCipher tries to lock its passphrase pages out of the swap file and the
+**test process** is not allowed to. The UI probe, which runs the real executable against a real vault, logs
+**zero** of them - so this is a working-set quota in a test binary holding ten thousand rows, not a vault
+defect, and nobody should read that log as one. Recorded here once so the next person filtering a scale log
+does not start a hunt.
+
+### `put_video` leaving `probed_at` NULL stays as it is
+
+The review's own conclusion, accepted: a stored video row is stamped only once something has read its
+atoms, and the import path does not read them, so `probed_at IS NULL` is what makes the facts job cover
+those rows correctly today. Recording duration and pixel size from the body `put_video` already holds is
+a reasonable optimisation, and it is deliberately **not** in this commit: it changes what a stamp means at
+import time, probe case 18's un-read stub rows depend on the present behaviour, and it would need its own
+measurement rather than riding along with a should-fix.
+
+### Numbering after this round
+
+DEVELOPMENT invariants run to **40** (38 amended for the `probe_note` precision above; 39 is `ext:`,
+taken by S7; **40** is motion's three answers and the one-time re-derive). TESTING items run to **53**
+(52 amended with invocation C and the corrected leak account; **53** is the motion pins and what the
+re-derive costs). No gaps, nothing renumbered; the byte-handling statements point at invariant 38 and the
+fixture statements at §4 item 30, and neither is restated here.
+

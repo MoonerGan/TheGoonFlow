@@ -964,6 +964,76 @@ pub mod fixtures {
         out
     }
 
+    // ---------- containers that cannot animate ----------
+
+    /// A real JPEG from `image`'s own encoder: 8x8, opaque, with a readable SOF, so
+    /// storing it also records pixel size the way the writers do. JPEG is the format
+    /// the motion reader used to shrug at, and the operator's mute rows are jpegs
+    /// (#76 S7 should-fix), so this is an encoder's file rather than three magic
+    /// bytes: a row built from it has to answer `type:image` like a row that came off
+    /// a real import.
+    pub fn jpeg_still() -> Vec<u8> {
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            8,
+            8,
+            image::Rgb([200, 40, 10]),
+        ))
+        .write_to(
+            &mut std::io::Cursor::new(&mut buf),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("the jpeg encoder is enabled in this build (Cargo.toml features)");
+        buf
+    }
+
+    /// A real BMP, for the same reason: a format with no animation mechanism, in a
+    /// file a decoder accepts rather than two magic bytes in a void.
+    pub fn bmp_still() -> Vec<u8> {
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([200, 40, 10, 255]),
+        ))
+        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Bmp)
+        .expect("the bmp encoder is enabled in this build (Cargo.toml features)");
+        buf
+    }
+
+    /// A hand-built little-endian TIFF whose IFDs chain through each other's `next`
+    /// field, `pages` of them. Built by hand on purpose: `image`'s tiff decoder is
+    /// not in this build (its features are the five formats the app can show), and
+    /// what is under test is the chain walk, not a decoder. Each IFD is the minimal
+    /// real shape — zero entries and a `next` offset — because that is all a reader
+    /// counting pages needs.
+    pub fn tiff_pages(pages: usize) -> Vec<u8> {
+        let mut out = b"II\x2a\x00".to_vec();
+        out.extend_from_slice(&8u32.to_le_bytes()); // first IFD straight after the header
+        for page in 0..pages {
+            out.extend_from_slice(&0u16.to_le_bytes()); // zero directory entries
+            let next = if page + 1 < pages {
+                (8 + 6 * (page + 1)) as u32 // this IFD is 2 + 0 entries + 4 bytes
+            } else {
+                0u32 // a zero `next` is how TIFF says "that was the last page"
+            };
+            out.extend_from_slice(&next.to_le_bytes());
+        }
+        out
+    }
+
+    /// An ICO container declaring `entries` directory entries, each the 16 bytes a
+    /// real entry is, so a file that claims several entries really holds them.
+    pub fn ico_entries(entries: usize) -> Vec<u8> {
+        let mut out = b"\x00\x00\x01\x00".to_vec(); // reserved 0, type 1 = icon
+        out.extend_from_slice(&(entries as u16).to_le_bytes());
+        for _ in 0..entries {
+            // width, height, palette, reserved, planes, bpp, data size, data offset
+            out.extend_from_slice(&[8, 8, 0, 0, 1, 0, 24, 0, 16, 0, 0, 0, 40, 0, 0, 0]);
+        }
+        out
+    }
+
     /// 50 frames at 25 fps (`dwRate` 25 / `dwScale` 1) is 2000 ms, in a 320x240
     /// stream. Offsets follow `MAINAVIHEADER` and `AVISTREAMHEADER`.
     pub fn avi() -> Vec<u8> {

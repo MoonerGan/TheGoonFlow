@@ -1063,9 +1063,16 @@ tools/
     when the atom table says the index sits at the end), and a bare link gets **at most
     two `Range:` reads** — a host that ignores `Range` is refused *before* its body is
     read, so size can come from `Content-Length` while duration stays NULL. What pins
-    this is `probed_at`: it is stamped **even when nothing was answered**, with the reason
-    in `probe_note`, so a run neither re-asks a refusing host nor skips a row, and
-    `IFNULL` writers mean a failed probe can never erase a fact an earlier path measured.
+    this is `probed_at`: it is stamped **even when nothing was answered**, so a run neither
+    re-asks a refusing host nor skips a row. `probe_note` is narrower than that stamp: it is
+    written only when **no fact at all** came back — the image arm of `refine_stored_facts`
+    writes it under `w.is_none() && animated.is_none()`, and `probe_note()` returns `None`
+    as soon as the probe `answered_any()` — so a row that found a size and no duration
+    carries a NULL note, and `probe_note IS NULL` is **not** evidence that nothing was
+    refused. A partial refusal is recorded in the job's refusal tally, not in the row. And
+    `IFNULL` writers mean a failed probe can never erase a fact an earlier path measured:
+    the two columns answer different questions, `probed_at` says somebody looked and
+    `probe_note` says the look came back completely empty.
     A truncated container answers `None`, not `0`; a host that answers 404, a file that
     is gone, a folder where a file was expected and a container with no atoms are four
     different sentences, each named in its row's note and in the job's refusal tally. And
@@ -1092,6 +1099,40 @@ tools/
     tags when one import made one item out of several files, so `ext:gif ext:mp4` is not
     empty by construction any more; the unsatisfiable-conjunction warning that assumed one
     value per item was deleted with that assumption.
+
+40. **Motion has three answers, and the rows an older build left mute are read once, not
+    forever (#76 stage S7 review).** `media.animated` holds `1` or `0` only when a
+    container spoke: a gif's frame descriptors, png's `acTL`, webp's `ANIM`/`ANMF` — and,
+    since this review, a recognised format with **no animation mechanism at all**, where the
+    magic bytes are the whole evidence: jpeg, bmp, a one-page TIFF, a one-entry icon. `NULL`
+    means nobody read the file, or the container could not say: magic this reader does not
+    know, a walk that ran out part-way, a multi-page TIFF, a multi-entry icon, a video
+    container. `NULL` matches neither `type:image` nor `-type:gif`, and the grid keeps its
+    *Not measured yet* card for it (invariant 27) — which is why the UI's three states stay
+    three, and why a format that cannot animate must be answered `0` rather than left mute.
+    Fixing the reader does not fix the rows it already wrote: `refine_stored_facts` reads
+    only rows where `probed_at IS NULL`, so a jpeg the old build stamped stays mute behind
+    the very stamp that hides it. So the facts job calls `backfill_motion_facts`, which reads
+    exactly those rows — bounded (`BATCH`, one row's bytes at a time, taken inside SQLCipher
+    the way every other stored-byte read takes them, so no decrypted copy is ever written —
+    invariant 38), resumable (the
+    `meta` cursor `motion_backfill_cursor` is written **after** the batch it stands for, so an
+    interrupt re-reads that batch instead of skipping it, and a corrupt cursor restarts the
+    sweep rather than declaring it finished), and **one-time per reader version**: the marker
+    ends as `done:<version>`, every later run reads one `meta` row and does no work, and only
+    a bump of `MOTION_READER_VERSION` — the reader learning a format it could not name —
+    reopens it. It writes `animated` and nothing else: never `probed_at`, so a row it touches
+    cannot lose the stamp the stored pass depends on; never `probe_note`, which belongs to
+    invariant 38 and a refusal this pass is not making; and a row whose container still
+    cannot answer is left exactly as it was, counted as mute rather than retried forever.
+    It runs **before** the stored pass, because otherwise the pass re-reads rows this same
+    job just read and just found mute. Pins:
+    `media::tests::a_container_that_cannot_animate_says_so`,
+    `media::tests::a_stored_jpeg_answers_motion_on_the_row_that_holds_it`,
+    `db::tests::stamped_stills_that_never_answered_motion_are_read_once`,
+    `db::tests::the_motion_sweep_is_bounded_and_never_runs_its_cursor_ahead_of_its_writes`,
+    `db::tests::the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format`, and
+    the two job-level cases named in TESTING item 53.
 
 ## 5. Testing
 

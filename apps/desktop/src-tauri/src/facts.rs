@@ -63,6 +63,19 @@ pub struct FactsReport {
     pub link_measured: usize,
     /// refused: `Range` ignored, body over cap, or the file is not there
     pub link_refused: usize,
+    // the one-time motion re-derive (#76 S7): rows somebody already read
+    /// stamped `full` rows this run re-read because their `animated` was NULL
+    pub motion_rows: usize,
+    /// of those, rows whose own container answered, so `animated` is no longer NULL
+    pub motion_derived: usize,
+    /// rows re-read and still unable to answer — a truncated gif or a container this
+    /// build does not recognise. Counted, not retried: re-asking a mute container is
+    /// how a job becomes a permanent cost with no progress to show.
+    pub motion_mute: usize,
+    /// the marker already said this vault was swept, so this run read nothing — the
+    /// honest answer for every run after the first, and the reason the pass is not
+    /// O(library) forever
+    pub motion_already_ran: bool,
     // extension backfill
     pub ext_from_url: usize,
     pub ext_from_mime: usize,
@@ -85,6 +98,11 @@ pub struct FactsReport {
     pub disk_ms: u64,
     pub link_ms: u64,
     pub tags_ms: u64,
+    /// How long the motion re-derive took, kept out of the four-pass tail because it is
+    /// a pass that runs **once per vault per reader version**: a run with nothing to do
+    /// has nothing to time, and a tail that grows a zero every day is noise that hides
+    /// the one day it mattered.
+    pub motion_ms: u64,
     /// The same sentence [`FactsReport::summary`] builds, put on the wire so the UI
     /// prints this vocabulary rather than a second copy written in TypeScript.
     #[serde(default)]
@@ -111,6 +129,21 @@ impl FactsReport {
             "extension tags: {} named by url, {} by mime, {} by path, {} nothing to ask",
             self.ext_from_url, self.ext_from_mime, self.ext_from_path, self.ext_ignorant
         ));
+        // The motion re-derive gets a sentence only when it read rows, which is once per
+        // vault per reader version. Saying "0 rows" on every later run would be the
+        // report claiming credit for a thing it did not do, and the field
+        // `motionAlreadyRan` already carries the fact that the sweep is finished.
+        if self.motion_rows > 0 {
+            let noun = if self.motion_rows == 1 { "row" } else { "rows" };
+            bits.push(format!(
+                "motion re-derived on {} stamped {}: {} answered, {} still silent, {:.1} s",
+                self.motion_rows,
+                noun,
+                self.motion_derived,
+                self.motion_mute,
+                self.motion_ms as f64 / 1000.0
+            ));
+        }
         if self.stopped {
             bits.push("stopped early".into());
         }
@@ -163,6 +196,72 @@ pub async fn measure(state: &Core, job: &JobHandle) -> FactsReport {
     let started = Instant::now();
     let mut rep = FactsReport::default();
     let mut refusals: BTreeMap<String, usize> = Default::default();
+
+    // ---- 1a. rows an older build stamped and left mute, read once --------
+    // A `full` row with `probed_at` set and `animated` NULL is a row somebody opened,
+    // read and left unable to answer: the shape every jpeg had under the old
+    // [`crate::media::is_animated`]. The stored pass cannot help such a row, because it
+    // only ever looks at rows nobody has stamped — the stamp is what says "already read".
+    // So the vault gets one more read, in the stored pass's own shape: bytes come out of
+    // SQLCipher row by row, no path, no network, no decode, and no decrypted copy written
+    // anywhere. Bounded by the same `BATCH`, Stop between batches, and **one-time per
+    // vault per reader version**: the marker in `meta` is what makes the next job pay one
+    // `meta` read instead of walking the library again. It writes one column and never
+    // `probed_at`, so a row it touches cannot lose the stamp that keeps pass 1 honest.
+    //
+    // It runs **before** pass 1, and the order is not decoration. Pass 1 stamps every row
+    // it reads, including the rows whose container cannot answer, so running the sweep
+    // afterwards would make those rows its candidates in the same run: a second read of a
+    // file this job had just finished reading, to ask a question it had just been told the
+    // answer to. Running first, its candidate set is exactly the rows stamped **before this
+    // job started** — the legacy class, which is the only class that needs re-reading.
+    // (A row pass 1 reads and cannot answer stays mute behind the finished marker; that is
+    // correct, because a container cannot be argued into speaking, and it becomes
+    // reachable again the one time it could matter: when the reader learns a format and
+    // `MOTION_READER_VERSION` goes up.)
+    let at_motion = Instant::now();
+    loop {
+        if job.cancelled() {
+            rep.stopped = true;
+            break;
+        }
+        let pass = {
+            let inner = state.inner.lock().unwrap();
+            match inner.opened.as_ref() {
+                Some(o) => db::backfill_motion_facts(&o.conn, BATCH),
+                None => break, // locked or nuked underneath us
+            }
+        };
+        let pass = match pass {
+            Ok(p) => p,
+            Err(e) => {
+                // Same discipline as every other pass: a batch the vault refused is not a
+                // batch that finished, and the sweep's marker is not written on an error,
+                // so the next run starts that batch again rather than calling the library
+                // measured.
+                let why = format!("the motion re-derive stopped: {e}");
+                job.set_note(&why);
+                rep.errors.push(why);
+                rep.stopped = true;
+                break;
+            }
+        };
+        rep.motion_rows += pass.scanned;
+        rep.motion_derived += pass.derived;
+        rep.motion_mute += pass.mute;
+        if pass.already_ran {
+            // Only the sweep itself can say this: a run that never reached the pass
+            // (vault locked, or Stop pressed before it started) has zero rows too, and
+            // reporting that as "already swept" would tell the operator their vault was
+            // measured when nobody measured it.
+            rep.motion_already_ran = true;
+        }
+        if pass.already_ran || pass.finished {
+            break;
+        }
+        job.set_progress(rep.motion_rows, 0, "motion facts");
+    }
+    rep.motion_ms = at_motion.elapsed().as_millis() as u64;
 
     // ---- 1. the bytes the vault holds ------------------------------------
     // No path and no network here: the slices are taken by `substr` inside the
@@ -1215,22 +1314,108 @@ mod tests {
 
     // ---------- the job: counters, and resume without double work ----------
 
-    fn opened_core(tag: &str) -> (Core, std::path::PathBuf) {
+    /// A temp folder a test owns, deleted when the test ends — **after** the vault in it
+    /// is closed. On Windows a directory still holding an open file cannot be deleted:
+    /// `remove_dir_all` returns "the process cannot access the file because it is being
+    /// used by another process", which is exactly the error this suite used to throw away
+    /// with `let _ =`, and exactly why eight ~24 MB folders were sitting in `%TEMP%`
+    /// weeks after the runs that made them (#76 S7 review). Closing the SQLCipher
+    /// connection is the part that was missing; deleting the folder was always there.
+    struct VaultDir {
+        inner: Arc<Mutex<Inner>>,
+        path: std::path::PathBuf,
+    }
+
+    impl VaultDir {
+        /// Close the vault, then delete the folder. Idempotent, and callable: the scale
+        /// test calls it in its own body so it can *assert* the folder is gone, and every
+        /// other test gets it from `Drop`.
+        fn cleanup(&mut self) -> Result<(), String> {
+            // Assignment drops `OpenedVault`, which drops the connection, which releases
+            // the file handle. Locked and released here so the delete below does not
+            // happen while the mutex is held.
+            let opened = {
+                let mut inner = self.inner.lock().unwrap();
+                inner.opened.take()
+            };
+            drop(opened);
+            if !self.path.exists() {
+                return Ok(());
+            }
+            match std::fs::remove_dir_all(&self.path) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(format!("{}: {e}", self.path.display())),
+            }
+        }
+    }
+
+    impl Drop for VaultDir {
+        fn drop(&mut self) {
+            if let Err(why) = self.cleanup() {
+                // Printed rather than returned: a Drop cannot propagate, and a silent
+                // failure here is the bug being fixed. A test that cares asserts in its
+                // own body, through [`VaultDir::cleanup`].
+                eprintln!("left a test folder behind in %TEMP% — {why}");
+            }
+        }
+    }
+
+    /// Every stale test folder matching `goonflow-facts-{tag}-*` still in `%TEMP%`:
+    /// left by an earlier run of this suite whose delete failed, or by a run that was
+    /// killed part-way. Named by tag, so a sweep only ever touches the folders of the
+    /// test that is asking — a broad sweep could delete a folder another test is using.
+    fn stale_temp_dirs(tag: &str) -> Vec<std::path::PathBuf> {
+        let prefix = format!("goonflow-facts-{tag}-");
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+                    && p.is_dir()
+            })
+            .collect()
+    }
+
+    /// What those folders cost, in bytes, so the cleanup can say what it reclaimed
+    /// instead of claiming it cleaned something.
+    fn dir_bytes(path: &std::path::Path) -> u64 {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return 0;
+        };
+        entries
+            .filter_map(|e| e.ok())
+            .map(|e| {
+                let p = e.path();
+                if p.is_dir() {
+                    dir_bytes(&p)
+                } else {
+                    e.metadata().map(|m| m.len()).unwrap_or(0)
+                }
+            })
+            .sum()
+    }
+
+    fn opened_core(tag: &str) -> (Core, VaultDir) {
         let dir = temp_vault_dir(tag);
         let vault = dir.join("vault");
         let key = goon_vault::create_keyfile(&vault, "hunter2").unwrap();
         let conn = goon_vault::open_db(&vault, &key).unwrap();
         goon_core::db::init_schema(&conn).unwrap();
+        let inner = Arc::new(Mutex::new(Inner {
+            vault_root: Some(vault.clone()),
+            opened: Some(OpenedVault { conn, _key: key }),
+            ..Default::default()
+        }));
         let core = Core {
-            inner: Arc::new(Mutex::new(Inner {
-                vault_root: Some(vault.clone()),
-                opened: Some(OpenedVault { conn, _key: key }),
-                ..Default::default()
-            })),
+            inner: inner.clone(),
             jobs: Arc::new(Jobs::default()),
             queue: Arc::new(SiteQueue::default()),
         };
-        (core, dir)
+        (core, VaultDir { inner, path: dir })
     }
 
     fn add_item(conn: &rusqlite::Connection, id: &str, kind: &str, title: &str) {
@@ -1336,7 +1521,7 @@ mod tests {
     async fn one_run_measures_each_shape_and_reports_what_it_could_not() {
         let body = big_index_last();
         let host = serve(Host::HonoursRange, body.clone());
-        let (core, _dir) = opened_core("job");
+        let (core, _vault) = opened_core("job");
         let seed_dir = seed(&core, &host.url);
         let job = core.jobs.start("facts", "measure my files").unwrap();
         let rep = measure(&core, &job).await;
@@ -1472,7 +1657,7 @@ mod tests {
     async fn a_second_run_measures_nothing_twice_and_skips_nothing() {
         let body = big_index_last();
         let host = serve(Host::HonoursRange, body);
-        let (core, _dir) = opened_core("resume");
+        let (core, _vault) = opened_core("resume");
         let seed_dir = seed(&core, &host.url);
 
         // First run: interrupted. A job that is cancelled before its first batch is
@@ -1536,7 +1721,7 @@ mod tests {
     /// stays a link on disk (D15) is still a video, because the name is a fact.
     #[test]
     fn a_file_import_tags_what_the_file_calls_itself() {
-        let (core, _dir) = opened_core("import-ext");
+        let (core, _vault) = opened_core("import-ext");
         let src = temp_vault_dir("import-src");
         let gif = src.join("fixture.gif");
         std::fs::write(&gif, fixtures::gif_frames(2)).unwrap();
@@ -1594,9 +1779,338 @@ mod tests {
         let _ = std::fs::remove_dir_all(&src);
     }
 
+    /// One page of the grid, asked the way the grid asks it: the plan, the ids, the
+    /// paired total and the three-state flag — not a bare `SELECT` that could only show
+    /// half of what the user sees. Returns `(ids, total, needs_facts)`.
+    fn grid_page(core: &Core, text: &str) -> (Vec<String>, Option<i64>, bool) {
+        let inner = core.inner.lock().unwrap();
+        let conn = &inner.opened.as_ref().unwrap().conn;
+        let plan = goon_core::query::parse(text, goon_core::query::Scope::Media)
+            .unwrap_or_else(|e| panic!("{text:?}: {}", e.message))
+            .plan();
+        let page = goon_core::db::search_items(
+            conn,
+            goon_core::query::Scope::Media,
+            &plan,
+            500,
+            None,
+            true,
+        )
+        .unwrap_or_else(|e| panic!("{text:?} failed: {e}"));
+        (
+            page.items.iter().map(|i| i.id.clone()).collect(),
+            page.total,
+            page.needs_facts,
+        )
+    }
+
+    /// One `full` row's own evidence about itself, read as a row rather than five
+    /// positional gets: the motion answer, the stamp that says somebody looked, the note a
+    /// completely empty look leaves behind, and the pixels. Named because the order of those
+    /// five in a tuple is a fact about the call site and not about the vault, because
+    /// `.1` is not documentation, and because clippy's `type_complexity` objects to the type
+    /// too — a fair complaint about a five-slot tuple of `Option`s.
+    #[derive(Debug)]
+    struct RowFacts {
+        animated: Option<i64>,
+        probed_at: Option<String>,
+        probe_note: Option<String>,
+        width: Option<i64>,
+        height: Option<i64>,
+    }
+
+    /// The same columns, found by item id: for pins about what a **pass** left in a row.
+    fn row_facts(core: &Core, item_id: &str) -> RowFacts {
+        let inner = core.inner.lock().unwrap();
+        let conn = &inner.opened.as_ref().unwrap().conn;
+        conn.query_row(
+            "SELECT animated, probed_at, probe_note, width, height FROM media \
+             WHERE item_id = ?1 AND kind = 'full'",
+            rusqlite::params![item_id],
+            |r| {
+                Ok(RowFacts {
+                    animated: r.get(0)?,
+                    probed_at: r.get(1)?,
+                    probe_note: r.get(2)?,
+                    width: r.get(3)?,
+                    height: r.get(4)?,
+                })
+            },
+        )
+        .unwrap_or_else(|e| panic!("no full row for {item_id}: {e}"))
+    }
+
+    /// The same columns, found by kind instead of by item id: an import chooses its own
+    /// id, so a pin about what a **writer** left in the row reads the one `full` row this
+    /// test made rather than guessing what it was named.
+    fn the_full_row(core: &Core) -> RowFacts {
+        let inner = core.inner.lock().unwrap();
+        let conn = &inner.opened.as_ref().unwrap().conn;
+        conn.query_row(
+            "SELECT animated, probed_at, probe_note, width, height FROM media \
+             WHERE kind = 'full' LIMIT 1",
+            [],
+            |r| {
+                Ok(RowFacts {
+                    animated: r.get(0)?,
+                    probed_at: r.get(1)?,
+                    probe_note: r.get(2)?,
+                    width: r.get(3)?,
+                    height: r.get(4)?,
+                })
+            },
+        )
+        .expect("this test writes exactly one full row")
+    }
+
+    /// #76 S7 should-fix, at the command the operator actually uses. A picked jpeg gets
+    /// its motion answer **on the day it is imported**, from the writer rather than from a
+    /// later sweep: the grid answers `type:image` and `-type:gif` for it immediately, and
+    /// the *Not measured yet* card never appears, because the row is stamped and its
+    /// container answered. Before the fix this same import left `animated = NULL` behind a
+    /// `probed_at` stamp — and the stamp is exactly what kept any later pass from reading
+    /// the row again, so "later" meant never.
+    #[test]
+    fn an_imported_still_answers_motion_without_waiting_for_the_facts_job() {
+        let (core, _vault) = opened_core("import-motion");
+        let src = temp_vault_dir("import-motion-src");
+        let photo = src.join("photo.jpg");
+        std::fs::write(&photo, goon_core::facts::fixtures::jpeg_still())
+            .expect("the fixture is writable");
+
+        let job = core.jobs.start("images", "1 image").unwrap();
+        let rep =
+            crate::importer::import_image_files(&core, vec![photo.display().to_string()], &job);
+        job.finish("done");
+        let rep = rep.unwrap_or_else(|e| panic!("the image import said: {e}"));
+        assert_eq!(
+            rep.images_stored, 1,
+            "failed {}, stopped {}",
+            rep.failed, rep.stopped
+        );
+
+        // No facts job has run in this vault. Everything below is the row the import
+        // wrote, asked about the way the grid asks.
+        let (images, total, pending) = grid_page(&core, "type:image");
+        assert_eq!(images.len(), 1, "the jpeg is a still image: {images:?}");
+        assert_eq!(total, Some(1));
+        assert!(
+            !pending,
+            "the grid may print that number: this vault has nothing un-measured"
+        );
+        let (moving, total, pending) = grid_page(&core, "type:gif");
+        assert!(moving.is_empty(), "a jpeg does not move: {moving:?}");
+        assert_eq!(total, Some(0), "and the zero is an answer, not a shrug");
+        assert!(!pending);
+        let (not_moving, _, pending) = grid_page(&core, "-type:gif");
+        assert_eq!(
+            not_moving.len(),
+            1,
+            "the negation asks a question this row can answer"
+        );
+        assert!(!pending);
+
+        // The row itself, not only the query: stamped, answered, and with its pixels from
+        // the same read. `probe_note` is empty because a fact came back — invariant 38.
+        let row = the_full_row(&core);
+        assert_eq!(row.animated, Some(0), "the container said it does not move");
+        assert!(row.probed_at.is_some(), "and the row says somebody asked");
+        assert_eq!(
+            row.probe_note, None,
+            "an answered row carries no apology: {row:?}"
+        );
+        assert_eq!(
+            (row.width, row.height),
+            (Some(8), Some(8)),
+            "the same read recorded its pixels"
+        );
+
+        std::fs::remove_dir_all(&src).expect("the import source folder is removable");
+    }
+
+    /// The operator's vault in miniature, and the reason a reader fix is not enough on its
+    /// own. Two mute rows, two different stories:
+    ///
+    /// * `legacy_jpeg` — stamped by a build that did not know jpeg cannot animate, so the
+    ///   stored pass will never look at it again. The re-derive pass reads it once, writes
+    ///   one column, and remembers it finished.
+    /// * `mute_junk` — bytes that name no container. Read, silent, and **staying** silent:
+    ///   `animated` remains NULL, which matches no polarity, and the reason lives in the
+    ///   row's own `probe_note`. A measured-unknown is not the same as a zero, and neither
+    ///   is it the same as never having been measured (invariant 27).
+    ///
+    /// The three states are asserted at each point where they differ, because the whole
+    /// defect was one state being printed for another.
+    #[tokio::test]
+    async fn a_measured_row_that_could_not_answer_motion_is_read_once_by_the_job() {
+        let (core, _vault) = opened_core("motion");
+        let jpg = goon_core::facts::fixtures::jpeg_still();
+        {
+            let guard = core.inner.lock().unwrap();
+            let conn = &guard.opened.as_ref().unwrap().conn;
+            // Hand-inserted, because no writer in this build can produce this shape any
+            // more — which is precisely what makes the pass allowed to be one-time. It
+            // carries its pixels, because the old reader really did read a jpeg's size: the
+            // one column it could not fill was `animated`, and that is the row this pass is
+            // for. Nothing else in the row is its business.
+            add_item(conn, "legacy_jpeg", "gallery", "a jpeg from before the fix");
+            conn.execute(
+                "INSERT INTO media (item_id, kind, hash, mime, data, bytes, width, height, animated, probed_at)
+                 VALUES ('legacy_jpeg', 'full', 'hash-legacy', 'image/jpeg', ?1, ?2, 8, 8, NULL, '1760000000')",
+                rusqlite::params![jpg, jpg.len() as i64],
+            )
+            .unwrap();
+            add_item(conn, "mute_junk", "gallery", "what a cut-off download left");
+            let junk = vec![0x5au8; 512];
+            conn.execute(
+                "INSERT INTO media (item_id, kind, hash, mime, data, bytes)
+                 VALUES ('mute_junk', 'full', 'hash-junk', 'application/octet-stream', ?1, ?2)",
+                rusqlite::params![junk, junk.len() as i64],
+            )
+            .unwrap();
+        }
+        let stamp_before = row_facts(&core, "legacy_jpeg").probed_at;
+        assert!(
+            stamp_before.is_some(),
+            "the legacy row arrives already stamped"
+        );
+
+        // ---- before the job: neither row answers either polarity ----
+        // The legacy row was measured and cannot say; the junk row has not been read at
+        // all. The grid has to show *Not measured yet* rather than a bare zero, and the
+        // stamp on the legacy row is what hides the difference from the stored pass — but
+        // not from `facts_missing`, which looks at the rows nobody stamped.
+        let (found, total, pending) = grid_page(&core, "type:image");
+        assert!(
+            found.is_empty(),
+            "neither row answers `type:image`: {found:?}"
+        );
+        assert_eq!(total, Some(0));
+        assert!(
+            pending,
+            "and the vault says so, because `mute_junk` has never been read"
+        );
+        let (found, _, pending) = grid_page(&core, "-type:gif");
+        assert!(found.is_empty(), "and neither answers the negation");
+        assert!(pending);
+
+        let job = core.jobs.start("facts", "measure my files").unwrap();
+        let rep = measure(&core, &job).await;
+        job.finish(&rep.summary());
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert!(!rep.stopped);
+        assert_eq!(
+            (rep.motion_rows, rep.motion_derived, rep.motion_mute),
+            (1, 1, 0),
+            "one stamped mute row was read, and it answered"
+        );
+        assert!(
+            !rep.motion_already_ran,
+            "this is the first sweep this vault has ever had"
+        );
+        assert_eq!(
+            rep.media_rows, 1,
+            "the stored pass read the row nobody had stamped: {:?}",
+            rep.media_rows
+        );
+        assert!(
+            rep.summary()
+                .contains("motion re-derived on 1 stamped row: 1 answered, 0 still silent"),
+            "the sentence the strip shows: {}",
+            rep.summary()
+        );
+
+        // ---- the legacy row: one column changed, nothing else ----
+        let legacy = row_facts(&core, "legacy_jpeg");
+        assert_eq!(
+            legacy.animated,
+            Some(0),
+            "the container said what it always said"
+        );
+        assert_eq!(
+            legacy.probed_at, stamp_before,
+            "and the stamp that hid it was not rewritten"
+        );
+        assert_eq!(
+            legacy.probe_note, None,
+            "a row with a fact has no apology in it"
+        );
+        assert_eq!(
+            (legacy.width, legacy.height),
+            (Some(8), Some(8)),
+            "pixels the fix did not touch"
+        );
+
+        // ---- the junk row: read, silent, and still silent ----
+        let junk_row = row_facts(&core, "mute_junk");
+        assert_eq!(
+            junk_row.animated, None,
+            "a container that cannot answer is not talked into one"
+        );
+        assert!(
+            junk_row.probed_at.is_some(),
+            "it was read, and the row says so"
+        );
+        assert!(
+            junk_row
+                .probe_note
+                .unwrap_or_default()
+                .contains("the container answered nothing"),
+            "and why is in the row, not only in a log"
+        );
+
+        // ---- after the job: the three states, in the order they changed ----
+        let (found, total, pending) = grid_page(&core, "type:image");
+        assert_eq!(
+            found,
+            vec!["legacy_jpeg".to_string()],
+            "the jpeg is now a still image"
+        );
+        assert_eq!(total, Some(1));
+        assert!(
+            !pending,
+            "both rows have been read, so the honest zero for `type:gif` is printable"
+        );
+        let (found, total, pending) = grid_page(&core, "type:gif");
+        assert!(found.is_empty());
+        assert_eq!(total, Some(0), "a measured vault may print a zero");
+        assert!(!pending);
+        let (found, _, _) = grid_page(&core, "-type:gif");
+        assert_eq!(found, vec!["legacy_jpeg".to_string()]);
+
+        // ---- one-time, and remembered that way ----
+        let marker = {
+            let guard = core.inner.lock().unwrap();
+            let conn = &guard.opened.as_ref().unwrap().conn;
+            goon_core::db::get_meta(conn, goon_core::db::MOTION_CURSOR_KEY)
+        };
+        assert_eq!(
+            marker.as_deref(),
+            Some(format!("done:{}", goon_core::db::MOTION_READER_VERSION)).as_deref(),
+            "the sweep records that it finished, under the reader's own version"
+        );
+        let second = core.jobs.start("facts", "measure my files").unwrap();
+        let rep2 = measure(&core, &second).await;
+        second.finish(&rep2.summary());
+        assert_eq!(rep2.motion_rows, 0, "the next run reads no rows at all");
+        assert_eq!((rep2.motion_derived, rep2.motion_mute), (0, 0));
+        assert!(
+            rep2.motion_already_ran,
+            "and says so, rather than walking the library to find nothing"
+        );
+        assert!(
+            !rep2.summary().contains("motion re-derived"),
+            "a run that did nothing claims nothing: {}",
+            rep2.summary()
+        );
+        let legacy = row_facts(&core, "legacy_jpeg");
+        assert_eq!(legacy.animated, Some(0), "and nothing moved backwards");
+        assert_eq!(legacy.probed_at, stamp_before, "still the same stamp");
+    }
+
     #[test]
     fn one_facts_job_at_a_time_is_an_answer_not_a_hang() {
-        let (core, _dir) = opened_core("one-kind");
+        let (core, _vault) = opened_core("one-kind");
         let job = core.jobs.start("facts", "measure my files").unwrap();
         assert!(
             core.jobs.start("facts", "again").is_none(),
@@ -1670,7 +2184,28 @@ mod tests {
         let host_whole = serve(Host::IgnoresRange, front.clone());
         let host_dead = serve(Host::NotFound, front.clone());
 
-        let (core, _vault) = opened_core("scale");
+        // ---- reclaim what earlier runs of this test left behind (#76 S7) ----
+        // Every run of this test used to leave two folders in `%TEMP%`: the vault, whose
+        // folder nothing ever removed, and the disk fixture, whose removal was written
+        // `let _ = remove_dir_all(..)` while the vault's file handle was still open. At
+        // the time of writing eight such folders were on disk, ~24 MB each: that is the
+        // eight runs before this one. They are reclaimed here, before this run makes its
+        // own, and the end of the test asserts none are left — so a future regression
+        // shows up as a failed assertion in the run that causes it, not as a full disk
+        // three weeks later.
+        let stale = stale_temp_dirs("scale");
+        let stale_bytes: u64 = stale.iter().map(|p| dir_bytes(p)).sum();
+        println!(
+            "temp cleanup: {} stale goonflow-facts-scale folder(s), {stale_bytes} bytes",
+            stale.len()
+        );
+        for path in &stale {
+            if let Err(e) = std::fs::remove_dir_all(path) {
+                eprintln!("could not remove a stale folder — {}: {e}", path.display());
+            }
+        }
+
+        let (core, mut vault) = opened_core("scale");
         let dir = temp_vault_dir("scale");
         let seed_at = Instant::now();
         {
@@ -1924,6 +2459,124 @@ mod tests {
              than a library that never gets its turn"
         );
 
+        // ---- the motion re-derive, at the same scale ----
+        // Nothing for it to do here, and that is the measurement. The sweep runs **before**
+        // the stored pass, so at the moment it runs not one row of this fixture is stamped:
+        // its candidate set is empty, it reads zero rows, and it writes the marker. Every
+        // later run then pays one `meta` read instead of a walk of the media table. The
+        // operator's vault is the opposite shape — thousands of jpegs behind a stamp, which
+        // is the one case the sweep costs anything, and it costs it once.
+        assert_eq!(
+            (rep.motion_rows, rep.motion_derived, rep.motion_mute),
+            (0, 0, 0),
+            "a vault with no stamped-but-mute rows pays nothing for the sweep"
+        );
+        assert!(
+            !rep.motion_already_ran,
+            "run 1 is the run that looked, and it looked at nothing because there was nothing to read"
+        );
+        assert_eq!(
+            rep2.motion_rows, 0,
+            "run two does not walk the library again"
+        );
+        assert!(
+            rep2.motion_already_ran,
+            "run two reads one `meta` row and reports that the sweep is finished"
+        );
+        let motion_marker = {
+            let guard = core.inner.lock().unwrap();
+            let conn = &guard.opened.as_ref().unwrap().conn;
+            goon_core::db::get_meta(conn, goon_core::db::MOTION_CURSOR_KEY)
+        };
+        println!(
+            "motion re-derive: run 1 read {} rows in {} ms, run 2 read {} rows, marker {motion_marker:?} \
+             (it runs before the stored pass, and no row of this fixture was stamped yet)",
+            rep.motion_rows, rep.motion_ms, rep2.motion_rows
+        );
+        assert_eq!(
+            motion_marker.as_deref(),
+            Some(format!("done:{}", goon_core::db::MOTION_READER_VERSION)).as_deref(),
+            "the sweep is remembered as finished, not reset like the extension cursor"
+        );
+
+        // ---- what the pass costs on the vault it exists for ----
+        // The fixture above has no legacy rows, so that measurement was a sweep with
+        // nothing to do. The class this pass was written for is a vault of stamped mute
+        // stills, so it is built here on purpose: `animated` is wiped on the 4 000 `full`
+        // rows — exactly the shape an older build left behind — the marker is cleared,
+        // which is the same thing a `MOTION_READER_VERSION` bump does, and the sweep runs
+        // at the job's own `BATCH`. The rows and batches are asserted; the milliseconds are
+        // printed, because that is what they are on this machine. Afterwards the column
+        // holds what it held before, since the containers did not change.
+        let legacy = {
+            let guard = core.inner.lock().unwrap();
+            let conn = &guard.opened.as_ref().unwrap().conn;
+            conn.execute("UPDATE media SET animated = NULL WHERE kind = 'full'", [])
+                .unwrap();
+            goon_core::db::set_meta(conn, goon_core::db::MOTION_CURSOR_KEY, None).unwrap();
+            let mute: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM media
+                     WHERE kind = 'full' AND animated IS NULL AND probed_at IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let at = Instant::now();
+            let (mut rows, mut derived, mut mute_rows, mut calls) =
+                (0usize, 0usize, 0usize, 0usize);
+            loop {
+                let pass = db::backfill_motion_facts(conn, BATCH).unwrap();
+                calls += 1;
+                rows += pass.scanned;
+                derived += pass.derived;
+                mute_rows += pass.mute;
+                if pass.finished {
+                    break;
+                }
+            }
+            (
+                mute,
+                rows,
+                derived,
+                mute_rows,
+                calls,
+                at.elapsed().as_millis(),
+            )
+        };
+        assert_eq!(
+            (legacy.0, legacy.1, legacy.2, legacy.3),
+            (
+                (GIF_STILL + GIF_MOVING) as i64,
+                GIF_STILL + GIF_MOVING,
+                GIF_STILL + GIF_MOVING,
+                0
+            ),
+            "every stamped mute still was read once and answered"
+        );
+        assert_eq!(legacy.4, (GIF_STILL + GIF_MOVING).div_ceil(BATCH) + 1);
+        println!(
+            "motion re-derive, legacy shape: {} stamped mute stills, {} rows read in {} batches \
+             of {BATCH}, {} answered, {} still mute, {} ms ({:.2} ms per row)",
+            legacy.0,
+            legacy.1,
+            legacy.4 - 1,
+            legacy.2,
+            legacy.3,
+            legacy.5,
+            legacy.5 as f64 / legacy.1.max(1) as f64
+        );
+        let marker_after = {
+            let guard = core.inner.lock().unwrap();
+            let conn = &guard.opened.as_ref().unwrap().conn;
+            goon_core::db::get_meta(conn, goon_core::db::MOTION_CURSOR_KEY)
+        };
+        assert_eq!(
+            marker_after.as_deref(),
+            Some(format!("done:{}", goon_core::db::MOTION_READER_VERSION)).as_deref(),
+            "and a re-sweep ends the same way the first one did"
+        );
+
         // ---- what the batch `limit` actually costs ----
         // `BATCH` is 200 because the vault lock has to come off between batches; the
         // question is what that costs. `probed_at` is cleared for the comparison, so
@@ -2037,6 +2690,23 @@ mod tests {
         );
         assert!(read_only.0 + write_one + write_batched > 0);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        // ---- leave nothing behind ----
+        // In this order, because the order is the bug: the connection has to go before
+        // the folder does on Windows, and the removals are asserted rather than discarded.
+        // `dir` holds the 1 720 disk fixture files; `vault` holds the SQLCipher database
+        // and its keyfile. Both live under `%TEMP%\goonflow-facts-scale-*`.
+        std::fs::remove_dir_all(&dir)
+            .unwrap_or_else(|e| panic!("the disk fixture folder is not removable: {e}"));
+        vault
+            .cleanup()
+            .unwrap_or_else(|e| panic!("the vault folder is not removable: {e}"));
+        let left = stale_temp_dirs("scale");
+        assert!(
+            left.is_empty(),
+            "this run left {} folder(s) behind in %TEMP%: {:?}",
+            left.len(),
+            left
+        );
+        println!("temp cleanup: 0 goonflow-facts-scale folder(s) left in %TEMP%");
     }
 }

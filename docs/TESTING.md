@@ -1206,10 +1206,34 @@ the board's *In review* column is the current list.
        print, disk under `%TEMP%` for a throwaway vault and its stub files — **measured:
        25.4 MB for the vault, 18.2 MB for the 1 520-file stub folder** — and permission to bind
        **127.0.0.1 on an ephemeral port**: four listeners, one per host behaviour, no outbound
-       network, no cookie, no real host anywhere in it. One piece of tidiness it does not have:
-       it removes the stub folder and fails to remove the vault folder, because the SQLCipher
-       connection is still open when it tries — six runs on this machine left six
-       `goonflow-facts-scale-*` folders of 24.4–25.4 MB behind in `%TEMP%`.
+       network, no cookie, no real host anywhere in it. One piece of tidiness it did not have when this item was written, and has now:
+       It removed the stub folder and **failed** to remove the vault folder, because the
+       SQLCipher connection was still open when it tried; on Windows the delete of a
+       directory holding an open file fails, and the test threw that error away with
+       `let _ =`. Measured before the fix: **8 `goonflow-facts-scale-*` folders,
+       204 342 880 bytes**, 19.1–26.6 MB each, dated 2026-11-28 and 2026-12-03 — runs from
+       two machines, which is why this sentence used to say six: six was this machine's
+       share, and the review counted the eight that were actually on disk. It now closes the
+       vault before deleting anything, sweeps stale `goonflow-facts-scale-*` folders at the
+       start and prints what it reclaimed, then deletes both of its own folders and
+       **asserts** that none are left, so a regression fails the run that causes it instead
+       of filling a disk three weeks later. The measured fixed run (debug profile, this tree,
+       2026-12-13, exit **0**, `1 passed`, `finished in 524.28 s`) prints
+       `temp cleanup: 0 stale goonflow-facts-scale folder(s), 0 bytes` at the start — the eight
+       had been deleted by hand first — and
+       `temp cleanup: 0 goonflow-facts-scale folder(s) left in %TEMP%` at the end. Nor was
+       the leak this test's alone: `opened_core`, the harness every other facts test uses,
+       never removed its vault folder at all — **49** further `goonflow-facts-*` folders were in
+       `%TEMP%` (`job` 14, `one-kind` 11, `resume` 11, `seed` 7, `import*` 6). Their cost is
+       directories, not disk: all 49 measured **0 bytes**, each one an empty `vault`
+       subdirectory — the database file itself was gone in every one of them, so what
+       leaked there was the directory, not the vault. The scale
+       folders are the ones that held real bytes (19.1–26.6 MB each), which is why that leak was
+       the one worth fixing first. `opened_core` now hands every test a guard that closes the
+       vault and deletes the folder when the test ends, printing the error rather than swallowing
+       it; the 49 directories predating the fix were left in place rather than mass-deleted, and
+       a lib-suite run after the fix added none. None of this moved a count: the fixture's
+       asserted numbers below are unchanged.
        What the eight *other* ignores do when you run them, measured the same day with
        `cargo test -p goonflow-desktop --lib -- --ignored --skip scale` (debug profile, exit
        **101**): **four ran and passed** with no credential set
@@ -1277,6 +1301,36 @@ the board's *In review* column is the current list.
        (invocation B) for the same fixture, so the cost is statements and IO, not generated
        code.
 
+       **Invocation C — a third machine, the debug profile, 2026-12-03**, recorded because it
+       is an independent reproduction of every count in the tables above and because it is the
+       run that says where the unresolved finding below actually lives:
+
+       ```powershell
+       . tools\dev-env.ps1
+       cmd /c "cargo test -p goonflow-desktop scale -- --ignored --nocapture"
+       ```
+
+       Exit **0**, `1 passed`, `finished in 482.61 s`. Run 1 took **225 515 ms** — 7 280
+       stored, 1 720 on disk, 850 links measured; refusals `150 answered 404, 200 gone, 150
+       ignored Range, 500 no atoms`; extension tags `2 306 named by url, 5 824 by mime, 1 520
+       by path, 350 nothing to ask`; per-pass `81.9 stored, 36.5 disk, 12.7 links, 94.4 tags`.
+       Run 2 took **18 515 ms** — 0 stored, 1 720 on disk, 0 links. Every one of those counts
+       is identical to invocation A's and B's, including the 10 000-row extension split and
+       run 2 reporting only the two permanent refusals without re-asking a host, which is why
+       "nothing was skipped" is a reproduced claim rather than one the fixture asserts about
+       itself. Its split block printed `600 ms` of head-slice reads over `6 662 640 bytes`,
+       `76 177 ms` of one-commit-per-row updates and `165 ms` of the same updates in one
+       transaction; its `BATCH` comparison printed **37 calls in 76 841 ms** against **1
+       uncapped call in 77 329 ms**.
+
+       And C is what narrows the finding below it. In A and B the pass timer sits *below* the
+       bare one-update-per-row loop (27.0 s against 74.6 s); in C the pass (**81.9 s**) sits
+       *above* the identical loop (**76.2 s**), which is the ordering that must hold, since the
+       pass also reads. So the inversion is a property of the **release** build or of the split
+       block's placement in it, not of disk caching: debug reproduces the sane ordering,
+       release does not. The next measurement is the release build's pass timer, not a fourth
+       run of this fixture hoping for steadier seconds.
+
        **One finding this stage did not resolve, recorded rather than smoothed over.** The
        test also prints a per-row split of the stored pass, and it contradicts the pass's own
        timer: over the same 7 280 rows, the head-slice reads cost **360 ms** (6.66 MB) in A and
@@ -1293,7 +1347,10 @@ the board's *In review* column is the current list.
        quote a single wall-clock figure for this job from these numbers until the variance is
        understood. The split block runs before the timed passes, so its own numbers are a
        warm-cache measurement — which is why they are labelled a diagnostic here and not a
-       fourth timing claim.
+       fourth timing claim. Invocation C above is what bounds the search since this stage:
+       the inversion did not appear in its debug run, so the thing to instrument is the
+       release build's pass timer, and another run of this fixture hoping for steadier
+       seconds answers nothing.
 
        `filter_scale_probe` was re-run for this stage rather than reused, and the reason is
        that stage S7 changed a predicate's shape: `-ext:gif` went from
@@ -1325,6 +1382,78 @@ the board's *In review* column is the current list.
        and asserts the states around it, and no seconds figure from the live probe is quoted
        as this job's cost anywhere in these docs. Cost is measured where it can be measured
        twice on purpose: the release-profile fixture in item 52 above.
+
+    53. **Motion has three answers, and the re-derive pass is measured where it costs
+        something** (#76 stage S7 review). DEVELOPMENT invariant 40 is the rule; this item is
+        the evidence and the cost. Seven new pins, five in the library and two over the job:
+
+        ```text
+        media::tests::a_container_that_cannot_animate_says_so
+        media::tests::a_stored_jpeg_answers_motion_on_the_row_that_holds_it
+        db::tests::stamped_stills_that_never_answered_motion_are_read_once
+        db::tests::the_motion_sweep_is_bounded_and_never_runs_its_cursor_ahead_of_its_writes
+        db::tests::the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format
+        facts::tests::an_imported_still_answers_motion_without_waiting_for_the_facts_job
+        facts::tests::a_measured_row_that_could_not_answer_motion_is_read_once_by_the_job
+        ```
+
+        The first is a table over the magic bytes: jpeg, bmp, a one-page TIFF and a one-entry
+        icon answer `Some(false)`; unrecognised magic, a truncated walk, a multi-page TIFF, a
+        multi-entry icon and every video container answer `None`. It is the pin that makes `0`
+        mean *the container was read and it says it does not animate* rather than *nobody
+        looked*: the reader this review replaced passed every gif/png/webp case and answered
+        `None` for a jpeg, which is exactly the shape that left a library mute. The TIFF and icon
+        cases are hand-built bytes (`facts::fixtures::tiff_pages` / `ico_entries`), because
+        goon-core's `image` features cover neither format and nothing else in the tree can produce
+        them; the jpeg and bmp fixtures come from the real encoder. The truncation half is pinned
+        on purpose — a TIFF whose IFD chain leaves the file, or will not terminate inside the
+        bound, answers `None`, never "one still page" (invariant 27).
+
+        The vault half runs with `cargo test -p goon-core motion -- --nocapture`: exit **0**,
+        **5 passed**, 0 failed, 0 ignored. The sweep's timings are `println!`s inside the pins, so
+        `--nocapture` is what makes a printed per-row figure appear; at this fixture's size the
+        figure is noise (`motion re-derive over 5 mute stills (631 bytes each): 0 ms`), which is
+        why the cost is measured in the scale test instead, below.
+
+        The two job-level pins are what a `db`-layer test cannot see.
+        `an_imported_still_answers_motion_without_waiting_for_the_facts_job` asserts the **writer**
+        answers motion on the row it creates, so a freshly imported jpeg never needs the sweep and
+        never shows *Not measured yet* — under the old reader it did, forever.
+        `a_measured_row_that_could_not_answer_motion_is_read_once_by_the_job` hand-inserts the
+        shape an older build produced (a stamped, pixel-carrying jpeg whose `animated` is NULL, a
+        row no writer in this build can produce any more), runs the job, and asserts the row
+        answers `0`; that `probed_at` and the pixels are untouched; that the report counts one row
+        read and one answered; that the strip's sentence reads
+        `motion re-derived on 1 stamped row: 1 answered, 0 still silent`; and that a **second**
+        run reads nothing, because the marker is finished. Without the first pin the fix would be a
+        backfill with a permanently wrong front door; without the second, a correct reader and a
+        library that never catches up.
+
+        **What the pass costs on a vault of the shape it exists for**, measured inside the scale
+        test (debug profile, `cargo test -p goonflow-desktop scale -- --ignored --nocapture`, exit
+        **0**, `1 passed`, `finished in 524.28 s`, 2026-12-13). After the ordinary fixture runs,
+        the test wipes `animated` on the 4 000 stamped `full` rows and clears the marker — the same
+        state a `MOTION_READER_VERSION` bump produces — and re-sweeps at the job's own `BATCH`:
+
+        ```text
+        motion re-derive, legacy shape: 4000 stamped mute stills, 4000 rows read in 20 batches
+        of 200, 4000 answered, 0 still mute, 41735 ms (10.43 ms per row)
+        motion re-derive: run 1 read 0 rows in 19 ms, run 2 read 0 rows, marker Some("done:1")
+        ```
+
+        Three things there are asserted rather than printed: every stamped mute still was read
+        exactly once and answered, the call count is `div_ceil(rows / BATCH) + 1` (the last call
+        finds nothing left and writes the marker), and the marker ends `done:1`. The seconds are
+        printed, because they are one machine's debug figure — and they are the honest answer to
+        "what does this cost the operator": about **10 ms a row, once**, so a library of a few
+        thousand stamped stills pays tens of seconds on a single run and then **19 ms**, one `meta`
+        read, on every run after. This fixture's own first run reads **0** rows, because the sweep
+        runs **before** the stored pass and not one row was stamped when it ran; the assertion
+        itself pins that ordering, and invariant 40 explains why it is the design. A vault whose
+        stills were written by a reader that could name their format is the zero-row case forever;
+        only learning a format reopens the question, which is what
+        `the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format` pins — including
+        that a `done:` written by a **newer** reader stays closed.
 
 ## 4. House rules that prevent whole classes of damage
 
