@@ -292,6 +292,8 @@ fn fixture_urls_in_the_repo_are_never_real() {
     };
     let mut bad: Vec<String> = Vec::new();
     let mut seen = 0usize;
+    let mut bad_local: Vec<String> = Vec::new();
+    let mut seen_local = 0usize;
     for f in &files {
         let Ok(text) = std::fs::read_to_string(root.join(f)) else {
             continue; // binary, or a path this checkout cannot open
@@ -310,6 +312,12 @@ fn fixture_urls_in_the_repo_are_never_real() {
                     bad.push(format!("{f}:{}  {url}", i + 1));
                 }
             }
+            for path in local_paths_in(line) {
+                seen_local += 1;
+                if names_someones_library(&path, line) {
+                    bad_local.push(format!("{f}:{}  {path}", i + 1));
+                }
+            }
         }
     }
     println!(
@@ -317,12 +325,254 @@ fn fixture_urls_in_the_repo_are_never_real() {
         files.len(),
         bad.len()
     );
+    // A second line, deliberately: the first one is quoted verbatim in docs and in
+    // review records, so changing its wording would silently invalidate every past
+    // measurement of it. The local-path half is reported as its own number.
+    println!(
+        "local-path audit: {seen_local} local path mentions, {} not obviously fake",
+        bad_local.len()
+    );
     assert!(
         bad.is_empty(),
         "these committed urls name a real item, which discloses part of someone's library:\n{}\n\
          make them self-evidently fake (placeholder id, example.org, x.to). If this is a live \
          probe, take the url from the environment instead - probe_url in the desktop crate.",
         bad.join("\n")
+    );
+    assert!(
+        bad_local.is_empty(),
+        "these committed local paths look like a real folder on someone's machine, which \
+         discloses part of someone's library just as surely as a real url does - it names the \
+         machine, the folder layout and the item:\n{}\n\
+         make them self-evidently fake (a user folder called `example`, names like `clip-one`, \
+         `some folder`). Keep the **shape** the test depends on - a drive letter, a `%20` \
+         nesting, a bracketed group tag, percent-encoded non-ASCII - and change only the names. \
+         If the path is a real one the app itself uses (its own data dir, a probe's scratch \
+         folder), add it to the exempt list in `local_paths_in` and say why.",
+        bad_local.join("\n")
+    );
+}
+
+// ---------- the local-path half of the same rule ----------
+//
+// Why this exists at all: the repo once carried six local `file:///` fixtures pointing into
+// `Videos` and `Documents\...\Media` under a **real user folder** on the operator's machine,
+// copied out of a real bookmark export into a `#[cfg(test)]` array in `ingest.rs` and into a
+// bookmark HTML string in `bookmarks.rs`. Writing that path here would be the same leak in a
+// different file, which is the point of this half of the rule. The url half above never saw
+// them. It looks for `http`, and a local path has no host and no id token - the **folder and
+// file names are themselves the identifiers**, which is exactly what makes a real one a leak in
+// a public repository. A rule with one check is a rule with a hole in it.
+
+/// A user folder that is self-evidently invented, so a path under it cannot name a real
+/// person's machine. Deliberately short: the burden is on the fixture to declare itself fake.
+fn fake_user_folder(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        "example"
+            | "exampleuser"
+            | "you"
+            | "u"
+            | "user"
+            | "someuser"
+            | "someone"
+            | "fake"
+            | "op"
+            | "tester"
+    )
+}
+
+/// Documented fake names. A line carrying one of these is a fixture that has declared itself,
+/// so a `%20` or a bracket group inside it is a **shape** under test and not a leak. Written
+/// in lower case and matched against a lower-cased line.
+const FAKE_MARKERS: &[&str] = &[
+    "example",
+    "examplegroup",
+    "example folder",
+    "sample",
+    "some folder",
+    "some_folder",
+    "my folder",
+    "clip-one",
+    "clip one",
+    "fix one",
+    "some item",
+    "test media",
+    "dummy",
+    "placeholder",
+    "path/to",
+    "c:/path",
+    "/tmp/",
+    "サンプル", // "sample"
+    "例の動画", // "example video"
+    "goon-viewer-probe",
+    "goon-filter-probe",
+    "goon-exit-test",
+    "goon-panic-sandbox",
+];
+
+/// A character that cannot be part of a path written inside source text or a document, so it
+/// ends one. Written as a function rather than a `matches!` list because `'}'` inside a macro
+/// in a closure is exactly the kind of thing that makes a parser complain, and a name is
+/// clearer than the list anyway. `]` is deliberately **not** in the list: a real release-group
+/// tag is part of the folder name (`[Group] something.mp4`), so ending a path there would
+/// truncate the one shape most worth catching.
+fn path_end(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\'' | '`' | '<' | '>' | ' ' | ')' | '}' | '\r' | '\n' | ','
+    )
+}
+
+/// The `file:///…` occurrences and the bare drive-letter ones on one line. Split on the
+/// characters that cannot appear in a path inside source text, so a fixture in Rust, JS,
+/// Markdown or HTML all read the same way.
+fn local_paths_in(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(i0) = rest.find("file:///") {
+        let from = &rest[i0..];
+        let end = from.find(path_end).unwrap_or(from.len());
+        let path = &from[..end];
+        if path.len() > "file:///".len() {
+            out.push(path.to_string());
+        }
+        rest = &from[path.len().max(1)..];
+    }
+    // A bare drive-letter path with no scheme - a Windows root, then a `Users` folder - is the
+    // same disclosure wearing different clothes: it is what a real export looks like once the
+    // scheme is stripped, and it is how a doc or a note quotes one.
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i + 2 < bytes.len() {
+        let drive = (bytes[i] as char).is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && matches!(bytes[i + 2], b'\\' | b'/');
+        if !drive {
+            i += 1;
+            continue;
+        }
+        // Every delimiter `path_end` accepts is ASCII, so `j` always stops on a character
+        // boundary and the slice below cannot panic on multi-byte UTF-8.
+        let mut j = i + 3;
+        while j < bytes.len() && !path_end(bytes[j] as char) {
+            j += 1;
+        }
+        let path = &line[i..j];
+        if path.to_ascii_lowercase().contains("users") {
+            out.push(path.to_string());
+        }
+        i = j;
+    }
+    out
+}
+
+/// True when a local path reads like a folder that exists on someone's disk rather than an
+/// invented fixture. Three tell-tales, in order of how much they give away:
+///
+/// 1. a user folder that is not one of the invented names - the username is the disclosure;
+/// 2. a percent-encoded name (`%20`, or any `%XX` run): real folder names are what get
+///    percent-encoded, an invented fixture normally just writes the space;
+/// 3. a bracketed group tag (`[Group]`) in a media path: the tag names a real release group
+///    and the file around it names a real item.
+///
+/// A line carrying a documented fake name passes all three, because the fixture has declared
+/// itself. That is the whole exemption, and it is why `FAKE_MARKERS` stays short on purpose.
+fn names_someones_library(path: &str, line: &str) -> bool {
+    let low_line = line.to_ascii_lowercase();
+    let p = path.to_ascii_lowercase();
+    let flat = p.replace("\\\\", "/").replace('\\', "/");
+    if flat.contains("users/") {
+        let user = flat
+            .split("users/")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or("");
+        if !fake_user_folder(user) && !FAKE_MARKERS.iter().any(|m| low_line.contains(m)) {
+            return true;
+        }
+    }
+    if FAKE_MARKERS.iter().any(|m| low_line.contains(m)) {
+        return false;
+    }
+    let encoded = flat
+        .split('%')
+        .skip(1)
+        .any(|t| t.len() >= 2 && t[..2].bytes().all(|b| b.is_ascii_hexdigit()));
+    if encoded {
+        return true;
+    }
+    let is_media = [
+        ".mp4", ".mkv", ".webm", ".avi", ".mov", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ]
+    .iter()
+    .any(|e| flat.ends_with(e));
+    is_media && flat.contains('[') && flat.contains(']')
+}
+
+/// The local-path half has to fail on the thing it exists for, or it is decoration.
+///
+/// Like `the_audit_refuses_a_real_shaped_url`, these are assembled at run time: this file is
+/// a tracked text file, so a library-shaped path written out in full here would be -
+/// correctly - flagged by the audit above. The prefix pieces below are how it stays a test
+/// about the shape without becoming the leak it is checking for.
+#[test]
+fn the_audit_refuses_a_real_shaped_local_path() {
+    let scheme = String::from("file:") + "//" + "/";
+    let users = String::from("C:/") + "Users" + "/";
+    let users_win = String::from("C:") + "\\" + "Users" + "\\";
+    let user = "Admin";
+    let group_a = "Kimochi";
+    let item_a = "Cissia";
+    let cjk = "%E3%82%A2%E3%83%8B%E3%83%A1";
+    for path in [
+        // 1. a bare file name in someone's Videos folder: the user folder is the disclosure
+        format!("{scheme}{users}{user}/Videos/clip.mp4"),
+        // 2. percent-encoded folder names, which is what a real export looks like
+        format!("{scheme}{users}{user}/Documents/New%20folder/Media/Group/clip%20name.mp4"),
+        // 3. a bracketed release-group tag with an escaped apostrophe
+        format!("{scheme}{users}{user}/Videos/[{group_a}]%20{item_a}%27s%20clip/fix.mp4"),
+        // 4. percent-encoded non-ASCII folder and file names
+        format!("{scheme}{users}{user}/Media/[{cjk}]/clip.mp4"),
+        // the same disclosure with the scheme stripped, which is how a bookmark import
+        // leaves it in a note or a doc
+        format!("{users_win}{user}\\Videos\\clip.mp4"),
+    ] {
+        assert!(
+            local_paths_in(&path).contains(&path),
+            "{path} should be found by the scanner at all"
+        );
+        assert!(
+            names_someones_library(&path, &path),
+            "{path} should read as a real library path"
+        );
+    }
+
+    // And the fixtures this repository actually uses have to pass, or the rule is noise:
+    // every one of these keeps a shape the tests depend on (drive letter, `%20` nesting,
+    // bracketed group, percent-encoded CJK) while naming nothing real.
+    for path in [
+        "file:///C:/Users/example/Videos/clip-one.mp4",
+        "file:///C:/Users/example/Documents/Example%20folder/Media/ExampleGroup/ExampleGroup_Animations_2025-08_Update/sample%20clip%20one%20two.mp4",
+        "file:///C:/Users/example/Videos/[ExampleGroup]%20Sample's%20clip%20animation/fix%20one.mp4",
+        "file:///C:/Users/example/Documents/Example%20folder/Media/[%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB]/[%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB]%20%E4%BE%8B%E3%81%AE%E5%8B%95%E7%94%BB.mp4",
+        "file:///C:/Users/u/Videos/clip.mp4",
+        "C:\\Users\\you\\Downloads\\bookmarks.html",
+        "C:\\Users\\op\\build\\release\\GoonFlow.exe",
+        "file:///tmp/goon-viewer-probe/media/pic.png",
+    ] {
+        assert!(
+            !names_someones_library(path, path),
+            "{path} should read as an invented fixture"
+        );
+    }
+
+    // Percent-encoding must be decided on the encoding, not on any `%`: a fixture that
+    // writes the space out (`Some folder`) is not the same as one that encodes it.
+    let enc = format!("{scheme}{users}example/clip%20name.mp4");
+    assert!(
+        !names_someones_library(&enc, &enc),
+        "example is a fake user"
     );
 }
 

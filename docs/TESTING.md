@@ -449,6 +449,30 @@ the board's *In review* column is the current list.
       item 29. Live probes take their target from `GOON_PROBE_*` instead (same item, §4
       item 30).
 
+      **The same check grew a second half on 2026-12-14, and it is the half that had been
+      missing.** Six `file:///` fixtures out of the operator's real `Videos` and
+      `Documents\New folder\Media` folders had been committed since the M1 field report — four
+      in a `#[cfg(test)]` array in `ingest.rs`, two in a bookmark-HTML string in `bookmarks.rs`
+      — and the url scan never saw them, because a local path has no host and no id token and
+      the scan only looked at `http`. The folder names *are* the identifiers, which is why a
+      real one discloses more than a url does. So the one test in `audit.rs` now scans local
+      paths too (a `file:///` path, or a scheme-less drive-letter path under a `Users` folder),
+      flags any whose user folder is not one of the invented names, or that carry a
+      percent-encoded name or a bracketed group tag without a declared fake name on the line,
+      and prints its own coverage line beside the url one.
+      `the_audit_refuses_a_real_shaped_local_path` keeps it honest, assembling its real-shaped
+      strings at run time so the check cannot ship the thing it hunts. Measured on this tree at
+      the fix: `fixture audit: 126 tracked text files, 124 content-shaped urls, 0 not obviously
+      fake` and `local-path audit: 81 local path mentions, 0 not obviously fake`; the five
+      removed fixtures planted back into a tracked file move the second number to **9** and fail
+      the test (exit 101), and removing them returns it to 0. The fixtures themselves keep every
+      shape their tests assert on — drive letter, `%20` nesting, a bracketed group with an
+      apostrophe, percent-encoded CJK (`サンプル` / `例の動画`: "sample" and "example video") —
+      under a user folder called `example`. **Still open, and not a measurement:** the strings
+      are fixed at the tip only. The old ones remain in roughly ten pushed commits of this
+      public repository's history, which a force-push and a GitHub cache flush would be needed
+      to remove; that is recorded as an operator decision rather than done from here.
+
    40. **Schema v10: an old vault upgrades without losing one tag** (#76 stage
       S1). Unlock a field-test vault made before this change: the grid holds the
       same items, every item's tag chips are the tags it had (the rebuild reuses

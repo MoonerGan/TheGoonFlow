@@ -936,7 +936,36 @@ tools/
       plus `the_audit_refuses_a_real_shaped_url`, which proves the check still
       catches what it is for) and prints its coverage, for the reason in item 29.
 
-    A real url belongs in an **untracked** file on the machine that uses it.
+    **A committed local path is the same disclosure wearing different clothes** (found
+    2026-12-14, eleven rounds later). Six fixtures in `ingest.rs` and `bookmarks.rs` were
+    `file:///` paths out of the operator's real `Videos` and `Documents\New folder\Media`
+    folders, copied from the M1 field report into a `#[cfg(test)]` array and a bookmark-HTML
+    string. A path like that names the machine, the folder layout and the specific item — the
+    disclosure is worse than a url's, because a url at least addresses a public post. They
+    survived because the check above looks for `http`, and a local path has no host and no id
+    token: **the folder and file names are themselves the identifiers**. So the same rule, in
+    the same one test, now covers them:
+
+    - a fake local path keeps every **shape** its test depends on — a drive letter, a `%20`
+      nesting, a bracketed group tag, percent-encoded non-ASCII — and changes only the names:
+      a user folder called `example` (or `you`, `u`, `op`), files called `clip-one` or
+      `fix one`, folder names like `ExampleGroup`, or the word "sample" in any script. That is
+      the whole exemption, and it is a declared one: `FAKE_MARKERS` in the audit stays short so
+      that a fixture has to *say* it is fake;
+    - a path the app genuinely uses (its own data dir, a probe's scratch folder) is exempt by
+      name, with the reason beside it, not by loosening the rule;
+    - `fixture_urls_in_the_repo_are_never_real` prints **two** coverage lines for the two
+      halves — `fixture audit: … content-shaped urls, … not obviously fake` and
+      `local-path audit: … local path mentions, … not obviously fake` — and
+      `the_audit_refuses_a_real_shaped_local_path` proves the second half can fail, built the
+      same way as the url half: the real-shaped strings are assembled at run time, so this
+      check cannot itself carry the thing it is looking for. Measured 2026-12-14: 126 tracked
+      text files, 124 content-shaped urls, 0 not obviously fake; 81 local path mentions, 0 not
+      obviously fake; planting the five removed fixtures back into a tracked file takes the
+      second number to 9 and fails the test, and removing it returns it to 0.
+
+    A real url belongs in an **untracked** file on the machine that uses it. A real local path
+    belongs there too, and so does a real bookmark export.
 
 31. **A grid page resumes on its own sort key, never on a row count** (#76, plan
     open decision 10, closed by measurement rather than preference). `search_items`
