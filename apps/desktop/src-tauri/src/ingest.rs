@@ -497,15 +497,22 @@ async fn get_bytes(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("download failed: {e}"))?;
+        .map_err(|e| match crate::http::timeout_note(&e) {
+            // A host that never answered is not a host that refused; say which. The
+            // non-timeout sentence is unchanged word for word.
+            Some(t) => format!("download {t}"),
+            None => format!("download failed: {e}"),
+        })?;
     if !resp.status().is_success() {
         return Err(format!("http {}", resp.status()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("download interrupted: {e}"))?;
+    let bytes =
+        resp.bytes().await.map(|b| b.to_vec()).map_err(|e| {
+            match crate::http::timeout_note(&e) {
+                Some(t) => format!("download {t} part-way"),
+                None => format!("download interrupted: {e}"),
+            }
+        })?;
     // f95zone answers a guest with 204 and no body: "success" that gave us
     // nothing. Saying so beats storing an empty file.
     if bytes.is_empty() {

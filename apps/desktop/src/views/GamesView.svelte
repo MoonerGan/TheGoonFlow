@@ -48,7 +48,15 @@
   } from "../lib/api";
   import { bad, info } from "../lib/toast.svelte";
   import { evictMedia } from "../lib/mediacache.svelte";
-  import { jobState, noteJobStart, onActivityChange } from "../lib/activity.svelte";
+  import {
+    jobPhase,
+    jobRunning,
+    jobState,
+    jobStopping,
+    noteJobStart,
+    onActivityChange,
+    STORE_PHASE_EXAMINING,
+  } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
   import ReportBar from "../components/ReportBar.svelte";
@@ -81,9 +89,16 @@
    *  batch notices Stop, so a second *Measure my files* is not on offer yet. */
   const factsJob = $derived(jobState("facts"));
   const measuring = $derived(factsJob === "running" || factsJob === "cancelled");
-  /** #73 *Store selected*: a cancelled store still holds a lane until its in-flight
-   *  item gives up, so keep Stop up and a second run off while it reads cancelled. */
-  const storeJob = $derived(jobState("store"));
+  /** #73 *Store selected*: the button reads whether a store job is **unfinished right
+   *  now** (`jobRunning`/`jobStopping`), not what the last store row says — the backend
+   *  keeps finished rows until an unrelated job prunes them, so reading a finished,
+   *  cancelled run as busy would leave this button disabled and reading "Storing…" with
+   *  nothing running (invariant 24). A stopped run re-arms it. The protection against a
+   *  genuine second run is the backend's own: it refuses the same kind while one runs and
+   *  says "a bulk store is already running — see the activity strip", which is what the
+   *  *Measure my files* button relies on too (it has no `disabled` at all). */
+  const storeRunning = $derived(jobRunning("store"));
+  const storeStopping = $derived(jobStopping("store"));
   /** The last measurement's summary, so the job's numbers are not stranded in the
    *  activity strip that disappears a few seconds later. */
   let factsNote = $state<string | null>(null);
@@ -514,7 +529,15 @@
   // skipped, rather than pretending. It reaches the whole query because *Select all*
   // fills `selectedIds` from `searchItemIds` (rulings C), not just the loaded page.
   let storing = $state(false);
-  const storeBusy = $derived(storing || storeJob === "running" || storeJob === "cancelled");
+  // "A store is happening in front of me": my own invoke has not returned, or the strip
+  // still holds an **unfinished** store job. A finished one re-arms this, on purpose.
+  const storeBusy = $derived(storing || storeRunning);
+  /** Which phase the unfinished run is in. The examination is the first phase and the long
+   *  one — tens of seconds over a 100 000-row selection in both profiles (TESTING item
+   *  54) — and it asks for no bytes. A button reading only `storeBusy` would sit on
+   *  `Storing…` through all of it, claiming work that has not started; it names the
+   *  backend's own phase instead, the same words the strip prints. (#73) */
+  const storeExamining = $derived(storeBusy && jobPhase("store") === STORE_PHASE_EXAMINING);
   let storeRefusals = $state<BulkRefusalRow[]>([]);
   let storeTruncated = $state(false);
   let storeRefusalsOpen = $state(false);
@@ -663,7 +686,7 @@
       onclick={doBatchStore}
       title="store the bytes for whatever the selection can fetch — a game page or a folder is not a single file, so it reports what it skipped and why; runs as one job you can stop"
     >
-      {storeBusy ? "Storing…" : "Store selected"}
+      {storeStopping ? "stopping…" : storeBusy ? (storeExamining ? "Examining…" : "Storing…") : "Store selected"}
     </button>
     <button disabled={refetching || selectedIds.size === 0} onclick={doBatchRefetch} title="re-fetch online info for the selection — runs as a job you can stop">
       {refetching ? "Re-fetching…" : "Re-fetch metadata"}

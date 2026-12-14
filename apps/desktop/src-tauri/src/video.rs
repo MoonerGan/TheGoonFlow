@@ -194,7 +194,13 @@ pub async fn store_video(
             .header(reqwest::header::REFERER, referer_for(&url))
             .send()
             .await
-            .map_err(|e| format!("download failed: {e}"))?;
+            .map_err(|e| match crate::http::timeout_note(&e) {
+                // #73: a source that never answered is reported as a stall, not as a
+                // refusal — the plain `{e}` sentence for a timeout says only "error
+                // sending request", so this is the only way the two are distinguishable.
+                Some(t) => format!("download {t}"),
+                None => format!("download failed: {e}"),
+            })?;
         let final_url = resp.url().to_string();
         let ct = resp
             .headers()
@@ -247,10 +253,13 @@ pub async fn store_video(
         }
         let mut bytes: Vec<u8> = Vec::new();
         let mut resp = resp;
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("download interrupted: {e}"))?
+        while let Some(chunk) =
+            resp.chunk()
+                .await
+                .map_err(|e| match crate::http::timeout_note(&e) {
+                    Some(t) => format!("download {t} part-way"),
+                    None => format!("download interrupted: {e}"),
+                })?
         {
             if job.cancelled() {
                 return Err("stopped".into());

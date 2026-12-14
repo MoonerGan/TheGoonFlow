@@ -105,13 +105,55 @@ export function noteJobStart(kind: string): void {
 }
 
 /** "running" | "finished" | "cancelled" | "idle" per job kind, for buttons
- * that must not start a second job of the same kind. */
+ * that must not start a second job of the same kind.
+ *
+ * Careful using this to *disable* something: it reports the last job of that kind
+ * the snapshot holds, and the backend keeps finished rows there until some new job
+ * prunes them (`KEEP_FINISHED` in jobs.rs), so `"cancelled"` here can mean "ended
+ * cancelled a while ago" just as easily as "stopping now". A control that must come
+ * back on its own when the work ends has to ask `jobRunning`/`jobStopping` instead,
+ * which only ever answer about an **unfinished** job (#73). */
 export function jobState(kind: string): "running" | "cancelled" | "finished" | "idle" {
   const j = activity.jobs.filter((x) => x.kind === kind).at(-1);
   if (!j) return "idle";
   if (!j.finished) return j.cancelled ? "cancelled" : "running";
   return j.cancelled ? "cancelled" : "finished";
 }
+
+/** Is a job of this kind **unfinished right now** — running, or Stop pressed and not
+ *  yet given up? Unlike [`jobState`], this never answers from a finished row, so it
+ *  goes back to false by itself the moment the work ends: which is what a button that
+ *  disables itself needs. The protection a second run needs is not lost either — the
+ *  backend refuses a second job of the same kind while one is unfinished (`jobs.rs`)
+ *  and says so in its own sentence, so a real race is answered with words rather than
+ *  with a dead button. (#73) */
+export function jobRunning(kind: string): boolean {
+  return activity.jobs.some((j) => j.kind === kind && !j.finished);
+}
+
+/** Unfinished **and** cancelled: Stop was pressed and the job has not given up yet —
+ *  bytes are still in flight until its last item notices. `jobState` collapses this
+ *  and "finished, ended cancelled" into one `"cancelled"`, which is why a stopping
+ *  label has to read this instead (#73). */
+export function jobStopping(kind: string): boolean {
+  return activity.jobs.some((j) => j.kind === kind && !j.finished && j.cancelled);
+}
+
+/** What an **unfinished** job of this kind says it is doing, or `null` when none is
+ *  running. Multi-phase jobs write a new note as they move on, and a control that names
+ *  the phase has to read it rather than guess: #73's *Store selected* spends minutes
+ *  classifying before it asks for a single byte (measured in TESTING item 54), so a
+ *  button that read only `jobRunning` would say `Storing…` while nothing was being
+ *  stored — the same class of lie as saying it with no job at all. */
+export function jobPhase(kind: string): string | null {
+  const j = activity.jobs.filter((x) => x.kind === kind && !x.finished).at(-1);
+  return j ? j.note : null;
+}
+
+/** The note #73's bulk store writes while it is classifying instead of fetching — a mirror
+ *  of `bulkstore::PHASE_EXAMINING`. The strip prints that note verbatim, so a button that
+ *  compares against this constant can only ever say what the strip is already saying. */
+export const STORE_PHASE_EXAMINING = "examining the selection first";
 
 /**
  * What the activity strip prints for a job. Every kind the backend starts is

@@ -1456,7 +1456,10 @@ the board's *In review* column is the current list.
         that a `done:` written by a **newer** reader stays closed.
 
     54. **A bulk *Store selected* is measured as a classification first, a loop second**
-        (#73). DEVELOPMENT invariant 41 is the rule; this item is the evidence.
+        (#73). DEVELOPMENT invariant 41 is the rule; this item is the evidence. The default
+        set is 19 cases, `cmd /c "cargo test -p goonflow-desktop --lib bulkstore"`; the two
+        expensive ones are `#[ignore]`d and are quoted below **with their profile**, because
+        a debug figure beside a release run is a different claim.
 
         ```text
         bulkstore::tests::classification_partitions_a_mixed_selection_with_named_refusals
@@ -1464,35 +1467,189 @@ the board's *In review* column is the current list.
         bulkstore::tests::exhentai_without_a_cookie_is_refused_before_a_doomed_fetch
         bulkstore::tests::a_local_video_file_is_applicable_and_a_missing_one_is_not
         bulkstore::tests::the_whole_match_set_of_250_is_classified_whole_not_paged
+        bulkstore::tests::the_chunked_classification_answers_the_same_as_one_hold
         bulkstore::tests::the_refusal_count_never_truncates_only_the_detail_list_does
+        bulkstore::tests::the_examination_reaches_the_strip_before_it_has_examined_anything
+        bulkstore::tests::a_vault_that_closes_between_holds_reports_the_selection_as_not_examined
+        bulkstore::tests::a_stop_during_the_examination_names_the_rows_it_had_examined
+        bulkstore::tests::a_lock_served_during_the_examination_stops_the_run_before_any_fetch
+        bulkstore::tests::a_press_while_the_vault_is_locked_is_refused_by_name
         bulkstore::tests::zero_applicable_reads_as_nothing_to_store_never_a_success
         bulkstore::tests::a_cancelled_run_names_the_boundary_it_stopped_at
         bulkstore::tests::a_host_error_becomes_a_tallied_category_and_keeps_its_sentence
         bulkstore::tests::loopback_bytes_are_stored_then_a_rerun_skips_them
         bulkstore::tests::dead_hosts_are_refused_and_the_batch_keeps_going
         bulkstore::tests::stop_keeps_what_it_stored_and_names_the_boundary
-        bulkstore::tests::zero_applicable_starts_no_job_and_an_empty_selection_is_an_error
+        bulkstore::tests::zero_applicable_fetches_nothing_and_never_reads_as_a_success
         ```
 
         The pure cases decide from rows alone, no network: a 10-id selection partitions
         1 already / 2 applicable / 7 refused and the three buckets must add up to what
         was handed in, every refusal carrying its own code and a non-empty reason, and a
         `thumb` row alone does **not** read as vaulted because the action reads the same
-        `('full','video')` predicate as the `stored:vault` badge. The loop cases talk
-        only to loopback servers (DEVELOPMENT §4 item 30): the stored pass measures
-        2 fetched / 2 stored (1 video, 1 picture), and re-running the same selection
-        fetches **zero** further requests, answers `nothing to store`, and starts **no
-        second job** — the finished strip row keeps the first run's summary as its note,
-        the same sentence the view printed. The dead-host case puts a 404 on both sides
-        of the one good item: three applicable, one stored, two refused with their real
-        sentences, the batch never stalls, and the tally reads `host refused 2`. The
-        Stop case cancels while the second video is mid-fetch: the run keeps the one
-        video it already stored, names the boundary (`stopped after 1 of 2 to store;
-        1 not attempted`), the stopped item has no half-written row, and the strip row
-        is cancelled *and* finished with that same sentence. The 250-id case proves
-        rulings C in code — `search_item_ids` hands the batch every row its predicate
-        matches, no page limit, and all 250 come back classified — and 125 refusals
-        count 125 while only the detail list caps at 100.
+        `('full','video')` predicate as the `stored:vault` badge. Chunking bounds the mutex
+        hold and must not change the **answer**: 250 ids is more than two holds, and its
+        buckets come back identical to the single-hold pass in content *and* order. The
+        250-id case is rulings C in code — `search_item_ids` hands the batch every row its
+        predicate matches, no page limit, and all 250 come back classified — and 125
+        refusals count 125 while only the detail list caps at 100.
+
+        The loop cases talk only to loopback servers (DEVELOPMENT §4 item 30): the stored
+        pass measures 2 fetched / 2 stored (1 video, 1 picture), and re-running the same
+        selection fetches **zero** further requests and answers `nothing to store`. A press
+        now opens exactly one strip row every time, because the examination itself is the
+        job; what is pinned is that a selection already in the vault asks for no bytes, that
+        no unfinished row survives the press, and that each row carries its own sentence —
+        the finished row keeps the run's summary as its note, the same words the view
+        printed. The dead-host case puts a 404 on both sides of the one good item: three
+        applicable, one stored, two refused with their real sentences, the batch never
+        stalls, and the tally reads `host refused 2`. The Stop case cancels while the second
+        video is mid-fetch: the run keeps the one video it already stored, names the
+        boundary (`stopped after 1 of 2 to store; 1 not attempted`), the stopped item has no
+        half-written row, and the strip row is cancelled *and* finished with that sentence.
+
+        **The two states that chunking created are pinned.** Chunking the classification is
+        what makes the pass interruptible, and it also made a Lock or a Nuke able to land
+        *between* holds; and it left a window before the first hold in which a press had
+        produced nothing on screen at all.
+        `the_examination_reaches_the_strip_before_it_has_examined_anything` closes the second
+        one: with the vault held by another thread, the run still opens its row and publishes
+        `done = 0` with `total` equal to the whole selection, label `N selected`, note
+        `examining the selection first`, and the strip's current-item slot deliberately empty
+        (a pass that reads rows has no item in hand, and the strip prints label + note +
+        current as one line, so repeating the note there reads as stutter). That same row
+        finishes with the report as its note.
+        `a_vault_that_closes_between_holds_reports_the_selection_as_not_examined` and
+        `a_stop_during_the_examination_names_the_rows_it_had_examined` close the first: the
+        selection spans twenty holds, the vault is closed (or Stop is pressed) once the pass
+        is inside it, and what comes back is `stopped: true` with `stored 0`, `applicable 0`,
+        **no** bucket table and no reasons or details, `reached + remaining` equal to the
+        selection, and the sentence `stopped while examining the selection (N of M selected
+        were examined, and that part is not the selection's answer) — nothing was fetched,
+        R not examined` — in the vault case with `the vault closed (locked or nuked)` in
+        front of it. It must never read `nothing to store`: that sentence belongs to a pass
+        that really did look at every row, which is the other half of the pair, kept by
+        `zero_applicable_reads_as_nothing_to_store_never_a_success`.
+        `a_lock_served_during_the_examination_stops_the_run_before_any_fetch` drives the same
+        thing through `store_selected` itself, with a second task closing the vault and
+        waiting on the strip's own counter rather than a sleep, so the close lands mid-pass by
+        construction; it asserts the mid-pass row exists with `0 < done < total`, that the run
+        fetched nothing and reported no partial buckets, and that its row finishes — no Stop
+        button may outlive a run. It is the slow case in the file (about a minute) because it
+        seeds a twenty-hold selection. `a_press_while_the_vault_is_locked_is_refused_by_name`
+        is the already-closed case, answered the way every other command answers it:
+        `vault is locked` as an error, and the row the press opened finished with that
+        sentence and `done = 0`, so a run that never started does not invite a Stop.
+
+        **Scale, measured, both profiles.** The classification takes the global vault
+        mutex, the one almost every other command waits on, and its reachable size is
+        *Select all* on a query that matches the whole library — so the action asks for a
+        number rather than an estimate. The two `#[ignore]`d cases run like this, and the
+        profile each prints is part of the figure:
+
+        ```powershell
+        . tools\dev-env.ps1
+        cmd /c "cargo test -p goonflow-desktop --lib -- --ignored --nocapture --test-threads=1 bulkstore > tools\bulk-ignored-debug2.log 2>&1"
+        cmd /c "cargo test --release -p goonflow-desktop --lib -- --ignored --nocapture --test-threads=1 bulkstore > tools\bulk-ignored-rel2.log 2>&1"
+        ```
+
+        ```text
+        100 000 ids, vault SQLCipher, mix 60 % page link / 20 % video link / 10 % picture
+        link / 10 % already in the vault
+
+                              profile debug    profile release
+        one hold, whole     cold 118 280 ms    cold 104 077 ms
+        selection           warm 119 738 ms    warm 105 175 ms
+        per row               1.18 ms/row        1.04 ms/row
+        chunked at 100      1000 holds,        1000 holds,
+        ids/hold            119 229 ms total   105 369 ms total
+        worst single hold      125 ms             126 ms
+        seed (setup)          19 279 ms          15 085 ms
+        id set                  765 ms             668 ms
+        buckets             10 000 already / 30 000 applicable / 60 000 refused, both
+        ipc payload         1 300 001 B (13 B/id)
+        per-row statements  4 (get_item 2 + vaulted 1 + source_images_for 1) ≈ 400 000
+        ```
+
+        The answer in one line: **one hold over 100 000 rows costs about two minutes**
+        (118 s debug, 104 s release) — a stop-the-world window for the whole app, since
+        every other command waits on that mutex. So the command runs the same predicate in
+        holds of `CLASSIFY_CHUNK` = 100 ids, and the worst hold the vault mutex now sees is
+        **125 ms debug / 126 ms release**: about a thousand times smaller. Chunking does not
+        make the pass faster (119 s / 105 s either way), and the pass total is *stated*,
+        never asserted — a ceiling on the total would be a ceiling on how many rows the
+        action may cover, which is exactly the paging bug rulings C closed. What the hold
+        buys is that the rest of the app stays answerable through a two-minute pass and that
+        Stop lands inside it, which is the same reason the examination has a strip row. Warm
+        was never better than cold in these runs, and both are printed rather than the
+        flattering one. The figures move between runs on this box (an earlier run of the same
+        test measured 67 331 ms cold / 100 390 ms warm, debug) while the hold that matters
+        moved far less (153 ms then, 125 ms now) — so a quoted figure always names the run
+        and its profile. `per-row statements` is a **read of the code**, not a measurement:
+        rusqlite's statement trace is off in this app, so there is no counter to print. The
+        `sqlcipher_mlock: VirtualLock() returned 0 LastError=1453` lines in those logs are
+        the scratch vault's own mlock refusal, printed by every test that opens one — noise,
+        not a result. The logs are `tools/*.log`: gitignored, never committed.
+
+        **A host that answers nothing is a timeout, and it is allowed to say so.**
+        `bulkstore::tests::a_stalled_host_is_named_a_timeout_not_a_refusal` (same invocation
+        as above) waits out the reused picture path's own 25 s client timeout against a
+        loopback route that sends headers and no body, and both profiles answered alike:
+        refused 1, tally `[("host did not answer", 1)]` — a stall is **not** filed with the
+        hosts that refused — waited **25 012 ms** debug / **25 010 ms** release, per-item
+        sentence `download timed out: error sending request for url
+        (http://127.0.0.1:<port>/stall.png)`, nothing stored so nothing to undo.
+        `http::timeout_note` is what puts the word there: reqwest's `Display` line for a
+        timeout names only the url, so without it a stall reads exactly like a connection
+        failure. The honest limit goes in the same place: the **video** path runs on a 600 s
+        client timeout and `store_video` notices cancellation **between chunks**, and a
+        stalled *send* produces no chunks — so one hung video item can hold its batch for
+        about ten minutes and Stop cannot cut that short. That is a fact about the reused
+        path, not damage this action did, and it is why the action names a boundary instead
+        of pretending a Stop is instant.
+
+        **Measured live, because none of the busy-state rules are visible to a Rust test.**
+        `node tools\bulk-store-probe.js` (real exe, real WebView2, throwaway vault, DOM
+        clicks, loopback fixture host only) compares its run against the tracked
+        `docs/probes/bulk-store-probe.md` and exits non-zero with a printed diff if anything
+        renders otherwise; `--write-report` regenerates it. Measured on this branch:
+        `report reproduces docs/probes/bulk-store-probe.md byte for byte (104 lines,
+        9026 bytes)` and `VERDICT: all cases OK; evidence: byte-for-byte`. That comparison
+        has the same three states as `filter-ui-probe.js` — `byte-for-byte`,
+        `ok-eol-normalised`, mismatch — because `* text=auto eol=lf` is a property of this
+        repo (#80), and a CRLF working copy is never quietly called a reproduction. Case 1:
+        `Store selected`/enabled before the press; `Storing…`/disabled with an unfinished
+        ledger row and a live strip row during it; `stopping…`/disabled after Stop while the
+        cancelled job is still unfinished; `Store selected`/enabled once its row finished and
+        the view has its answer; still enabled 12 s later, after its row left the strip while
+        `list_jobs` still holds the cancelled-and-finished row — and the old derivation,
+        evaluated live on that same held row, still calls it busy. Case 2 is the examination:
+        4000 video paths whose files were never written (a clip whose file moved away is the
+        operator's own shape, and none of those rows is fetchable, so the case measures the
+        pass and never a pull), *Select all* reading `4002 selected`; during the pass the
+        strip held `examining the selection first` with a real `done/total` and a live Stop
+        while the button read `Examining…`, and the Stop pressed inside it produced
+        `stopped while examining the selection (800 of 4002 selected were examined, and that
+        part is not the selection's answer) — nothing was fetched, 3202 not examined`, with
+        the fixture host's own request counter unmoved across the whole case (2 at the press,
+        2 after) — so "nothing was fetched" is measured on the socket rather than read out of
+        the sentence that says it.
+
+        **A probe may not close a session it did not open.** `tools/probe-guard.js` holds
+        that rule once: the image name `GoonFlow.exe` is shared by a debug build, a probe's
+        scratch copy and the release artifact, so `taskkill /IM GoonFlow.exe` cannot tell them
+        apart; the path can, and a process whose path cannot be read counts as foreign.
+        Measured, not asserted: with one GoonFlow started from `target\debug` (no `flow.cfg`
+        beside it, so it attaches no library), `bulk-store-probe.js` refused by name with that
+        pid and path, exited non-zero, and left the instance **alive**; closing it by pid, the
+        probe then ran clean. `tools\filter-ui-probe.js` still carries its own inline copy of
+        the rule in this tree (it came from #80, which this branch has not merged yet); it is
+        switched to the shared module in the merge commit, and its refusal is measured there.
+        `--kill-foreign` exists for an operator to say out loud that an instance is theirs to
+        close; it was not used to turn any line in this item green. Two image-name sweepers
+        remain in the tree (`viewer-layout-probe.js`, `viewer-real-media-probe.js`): they are
+        #76's tools, this branch does not run them, and they need the same guard plus their own
+        live re-run — named here rather than edited under another issue's commits.
 
 ## 4. House rules that prevent whole classes of damage
 

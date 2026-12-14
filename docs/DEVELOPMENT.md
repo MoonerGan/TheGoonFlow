@@ -1157,6 +1157,56 @@ tools/
     over the network mid-batch — and merge anything: a fetched duplicate belongs in
     *Possible dupes*, which is that panel's purpose, and nothing here calls
     `db::merge_items`. Pinned by the `bulkstore::tests` cases named in TESTING item 54.
+    Its *busy* state is a **now** reading, not a ledger reading: a job that was cancelled
+    and finished stays in `list_jobs` (the backend keeps `KEEP_FINISHED` rows until some
+    later job prunes them) and the strip shows it for `SHOW_FINISHED_MS`, so deriving
+    "busy" from `jobState("store") === "cancelled"` cost the user the button for the rest
+    of the session while the label read `Storing…` with nothing running — a lockout and a
+    wrong verdict at once. `activity.svelte.ts` therefore answers `jobRunning(kind)` and
+    `jobStopping(kind)` from `!finished`, which is what both views' *Store selected*
+    buttons and their guards read; `jobState` keeps its old contract for its other callers,
+    with a comment saying it can answer for a row that has already finished. The strip's
+    unfinished-only list is the thing being mirrored, and the real protection against two
+    runs at once is the backend's ("already running — see the activity strip", `jobs.rs`),
+    never the disabled attribute. Measured live before, during and after a Stop by
+    `tools\bulk-store-probe.js`. And a run that was stopped **re-arms**: once its row has
+    finished and the view has the answer in hand, the label is `Store selected` and the button
+    is clickable again, measured at that instant (`after-stop`, `after-run`, `after-strip-expiry`
+    and the examination case's `exam-armed`) rather than asserted. A bulk action may hold the
+    vault mutex only for work bounded per item; a whole-library pass is chunked, and **the
+    chunk boundary is where a lock or a nuke can land** — an operator who presses Lock or Nuke
+    while a 100 000-row classification is running is asking a question the pass has to be able
+    to say it was asked. So the boundary is reported, not papered over:
+    `bulkstore::Examination::next_hold` checks the vault-open flag and the cancel flag **inside**
+    every hold, and a pass that loses either reports the selection as **not examined** —
+    `stopped while examining the selection (N of M selected were examined, and that part is not
+    the selection's answer) — nothing was fetched, R not examined` — and carries **no** bucket
+    table, because a part of a selection is not its answer. `stored 0 — nothing to store` is the
+    sentence an examination that never finished must never print, and `zero applicable` stays
+    reserved for a pass that really did look at every row. The examination is also a **job**:
+    `store_selected` opens its strip row and publishes a real `done/total` **before** the first
+    hold, so the seconds between a press and the first byte have a visible pass and a reachable
+    Stop instead of a silent gap; the button reads `Examining…` for that phase off the same note
+    the strip prints (`bulkstore::PHASE_EXAMINING`, mirrored as `STORE_PHASE_EXAMINING`), so a
+    label can only ever say what the strip is already saying. A press while the vault is already
+    locked is refused by name — `vault is locked` — from inside that same loop, instead of being
+    reported as an empty answer. This action learned its number rather than guessing it:
+    one hold over 100 000 ids costs **about two minutes** (118 s debug, 104 s release, the
+    same 100 000-row selection), which stops the whole app because every other command waits
+    on that mutex, so
+    `bulkstore::classify_in_chunks` runs the same per-item predicate in holds of
+    `CLASSIFY_CHUNK` ids — worst hold 125 ms debug / 126 ms release, about a thousand times
+    smaller — and the scale test asserts the **hold**, never the pass total (119 s / 105 s
+    either way: chunking bounds the hold, it does not shrink the library) — a
+    ceiling on the total would be a ceiling on how many rows the action may cover, which is
+    the paging bug rulings C closed. And a host that answers nothing is named for what it
+    is: `http::timeout_note` reads the request error's own `is_timeout()`, because reqwest's
+    `Display` line for a timeout says only `error sending request for url (…)`, which reads
+    exactly like a connection failure; `bulkstore::runtime_code` can then file a stall under
+    `timeout` instead of a generic fetch bucket. What a stall costs is stated with it: the
+    video path runs on a 600 s client timeout and `store_video` checks the cancel flag
+    **between chunks**, and a stalled send produces no chunks, so one hung item can hold the
+    batch for about ten minutes and Stop cannot cut that short.
 
 ## 5. Testing
 
