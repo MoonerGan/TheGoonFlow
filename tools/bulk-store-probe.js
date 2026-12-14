@@ -272,6 +272,20 @@ const SNAP = `
       strip: rows,
       report: text(document.querySelector('.report-text')),
       hint: text(document.querySelector('.view-toolbar .hint')),
+      // The block the view renders for items whose bytes reached the vault and still
+      // have nothing to draw. Read off the DOM, because "the batch kept the store
+      // path's sentence" is a claim about the screen, not about a Rust field. The
+      // item's title is dropped from the row: this report prints no titles, they
+      // belong to the machine that ran it.
+      notes: [...document.querySelectorAll('.report details')]
+        .filter((d) => /nothing to show in the grid/i.test(text(d.querySelector('summary')) || ''))
+        .map((d) => ({
+          heading: text(d.querySelector('summary')),
+          rows: [...d.querySelectorAll('li')].map((li) => {
+            const t = text(li.querySelector('strong')) || '';
+            return (text(li) || '').slice(t.length).replace(/^[^a-z]+/i, '');
+          }),
+        })),
     };
   };
 `;
@@ -529,6 +543,19 @@ function renderReport(seen, facts) {
   out.push(`- the run: ${q(facts.summary)}`);
   out.push(`- ledger at finish: kind \`store\`, cancelled ${yes(facts.job.cancelled)}, finished ${yes(facts.job.finished)},`);
   out.push(`  \`done/total = ${facts.job.done}/${facts.job.total}\`, note ${q(facts.job.note)}`);
+  // The holes a run leaves inside a success, read off the screen rather than out of the
+  // command's return value: a report field nobody renders is not something the user has.
+  out.push(`- what the view printed for items that were stored and still have nothing to draw,`);
+  out.push(`  read off the DOM with the item titles dropped:`);
+  if (!(facts.notes || []).length) {
+    out.push(`  nothing — no stored item was reported with a missing tile.`);
+  }
+  for (const n of facts.notes || []) {
+    out.push(`  ${q(n.heading)}: ${n.rows.map((r) => q(r)).join(', ') || 'NO ROWS'}`);
+  }
+  out.push(`  Each sentence is the store path's own — the one the Sources button prints for one`);
+  out.push(`  item — and the strip's line carries the count, so the hole is visible with the block`);
+  out.push(`  closed. It is not counted as a refusal: those bytes are in the vault.`);
   out.push(`- the strip's finished row left the view after ${SHOW_FINISHED_MS / 1000} s; the ledger still holds that`);
   out.push(`  row (\`cancelled: ${yes(facts.ledgerStillHolds.cancelled)}, finished: ${yes(facts.ledgerStillHolds.finished)}\`), and the`);
   out.push(`  old derivation, evaluated live on that same row, still calls it busy (${yes(facts.oldRuleBusy)}) while`);
@@ -1042,6 +1069,22 @@ async function main() {
         detail: `${job.note}`,
       },
       {
+        // The item this run stored is in the vault with no first frame, and the store
+        // path said so in a sentence. Whether the batch swallowed that sentence or
+        // showed it is a question about the screen, so it is read off the DOM: the
+        // view's own block, with the sentence verbatim and the count in its heading.
+        name: 'the stored item with nothing to draw is named on screen, in the store path\'s own words',
+        ok:
+          (afterRun.notes || []).length === 1 &&
+          (afterRun.notes[0].rows || []).length === 1 &&
+          afterRun.notes[0].rows[0] === 'stored, but no first-frame thumbnail — Windows has no codec for that format' &&
+          /^1 stored item with nothing to show in the grid/.test(afterRun.notes[0].heading || '') &&
+          /; 1 is in the vault with no tile \(see details\)/.test(afterRun.report || ''),
+        detail: `block ${JSON.stringify(afterRun.notes && afterRun.notes[0] && afterRun.notes[0].heading)} -> ${JSON.stringify(
+          afterRun.notes && afterRun.notes[0] && afterRun.notes[0].rows
+        )}, and the strip's line counts it too`,
+      },
+      {
         name: 're-armed with the finished row on screen and the run answered in the view',
         ok:
           afterRun.disabled === false &&
@@ -1158,6 +1201,7 @@ async function main() {
       oldRuleBusy,
       afterButton: after.button,
       summary: afterRun.report || job.note,
+      notes: afterRun.notes || [],
       exam: {
         rows: EXAM_ROWS,
         matched: examTotal,

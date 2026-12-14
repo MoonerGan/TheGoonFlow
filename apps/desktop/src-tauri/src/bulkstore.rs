@@ -94,6 +94,25 @@ fn refused(code: &'static str, reason: impl Into<String>) -> Decision {
     }
 }
 
+/// One item whose bytes **did** reach the vault and still left the user something
+/// to look at: the picture is stored but would not decode into a tile, the video is
+/// stored with no first frame. The reused store paths already produce this sentence
+/// (`ingest::fetch_one`, `video::finish_store`) for #53's Sources button, which
+/// prints it; a batch run that swallowed it would say `stored` about an item the grid
+/// shows as a nameless card, which is a half-success reported as a whole one
+/// (DEVELOPMENT 41: a sentence the app already owes the user is part of the
+/// interface, whoever is holding the door open).
+///
+/// It is **not** a refusal and does not join that list or its tally: `refused`
+/// counts items nothing was stored for, and these items have their bytes.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreNoteRow {
+    pub id: String,
+    pub title: String,
+    pub note: String,
+}
+
 /// The local path behind a `file:///` url — **the same resolver `store_video`
 /// uses** (`video::local_path`), so this classification can never promise to
 /// copy in a path the store path would fail to open. A url of any other shape
@@ -165,7 +184,7 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
                 // (`insert_source` writes the schema's default of 0, `db.rs:1999`, and no
                 // path UPDATEs the column), so a re-fetch over a dead source leaves the
                 // item refused the same way. The door that does work is the Sources one:
-                // `add_source` (`lib.rs:2346`) → `db::insert_source`, whose new row is
+                // `add_source` (`lib.rs:2326`) → `db::insert_source`, whose new row is
                 // live. Pinned by `the_dead_refusal_names_the_door_that_lifts_the_mark_
                 // because_refetch_does_not`.
                 "every source for this item is marked dead — add a working link under Sources; \
@@ -220,11 +239,11 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     //
     // A candidate may also be an e-hentai **slideshow page** (`/s/…`), because that
     // is what an e-hentai item's candidate list actually holds: `eh_gallery` keeps
-    // `g.slides` (`ingest.rs:1180`) since the art url the page hands out carries a
+    // `g.slides` (`ingest.rs:1183`) since the art url the page hands out carries a
     // per-request host and keystamp and is not worth remembering. Refusing those
     // would be the `page` sentence lying in a second costume — that door's own
     // button stores such a link today, through the `eh_is_show` branch of
-    // `ingest::fetch_one` (`ingest.rs:1812`), which is the fetch this action runs.
+    // `ingest::fetch_one` (`ingest.rs:1815`), which is the fetch this action runs.
     if let Some(c) = candidates.iter().find(|c| {
         c.stored_at.is_none()
             && (ingest::media_ext(&c.url) == Some("image") || ingest::eh_is_show(&c.url))
@@ -284,9 +303,9 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     //
     // The sentence is a **direction**, and both halves of it exist:
     //
-    // * "Re-fetch metadata names its file" — `re_enrich_items` (`lib.rs:2282`) →
+    // * "Re-fetch metadata names its file" — `re_enrich_items` (`lib.rs:2252`) →
     //   `ingest::reenrich_item`, which now hands the names it read to
-    //   `remember_candidates` next to `apply_meta` (`ingest.rs:2716`), so the page's
+    //   `remember_candidates` next to `apply_meta` (`ingest.rs:2719`), so the page's
     //   files land in `source_images` as candidates with `stored_at` NULL. Before
     //   that call this sentence was a no-op, measured: the case named in TESTING item
     //   54 failed with `left: []` where the two named files should have been, and the
@@ -296,13 +315,64 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     //   `ingest::fetch_one`, the same fetch the Sources button uses. One file, not
     //   the whole page: #53's rule, and the polite lane's (#57).
     if !d.sources.is_empty() {
-        return (
-            title,
-            refused(
-                "page",
-                "the source is a page or a link, not a file — Re-fetch metadata names its file, then store that file per item",
-            ),
-        );
+        // **Two shapes reach this line, and they do not deserve the same sentence.**
+        //
+        // A f95 thread or an e-hentai gallery is a page that *lists* files, and the
+        // sentence below is measured end to end: `reenrich_item` hands the names it read
+        // to `remember_candidates` (`ingest.rs:2719`), the candidate step above then
+        // calls the item applicable, and a second press stores one file
+        // (`refetch_names_the_file_the_page_refusal_sends_the_user_to`,
+        // `the_page_refusal_sentence_is_honoured_end_to_end_down_to_stored_bytes`).
+        //
+        // A booru **post page** is a page that names exactly one file and hands it over
+        // through a metadata api instead of a link. That difference was measured on this
+        // branch, and it makes the old sentence a lie for this shape:
+        //
+        // * the re-fetch's only request is the api (`bulkstore::tests::a_booru_post_pages_
+        //   refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_
+        //   gets`: one `CONNECT rule34.xxx:443`, nothing else, and the run reports
+        //   `the rule34 metadata api refused us (…) and that link is not a file`,
+        //   `ingest.rs:626-631`); the real host refuses that api for its own reason
+        //   anyway — `403` with `cf-mitigated: challenge` to both client identities,
+        //   measured 2026-11-14 at `ingest.rs:605-610`;
+        // * when that api *does* answer, a **picture** post needs no second press at all:
+        //   the re-fetch stores the file itself and the next press answers `already`, and
+        //   a **video** post is never stored from a page and stays `page` forever
+        //   (`ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`).
+        //
+        // So the copy for this shape states what the api door is, states the one thing
+        // that is always true of a video, and names the door that actually works —
+        // `add_source` (`lib.rs:2326`) with the file's own link, which makes the item
+        // `Applicable(Action::Video)` and stores it
+        // (`the_same_post_page_becomes_storeable_when_a_source_names_the_video_file`). The
+        // user has to copy that link out of a browser, because nothing in this app ever
+        // learns it: `post_from_json` records no candidate for the post's own file
+        // (`ingest.rs:726-729`). Naming a door that exists is not the same as building
+        // page-to-file resolution, and none is built here.
+        //
+        // The split is keyed on `Mode::BooruId`, which every booru post page gets:
+        // `ingest.rs:254-260` (gelbooru), `ingest.rs:274-280` (rule34),
+        // `ingest.rs:293-299` (e621) and the site-pack list at `ingest.rs:354-362`. Three
+        // hosts have a wired api (`ingest.rs:602-635`); a host without one answers with the
+        // note `no metadata API wired for … yet — stored as bare link`
+        // (`ingest.rs:636-641`), which is one of the two ways "that api does not answer"
+        // happens, so the new sentence covers both halves without naming an api that is not
+        // there.
+        let booru_post_page = d.sources.iter().any(|s| {
+            ingest::classify(&s.url)
+                .map(|c| matches!(c.mode, ingest::Mode::BooruId))
+                .unwrap_or(false)
+        });
+        let reason: &'static str = if booru_post_page {
+            "the source is a post page, not a file — this app reaches a post page only \
+             through the site's metadata api: Re-fetch metadata stores the picture when that \
+             api answers and says so when it does not. A video is never stored from a post \
+             page: add the video's own file link under Sources, which this button does store"
+        } else {
+            "the source is a page or a link, not a file — Re-fetch metadata names its \
+             file, then store that file per item"
+        };
+        return (title, refused("page", reason));
     }
 
     (
@@ -428,10 +498,10 @@ impl<'a> Examination<'a> {
     ///
     /// Both checks happen **inside** the hold, in one order: is the vault still open, then
     /// is the run cancelled. That order is what makes the two events nameable.
-    /// `lock_core`/`nuke_core` need this same mutex to close the vault (`lib.rs:320-327`),
-    /// so while a hold is running they cannot act; the instant they do act is the gap this
-    /// loop leaves, and the next hold then sees `opened == None` and says so. A cancelled
-    /// flag is only read when the vault is open at that same instant, which means Stop was
+    /// `lock_core`/`nuke_core` need this same mutex to close the vault (`lib.rs:320` and
+    /// `lib.rs:827`), so while a hold is running they cannot act; the instant they do act is
+    /// the gap this loop leaves, and the next hold then sees `opened == None` and says so. A
+    /// cancelled flag is only read when the vault is open at that same instant, which means Stop was
     /// pressed — the one honest reading available, because `lock_core` calls
     /// `jobs.cancel_all()` *before* it can reach the mutex, so a Lock that is still on its
     /// way shows up as `Stopped` one instant before its close shows up as `VaultClosed`.
@@ -509,6 +579,11 @@ fn interrupted(requested: usize, examined: usize, why: Interrupted) -> BulkStore
         reasons: Vec::new(),
         details: Vec::new(),
         details_truncated: false,
+        // Nothing was fetched on this path, so no reused store path ever had the
+        // chance to hand back a note: an examination that stopped short stores no
+        // bytes and leaves no holes to describe.
+        notes: Vec::new(),
+        notes_truncated: false,
         summary: format!(
             "{event} while examining the selection ({seen}) — nothing was fetched, {remaining} not examined"
         ),
@@ -539,6 +614,11 @@ pub struct BulkStoreReport {
     /// a capped per-item detail sample; `reasons` already counts them all
     pub details: Vec<RefusalRow>,
     pub details_truncated: bool,
+    /// every stored item the reused path left a sentence for — bytes in the vault,
+    /// and something still missing (no tile, no first frame). Counted whole; only
+    /// this list is capped, and `notes_truncated` says when it was.
+    pub notes: Vec<StoreNoteRow>,
+    pub notes_truncated: bool,
     /// the one-sentence verdict the strip and the view print
     pub summary: String,
 }
@@ -605,9 +685,14 @@ fn runtime_code(err: &str) -> String {
 
 /// What one fetch ended as: stored, already had the bytes, or refused with the
 /// real reason. Split out so [`run_work`] reads as a decision per item.
+///
+/// `Stored` and `Already` carry the sentence the reused store path produced, if it
+/// produced one: bytes reached the vault, and the item is still not showable in the
+/// grid. That is not a refusal, so it travels in its own list rather than this
+/// loop's refusal tally ([`StoreNoteRow`]).
 enum Outcome {
-    Stored,
-    Already,
+    Stored(Option<String>),
+    Already(Option<String>),
     Refused(String),
 }
 
@@ -615,7 +700,7 @@ enum Outcome {
 /// [`store_selected`] so the cancellation boundary and the per-item tallies are
 /// testable with a handle the test controls. `job` owns the batch's `done/total`.
 ///
-/// Returns `(stored, video_stored, picture_stored, dedup, refused, stopped,
+/// Returns `(stored, video_stored, picture_stored, dedup, refused, notes, stopped,
 /// reached)`, where `reached` is the number of items this loop finished a decision
 /// on (stored, already, or refused). A cancelled run returns the boundary: items
 /// before `reached` were fully decided, item `reached` and after were not — a video
@@ -624,18 +709,31 @@ pub async fn run_work(
     core: &Core,
     work: &[WorkItem],
     job: &JobHandle,
-) -> (usize, usize, usize, usize, Vec<RefusalRow>, bool, usize) {
+) -> (
+    usize,
+    usize,
+    usize,
+    usize,
+    Vec<RefusalRow>,
+    Vec<StoreNoteRow>,
+    bool,
+    usize,
+) {
     let (mut stored, mut v_stored, mut p_stored, mut dedup) = (0usize, 0usize, 0usize, 0usize);
     let mut refusals: Vec<RefusalRow> = Vec::new();
+    let mut notes: Vec<StoreNoteRow> = Vec::new();
     let total = work.len();
     for (i, w) in work.iter().enumerate() {
         if job.cancelled() {
-            return (stored, v_stored, p_stored, dedup, refusals, true, i);
+            return (stored, v_stored, p_stored, dedup, refusals, notes, true, i);
         }
         job.set_progress(i, total, &w.title);
         let outcome = match &w.action {
+            // `store_video` reports a first frame it could not extract as a **note**,
+            // not an error: the clip is in the vault, only its tile is missing. The
+            // Sources button prints that sentence, so the batch has to carry it too.
             Action::Video => match video::store_video(core, &w.id, &job.child()).await {
-                Ok(_) => Outcome::Stored,
+                Ok(r) => Outcome::Stored(r.note),
                 Err(e) => Outcome::Refused(e),
             },
             Action::Picture(url) => {
@@ -645,27 +743,46 @@ pub async fn run_work(
                 // candidate is. `already` is the vault having these exact bytes: it is
                 // counted as already-local, never as a new store.
                 match ingest::fetch_one(core, &w.id, url).await {
-                    Ok(r) if r.already => Outcome::Already,
-                    Ok(_) => Outcome::Stored,
+                    Ok(r) if r.already => Outcome::Already(r.note),
+                    Ok(r) => Outcome::Stored(r.note),
                     Err(e) => Outcome::Refused(e),
                 }
             }
         };
         match outcome {
-            Outcome::Stored => {
+            Outcome::Stored(note) => {
                 stored += 1;
                 match &w.action {
                     Action::Video => v_stored += 1,
                     Action::Picture(_) => p_stored += 1,
                 }
+                if let Some(n) = note {
+                    notes.push(StoreNoteRow {
+                        id: w.id.clone(),
+                        title: w.title.clone(),
+                        note: n,
+                    });
+                }
             }
-            Outcome::Already => dedup += 1,
+            Outcome::Already(note) => {
+                dedup += 1;
+                // The bytes were already there and there is still no tile: the item is
+                // counted in `already`, which is true, and the sentence is still the
+                // user's, which is why it rides along here as well.
+                if let Some(n) = note {
+                    notes.push(StoreNoteRow {
+                        id: w.id.clone(),
+                        title: w.title.clone(),
+                        note: n,
+                    });
+                }
+            }
             Outcome::Refused(e) => {
                 // A stopped store (video aborts mid-stream on Stop) is the boundary,
                 // not a refusal; the bytes it already wrote are all-or-nothing, so
                 // nothing half-stored exists.
                 if job.cancelled() {
-                    return (stored, v_stored, p_stored, dedup, refusals, true, i);
+                    return (stored, v_stored, p_stored, dedup, refusals, notes, true, i);
                 }
                 // Fold the real sentence into the report; the batch keeps going and
                 // never retries a refusing host into the ground.
@@ -679,7 +796,9 @@ pub async fn run_work(
         }
     }
     // Every item was attempted and decided: the run covered the whole set.
-    (stored, v_stored, p_stored, dedup, refusals, false, total)
+    (
+        stored, v_stored, p_stored, dedup, refusals, notes, false, total,
+    )
 }
 
 /// The command behind *Store selected*. The examination comes first and is **a job**:
@@ -740,7 +859,7 @@ pub async fn store_selected(core: &Core, ids: Vec<String>) -> Result<BulkStoreRe
         // The same row, the second phase: the denominator becomes the work list because the
         // examination is over, and the note is what says so.
         job.set_note(PHASE_STORING);
-        let (stored, v_stored, p_stored, dedup, runtime_refused, stopped, reached) =
+        let (stored, v_stored, p_stored, dedup, runtime_refused, runtime_notes, stopped, reached) =
             run_work(core, &sel.work, &job).await;
         refused_rows.extend(runtime_refused);
         already += dedup;
@@ -753,6 +872,7 @@ pub async fn store_selected(core: &Core, ids: Vec<String>) -> Result<BulkStoreRe
             p_stored,
             already,
             refused_rows,
+            runtime_notes,
             stopped,
             reached,
             remaining,
@@ -772,6 +892,8 @@ pub async fn store_selected(core: &Core, ids: Vec<String>) -> Result<BulkStoreRe
             0,
             already,
             refused_rows,
+            // No fetch ran, so no store path had a sentence to hand back.
+            Vec::new(),
             false,
             0,
             0,
@@ -794,6 +916,7 @@ fn finalize(
     p_stored: usize,
     already: usize,
     refused_rows: Vec<RefusalRow>,
+    note_rows: Vec<StoreNoteRow>,
     stopped: bool,
     reached: usize,
     remaining: usize,
@@ -813,6 +936,13 @@ fn finalize(
     let detail_truncated = refused > DETAIL_CAP;
     let details: Vec<RefusalRow> = refused_rows.into_iter().take(DETAIL_CAP).collect();
 
+    // A missing tile is counted whole and listed capped, exactly like a refusal: a
+    // long run is not allowed to lose the holes in the grid quietly, and the summary
+    // has to be able to name a number the list did not have to carry.
+    let noted = note_rows.len();
+    let notes_truncated = noted > DETAIL_CAP;
+    let notes: Vec<StoreNoteRow> = note_rows.into_iter().take(DETAIL_CAP).collect();
+
     let summary = build_summary(
         requested,
         applicable,
@@ -824,6 +954,8 @@ fn finalize(
         reached,
         remaining,
         detail_truncated,
+        noted,
+        notes_truncated,
     );
 
     BulkStoreReport {
@@ -840,12 +972,19 @@ fn finalize(
         reasons,
         details,
         details_truncated: detail_truncated,
+        notes,
+        notes_truncated,
         summary,
     }
 }
 
 /// The strip sentence. It states the applicable count, never rounds a refusal into
 /// a success, and names the boundary when cancelled. `reasons` is already ordered.
+///
+/// `truncated` is the **refusal** list's flag, `noted`/`notes_truncated` the note
+/// list's: two capped lists, two flags, and the summary states both over the full
+/// counts. A zero-applicable run gets no note clause because nothing was fetched —
+/// the only path that can produce a note ([`run_work`]) never ran.
 #[allow(clippy::too_many_arguments)]
 fn build_summary(
     requested: usize,
@@ -858,6 +997,8 @@ fn build_summary(
     reached: usize,
     remaining: usize,
     truncated: bool,
+    noted: usize,
+    notes_truncated: bool,
 ) -> String {
     let tally = if reasons.is_empty() {
         String::new()
@@ -903,7 +1044,25 @@ fn build_summary(
     } else {
         s.push_str(&format!(" ({applicable} to store of {requested} selected)"));
     }
+    s.push_str(&note_clause(noted, notes_truncated));
     s
+}
+
+/// The clause for "the bytes reached the vault and the grid still has a hole" — a
+/// picture that would not decode into a tile, a video with no first frame. It says
+/// where to read the sentence each item came with, and it always carries the **full**
+/// count, so a capped list can never make the number in the strip read small.
+fn note_clause(noted: usize, truncated: bool) -> String {
+    if noted == 0 {
+        return String::new();
+    }
+    let verb = if noted == 1 { "is" } else { "are" };
+    let hint = if truncated {
+        format!("details capped at {DETAIL_CAP}; the count is the full set")
+    } else {
+        "see details".to_string()
+    };
+    format!("; {noted} {verb} in the vault with no tile ({hint})")
 }
 
 #[cfg(test)]
@@ -990,6 +1149,18 @@ mod tests {
         b"\x00\x00\x00\x18ftypisom\0\0\x00\x00isom".to_vec()
     }
 
+    /// EBML magic with a `webm` doctype in the header — the container a booru video
+    /// post actually serves. `detect_video_mime` reads the magic, not the suffix
+    /// (`media.rs:58-66`), and calls this `video/webm`, which is what makes the
+    /// booru video case measurable: the bytes are a real video the store path can
+    /// sniff, and it is small enough that a header-only body is honest.
+    fn webm_body() -> Vec<u8> {
+        let mut b = b"\x1a\x45\xdf\xa3".to_vec();
+        b.extend_from_slice(b"webm");
+        b.extend_from_slice(&[0u8; 24]);
+        b
+    }
+
     /// PNG magic plus a minimal IHDR, so `detect_mime` says png and dimensions
     /// read from the header; the body is never decoded, which is the honest shape
     /// of "bytes a file host answered" for a vault store test. `tag` makes each
@@ -1007,6 +1178,14 @@ mod tests {
     }
 
     // ---------- the loopback host (DEVELOPMENT §4 item 30: no real hosts) ----------
+
+    /// An ISO-BMFF `ftyp` box branding HEIF. `detect_mime` calls it `image/heif`
+    /// (`media.rs:36`) and this build cannot make a tile from it
+    /// (`media.rs:116-121`, pinned by `media.rs:1293`), which is the whole point: the
+    /// bytes are a storable picture and a picture with no decoder, in one fixture.
+    fn heif_body() -> Vec<u8> {
+        b"\x00\x00\x00\x18ftypheic\0\0\x00\x00heicmif1".to_vec()
+    }
 
     struct Loopback {
         base: String,
@@ -1037,6 +1216,15 @@ mod tests {
                 let (status, ctype, body, sleep_ms) = match path.as_str() {
                     "/9000001.mp4" => ("200 OK", "video/mp4", mp4_body(), 0u64),
                     "/9000002.png" => ("200 OK", "image/png", png_body(1), 0),
+                    // A second picture, distinct bytes (`tag` 2) so two items cannot
+                    // blur into one content-hash dedup inside a case.
+                    "/9000003.png" => ("200 OK", "image/png", png_body(2), 0),
+                    // HEIF bytes answered for a `.png` name — the #46 shape, where the
+                    // type comes from the bytes and not the suffix. `IMAGE_EXTS`
+                    // (`ingest.rs:138`) has no `.heic`, so this is the only honest way
+                    // to reach the second note arm: `storable_picture` sniffs, not the
+                    // url (`ingest.rs:1692-1696`).
+                    "/9000004.png" => ("200 OK", "image/png", heif_body(), 0),
                     "/slow.mp4" => ("200 OK", "video/mp4", mp4_body(), 400),
                     _ => ("404 Not Found", "text/plain", b"no such file".to_vec(), 0),
                 };
@@ -1066,6 +1254,18 @@ mod tests {
         db::set_site_setting(conn, site, Some(true), None, Some(0), 0).unwrap();
     }
 
+    /// The sentence a refusal carries, as a plain `String`. The two cases that pin the
+    /// `page` wording need bytes to compare, and matching on `Decision` twice is noise.
+    fn refusal_sentence(d: &Decision) -> String {
+        match d {
+            Decision::Refused { code, reason } => {
+                assert_eq!(*code, "page", "these cases pin the `page` refusal: {d:?}");
+                reason.clone()
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
     // ---------- a page that names its file, served on loopback ----------
     //
     // `serve_bulk` above is a **file** host: everything a bulk store can pull by
@@ -1074,7 +1274,11 @@ mod tests {
     // refusal's sentence in `classify_item` ("the source is a page or a link, not a
     // file — Re-fetch metadata names its file, then store that file per item") sends the
     // user to Re-fetch metadata, and that claim can only be measured by running Re-fetch
-    // over a page.
+    // over a page. A danbooru-family **post page** is refused with different words — it
+    // goes through a metadata api rather than a link — and those are pinned by the two
+    // cases at the end of this file; the f95 and e-hentai wording is pinned byte for byte
+    // by `refetch_names_the_file_the_page_refusal_sends_the_user_to` and
+    // `a_gallery_pages_candidate_stores_because_its_page_names_its_own_art`.
     //
     // Every url here is placeholder-shaped (`9000013`, `9000009`, `aaaaaaaaaa`): the
     // same fake vocabulary `goon-core`'s fixture audit lists in
@@ -1094,7 +1298,7 @@ mod tests {
 </article></body></html>"##;
 
     /// The attachment host. It answers a **guest** with `403` and the logged-in
-    /// cookie with the picture, which is the state the note at `ingest.rs:1606-1610`
+    /// cookie with the picture, which is the state the note at `ingest.rs:1609-1613`
     /// tells the user to fix by saving a cookie under Sources.
     const F95_FIRST: &str = "http://attachments.f95zone.to/2026-11-9000015_first.png";
     const F95_SECOND: &str = "http://attachments.f95zone.to/2026-11-9000016_second.png";
@@ -1122,6 +1326,28 @@ mod tests {
 </body></html>"##;
 
     const EH_ART_1: &str = "http://ehgt.org/f/9000009-1.png";
+
+    // ---------- a danbooru-family post page (the shape a booru bookmark is) ----------
+    //
+    // A post **page** url, the way a user pastes it: `classify` routes it to
+    // `Mode::BooruId` (`ingest.rs:274-280` for rule34, `ingest.rs:293-299` for e621), so
+    // the site's metadata api answers for it and the page itself is never fetched.
+    const R34_PAGE: &str = "https://rule34.xxx/index.php?page=post&s=view&id=9000004";
+
+    /// That same post's **file** link, on the file host rather than the page host,
+    /// spelled `http://` for one reason and no other: it is the only booru url this
+    /// fixture can answer. A plain HTTP forward proxy — which is the app's own
+    /// `proxy_url` mechanism, what `point_at_host` wires in (`bulkstore.rs` below) —
+    /// can serve plain-HTTP targets and nothing else; an `https` target becomes a
+    /// `CONNECT` tunnel the fixture does not implement. `booru_dapi` builds
+    /// `https://rule34.xxx/public/index.php?…` (`ingest.rs:689-691`), so **no route in
+    /// this file can answer the booru api**, and that is a measured fact, not an
+    /// omission: `a_booru_post_pages_refetch_cannot_reach_its_metadata_api_…` is the
+    /// case that says so, and it is why no test in this crate has ever exercised that
+    /// api read offline. The real host refuses that api for its own reason — `403` with
+    /// `cf-mitigated: challenge` to both client identities this app has, measured
+    /// 2026-11-14 and recorded at `ingest.rs:605-610` — and lands on the same sentence.
+    const R34_FILE_VIDEO: &str = "http://images.rule34.xxx/9000006.webm";
 
     /// One loopback HTTP server, wired in as the vault's own `proxy_url`.
     ///
@@ -1184,6 +1410,10 @@ mod tests {
                         EH_SHOW.as_bytes().to_vec(),
                     ),
                     EH_ART_1 => ("200 OK", "image/png", png_body(16)),
+                    // The one booru url this fixture can serve: a plain-HTTP target
+                    // naming a video file. The metadata api is `https` and therefore
+                    // unreachable here — see `R34_FILE_VIDEO` and the cases that say so.
+                    R34_FILE_VIDEO => ("200 OK", "video/webm", webm_body()),
                     _ => ("404 Not Found", "text/plain", b"nothing here".to_vec()),
                 };
                 let mut reply = format!(
@@ -1551,7 +1781,7 @@ mod tests {
     /// Chunk 1: the vault closes in the gap between holds — the Lock/Nuke case. `opened =
     /// None` is exactly what `lock_core` does to the shared state under this same mutex
     /// (`lib.rs:320-327`), and the house test for the same race drives it the same way
-    /// (`ingest::tests::clip_gives_up_when_the_vault_locks_while_it_waits`, `ingest.rs:4016`).
+    /// (`ingest::tests::clip_gives_up_when_the_vault_locks_while_it_waits`, `ingest.rs:4019`).
     /// The report has to say the selection was **not** examined, name how far the pass
     #[test]
     fn a_vault_that_closes_between_holds_reports_the_selection_as_not_examined() {
@@ -2011,7 +2241,19 @@ mod tests {
         let ids: Vec<String> = (0..125).map(|i| format!("bcap-{i:03}")).collect();
         let sel = classify_selection(conn, &ids);
         assert_eq!(sel.refusals.len(), 125);
-        let report = finalize(125, 0, 0, 0, 0, 0, sel.refusals.clone(), false, 0, 0);
+        let report = finalize(
+            125,
+            0,
+            0,
+            0,
+            0,
+            0,
+            sel.refusals.clone(),
+            Vec::new(),
+            false,
+            0,
+            0,
+        );
         assert_eq!(report.refused, 125, "the count is the full set");
         assert_eq!(report.details.len(), DETAIL_CAP);
         assert!(report.details_truncated);
@@ -2035,6 +2277,9 @@ mod tests {
             0,
             0,
             false,
+            // nothing was fetched here, so there is no note clause either
+            0,
+            false,
         );
         assert!(s.starts_with("nothing to store"));
         assert!(s.contains("3 already in vault"));
@@ -2045,11 +2290,35 @@ mod tests {
 
     #[test]
     fn a_cancelled_run_names_the_boundary_it_stopped_at() {
-        let s = build_summary(10, 8, 2, 1, 0, &[], true, 3, 5, false);
+        let s = build_summary(10, 8, 2, 1, 0, &[], true, 3, 5, false, 0, false);
         assert!(s.contains("stored 2"));
         assert!(s.contains("stopped after 3 of 8 to store"));
         assert!(s.contains("5 not attempted"));
         assert!(s.contains("(10 selected)"));
+    }
+
+    /// The strip sentence when the bytes arrived and the tile did not. Pinned here as
+    /// well as in the fetch case below, because the strip prints this string and the
+    /// sentence must not read `stored 2` about two cards the grid still cannot show.
+    #[test]
+    fn a_stored_item_with_no_tile_is_named_in_the_strip_sentence() {
+        let one = build_summary(4, 3, 1, 1, 0, &[], false, 3, 0, false, 1, false);
+        assert_eq!(
+            one,
+            "stored 1, skipped 1: 1 already in vault (3 to store of 4 selected); \
+             1 is in the vault with no tile (see details)"
+        );
+        // Plural, and the count is the **full** set even when the list was capped:
+        // the strip may not understate a hole because a detail list was trimmed.
+        let many = build_summary(200, 200, 150, 0, 0, &[], false, 200, 0, false, 150, true);
+        assert!(many.ends_with(
+            "; 150 are in the vault with no tile (details capped at 100; \
+             the count is the full set)"
+        ));
+        // No notes, no clause: the sentences the earlier cases pin stay byte-for-byte
+        // what they were, which is what the probe's recorded strip text depends on.
+        let clean = build_summary(4, 2, 2, 0, 0, &[], false, 2, 0, false, 0, false);
+        assert_eq!(clean, "stored 2 (2 to store of 4 selected)");
     }
 
     #[test]
@@ -2121,8 +2390,17 @@ mod tests {
                 reason: "http 503".into(),
             },
         ];
-        let report = finalize(3, 3, 0, 0, 0, 0, rows, false, 3, 0);
+        // A note row alongside them, to pin the separation: the tally and `refused`
+        // count only the three refusals, and the note keeps its own list and count.
+        let notes = vec![StoreNoteRow {
+            id: "d".into(),
+            title: "D".into(),
+            note: "stored as image/png; the picture would not decode into a tile".into(),
+        }];
+        let report = finalize(4, 4, 1, 0, 0, 0, rows, notes, false, 4, 0);
         assert_eq!(report.refused, 3);
+        assert_eq!(report.notes.len(), 1);
+        assert_eq!(report.notes[0].title, "D");
         assert_eq!(
             report.reasons[0],
             ("host refused".to_string(), 2),
@@ -2132,6 +2410,10 @@ mod tests {
         assert_eq!(
             report.details[0].reason, "http 404",
             "the per-item row keeps the real sentence"
+        );
+        assert!(
+            report.summary.contains("1 is in the vault with no tile"),
+            "the note is counted in the strip sentence, not only in the list"
         );
     }
 
@@ -2212,6 +2494,156 @@ mod tests {
         assert_eq!(
             store[1].note, again.summary,
             "the rerun's row carries the rerun's sentence, not the first one's"
+        );
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// Bytes can reach the vault and still leave the grid with a nameless card, and
+    /// the reused fetch path already says so in a sentence (#53's Sources button
+    /// prints it). This case is the whole answer to "where does that sentence go in a
+    /// batch?": it survives the run as its own row, and the strip counts it. The
+    /// second item is the control — the same store with a tile already in place, which
+    /// must **not** produce a note row, so a green here is not "everything is a note".
+    #[tokio::test]
+    async fn a_stored_picture_with_no_tile_says_so_in_the_batch_report() {
+        let (core, tmp) = crate::scratch_core("bulk-note-tile", true);
+        let lb = serve_bulk();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            polite(conn, "loopback");
+            // `png_body` is PNG magic and an IHDR with no pixel data: storable bytes,
+            // undecodable picture — the exact shape `ingest::fetch_one` notes.
+            mk(
+                conn,
+                "b-notile",
+                "Bulk No Tile",
+                &[("loopback", &format!("{}/9000002.png", lb.base))],
+                &[],
+            );
+            // The control: a tile already in place, so the same store has no hole to
+            // report. A thumb row is not the vault (`a_thumb_alone_is_not_the_vault`),
+            // so this item is still applicable and really is fetched.
+            mk(
+                conn,
+                "b-tiled",
+                "Bulk Tiled",
+                &[("loopback", &format!("{}/9000003.png", lb.base))],
+                &[],
+            );
+            put_thumb_row(conn, "b-tiled");
+            // The other arm of the picture path's sentence: a type this build can name
+            // and cannot decode. `media::detect_mime` calls these bytes `image/heif`
+            // (`media.rs:36`) and `media::thumbnailable` refuses it (`media.rs:119`,
+            // pinned at `media.rs:1293`). Two different notes from two different arms of
+            // the same `match`, and both have to survive the batch.
+            mk(
+                conn,
+                "b-heif",
+                "Bulk HEIF",
+                &[("loopback", &format!("{}/9000004.png", lb.base))],
+                &[],
+            );
+        }
+
+        let report = store_selected(
+            &core,
+            vec!["b-notile".into(), "b-tiled".into(), "b-heif".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.stored, 3, "{:?}", report.summary);
+        assert_eq!(report.picture_stored, 3);
+        // A note is not a refusal: nothing was skipped, so the tally stays empty and
+        // `refused` stays 0. Folding these rows into the refusal list would have made
+        // the run read as two failures or as a tally entry called "fetch error".
+        assert_eq!(report.refused, 0, "{:?}", report.reasons);
+        assert!(report.reasons.is_empty(), "{:?}", report.reasons);
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            assert!(
+                has_row(conn, "b-notile", "full"),
+                "the bytes really are stored — the note is about the tile, not a hidden failure"
+            );
+            assert!(has_row(conn, "b-tiled", "full"));
+            assert!(has_row(conn, "b-heif", "full"));
+        }
+
+        // Two rows, in the order the selection was handed, for the two items that have
+        // no tile — and each carries the sentence its own arm of `fetch_one` writes
+        // (`ingest.rs:1842` and `ingest.rs:1851`). Quoted rather than re-derived: a
+        // batch report that paraphrased the store path would fail here.
+        assert_eq!(report.notes.len(), 2, "{:?}", report.notes);
+        assert_eq!(report.notes[0].id, "b-notile");
+        assert_eq!(report.notes[0].title, "Bulk No Tile");
+        assert_eq!(
+            report.notes[0].note,
+            "stored as image/png; the picture would not decode into a tile, so the grid tile stays missing"
+        );
+        assert_eq!(report.notes[1].id, "b-heif");
+        assert_eq!(report.notes[1].title, "Bulk HEIF");
+        assert_eq!(
+            report.notes[1].note,
+            "stored as image/heif; this build cannot decode image/heif into a tile, so the grid tile stays missing"
+        );
+        assert!(!report.notes_truncated);
+        // And the strip's single sentence counts them, so the hole is visible without
+        // opening the details list at all.
+        assert!(
+            report
+                .summary
+                .contains("; 2 are in the vault with no tile (see details)"),
+            "{}",
+            report.summary
+        );
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The same for the video path's sentence (`video::finish_store`, `video.rs:334`):
+    /// the clip is in the vault, the first frame is not, and a batch that printed
+    /// `stored 1` about a card the grid cannot draw would be reporting a half-success
+    /// as a whole one.
+    #[tokio::test]
+    async fn a_stored_video_with_no_first_frame_says_so_in_the_batch_report() {
+        let (core, tmp) = crate::scratch_core("bulk-note-thumb", true);
+        let lb = serve_bulk();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            polite(conn, "loopback");
+            // `mp4_body` is a `ftyp` box and nothing else: the store path accepts those
+            // bytes (they are the shape its own unit tests use), and there is no frame
+            // in them for any decoder to find — which is what makes this sentence
+            // pinnable rather than dependent on the codecs one machine happens to have.
+            mk(
+                conn,
+                "b-nothumb",
+                "Bulk No Thumb",
+                &[("loopback", &format!("{}/9000001.mp4", lb.base))],
+                &[],
+            );
+        }
+
+        let report = store_selected(&core, vec!["b-nothumb".into()])
+            .await
+            .unwrap();
+        assert_eq!(report.stored, 1, "{:?}", report.summary);
+        assert_eq!(report.video_stored, 1);
+        assert_eq!(report.refused, 0, "{:?}", report.reasons);
+        assert_eq!(report.notes.len(), 1, "{:?}", report.notes);
+        assert_eq!(report.notes[0].id, "b-nothumb");
+        assert_eq!(report.notes[0].title, "Bulk No Thumb");
+        assert_eq!(
+            report.notes[0].note,
+            "stored, but no first-frame thumbnail — Windows has no codec for that format"
+        );
+        assert!(
+            report
+                .summary
+                .contains("; 1 is in the vault with no tile (see details)"),
+            "{}",
+            report.summary
         );
         std::fs::remove_dir_all(&tmp).ok();
     }
@@ -2700,7 +3132,7 @@ mod tests {
     /// `page` again. `apply_meta` writes the thumbnail, the tags and the title, and
     /// `reenrich_item` only *counted* the names it had read (`report.images_found`);
     /// the only production caller of `remember_candidates` was `clip()`
-    /// (`ingest.rs:2314`). So the instruction was a no-op, and the item was refused the
+    /// (`ingest.rs:2317`). So the instruction was a no-op, and the item was refused the
     /// same way after following it as before it.
     #[tokio::test]
     async fn refetch_names_the_file_the_page_refusal_sends_the_user_to() {
@@ -2716,10 +3148,12 @@ mod tests {
             // Step 1: the press the user starts with, and the sentence it prints.
             let (title, d) = classify_item(conn, "b-thread");
             assert_eq!(title, "Bulk Thread");
-            assert!(
-                matches!(&d, Decision::Refused { code, reason }
-                    if *code == "page" && reason.contains("Re-fetch metadata names its file")),
-                "a page-only item is refused `page`, and that sentence is the claim: {d:?}"
+            assert_eq!(
+                refusal_sentence(&d),
+                "the source is a page or a link, not a file — Re-fetch metadata names its file, \
+                 then store that file per item",
+                "an f95 thread keeps the old words byte for byte: the booru split added in \
+                 `classify_item` must not touch this shape"
             );
         }
 
@@ -2806,8 +3240,8 @@ mod tests {
         // The re-fetch also says, in its own words, what stands between this item and
         // those bytes. That sentence is the one the next press then proves true, so it
         // is asserted here rather than assumed: `f95_thread` puts it in `Meta.note`
-        // (`ingest.rs:1606-1610`) and `reenrich_item` carries it into the report
-        // (`ingest.rs:2722-2724`).
+        // (`ingest.rs:1609-1613`) and `reenrich_item` carries it into the report
+        // (`ingest.rs:2725-2727`).
         assert!(
             report
                 .notes
@@ -2894,7 +3328,7 @@ mod tests {
     /// (`eh_gallery` keeps `g.slides`, `ingest.rs:1180-1182`, because the art url the
     /// page hands out is per-request and worthless to keep). Refusing those is the
     /// same lie in a different costume: the Sources button stores exactly such a link
-    /// today, through `fetch_one`'s `eh_is_show` branch (`ingest.rs:1812`), so Store
+    /// today, through `fetch_one`'s `eh_is_show` branch (`ingest.rs:1815`), so Store
     /// selected has to accept what that door accepts.
     #[tokio::test]
     async fn a_gallery_pages_candidate_stores_because_its_page_names_its_own_art() {
@@ -2913,9 +3347,11 @@ mod tests {
                 &[],
             );
             let (_t, d) = classify_item(conn, "b-gallery");
-            assert!(
-                matches!(&d, Decision::Refused { code, .. } if *code == "page"),
-                "first press: {d:?}"
+            assert_eq!(
+                refusal_sentence(&d),
+                "the source is a page or a link, not a file — Re-fetch metadata names its file, \
+                 then store that file per item",
+                "an e-hentai gallery keeps the old words byte for byte too"
             );
         }
 
@@ -3053,7 +3489,7 @@ mod tests {
     /// the first half was a no-op — `reenrich_item` never writes `sources.dead`, and no
     /// path in this app does (the only writer of that column in the tree is this
     /// module's own `kill_sources` helper). What does lift the mark is the Sources door:
-    /// `add_source` (`lib.rs:2346`) → `db::insert_source` (`db.rs:1999`), whose new row
+    /// `add_source` (`lib.rs:2326`) → `db::insert_source` (`db.rs:1999`), whose new row
     /// takes the schema's `dead` default of 0. The sentence now names that door and
     /// nothing else, and this case pins both halves.
     #[tokio::test]
@@ -3108,6 +3544,239 @@ mod tests {
                 "a live source takes the dead one's place and the item is storeable"
             );
         }
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    // ---------- the `page` refusal over a danbooru-family post page ----------
+
+    /// A booru **post page** is the `page` refusal's other costume, and here the
+    /// sentence means something different than it does on an f95 thread. `classify_item`
+    /// cannot tell a picture post from a video post without reading the site's api, and
+    /// #73's rule is *no network in classification* (one pass over up to 100 k ids), so
+    /// both shapes arrive as `page`. This case measures that both shapes **stay** there.
+    ///
+    /// What it measures, in the order the user meets it:
+    ///
+    /// * the press refuses with `page` and asks the host for **nothing** — `asked` is
+    ///   empty, because the decision comes from the vault's own rows;
+    /// * following the sentence — a real `ingest::reenrich_item` — cannot reach the
+    ///   metadata api at all. The only thing the fixture was asked for is
+    ///   `rule34.xxx:443`, which is a `CONNECT` tunnel request line: `booru_dapi` builds
+    ///   an **https** url (`ingest.rs:689-691`) and `proxy_url` is a plain HTTP proxy, so
+    ///   no loopback route in this file can answer it (see `R34_FILE_VIDEO`);
+    /// * the run therefore reports a **failure**, not a note, and the sentence it
+    ///   reports is the app's own `the rule34 metadata api refused us (…) and that link
+    ///   is not a file` (`ingest.rs:626-631`) — the same sentence a real rule34 produces,
+    ///   because the real api answers `403` with `cf-mitigated: challenge` to both client
+    ///   identities this app has (`ingest.rs:605-610`, measured 2026-11-14). Only the
+    ///   text inside the parentheses differs: here the failed tunnel, there the refusal;
+    /// * nothing lands — no `full` row, no `video` row, no candidate row, `notes` empty;
+    /// * and the next press prints the **same** `page` refusal. For a booru post page
+    ///   this app has no route to the bytes at all, picture or video.
+    ///
+    /// What the sentence may promise instead is pinned by
+    /// `the_same_post_page_becomes_storeable_when_a_source_names_the_video_file`, and the
+    /// two post-refetch answers (`already` for a picture, `page` for a video) are pinned
+    /// offline at `ingest::tests::a_posts_own_file_is_judged_by_its_bytes`.
+    #[tokio::test]
+    async fn a_booru_post_pages_refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_gets(
+    ) {
+        let (core, tmp) = crate::scratch_core("bulk-booru-page", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "rule34");
+            mk(conn, "b-r34", "Bulk R34 Post", &[("rule34", R34_PAGE)], &[]);
+            let (_t, d) = classify_item(conn, "b-r34");
+            assert!(
+                matches!(&d, Decision::Refused { code, .. } if *code == "page"),
+                "a post page is refused `page`, like any other page: {d:?}"
+            );
+        }
+
+        // The press the user starts with. Its exact strip sentence is quoted here
+        // because it is the sentence the docs quote.
+        let first = store_selected(&core, vec!["b-r34".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(first.applicable, 0);
+        assert_eq!(first.stored, 0);
+        assert_eq!(first.refused, 1);
+        assert_eq!(first.details[0].code, "page");
+        assert_eq!(
+            first.details[0].reason,
+            "the source is a post page, not a file — this app reaches a post page only \
+             through the site's metadata api: Re-fetch metadata stores the picture when that \
+             api answers and says so when it does not. A video is never stored from a post \
+             page: add the video's own file link under Sources, which this button does store",
+            "a post page gets the sentence that tells the truth about this shape, pinned in full"
+        );
+        assert_eq!(
+            first.summary,
+            "nothing to store: of 1 selected, 0 already in vault, 1 refused (page, not a file 1)"
+        );
+        assert!(
+            asked(&host).is_empty(),
+            "a refusal is not a fetch: {:?}",
+            asked(&host)
+        );
+
+        // Step 2: do exactly what the sentence says, through the real Re-fetch door.
+        let report = refetch(&core, "b-r34").await;
+        assert_eq!(report.sources, 1, "the item has the one page source");
+        assert_eq!(report.enriched, 0, "nothing was read out of the api");
+        assert!(
+            report.notes.is_empty(),
+            "the run never got far enough to have a note to hand back: {:?}",
+            report.notes
+        );
+        assert_eq!(report.failures.len(), 1, "the one source failed");
+        let why = format!(
+            "{} -> {}",
+            report.failures[0].url, report.failures[0].reason
+        );
+        assert!(
+            why.contains(R34_PAGE),
+            "the failure names the link the user pasted: {why}"
+        );
+        assert!(
+            why.contains("the rule34 metadata api refused us"),
+            "the api is what failed, and the report says which site: {why}"
+        );
+        assert!(
+            why.contains("and that link is not a file"),
+            "and it says what that leaves the user with (ingest.rs:626-631): {why}"
+        );
+        assert_eq!(
+            asked(&host),
+            ["rule34.xxx:443".to_string()],
+            "the only thing the fixture ever saw was a CONNECT tunnel request — the api \
+             url was never asked for as a plain-HTTP target, so no fixture can answer it"
+        );
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            assert!(!vaulted(conn, "b-r34"), "nothing is in the vault");
+            assert!(!has_row(conn, "b-r34", "full"));
+            assert!(!has_row(conn, "b-r34", "video"));
+            assert!(
+                db::source_images_for(conn, "b-r34").is_empty(),
+                "and no file name was remembered either"
+            );
+        }
+
+        // Step 3: the press the sentence ends with. Same answer as step 1.
+        let again = store_selected(&core, vec!["b-r34".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(again.applicable, 0);
+        assert_eq!(again.refused, 1);
+        assert_eq!(again.details[0].code, "page");
+        assert_eq!(
+            first.summary, again.summary,
+            "following the instruction changed nothing"
+        );
+        assert_eq!(
+            asked(&host),
+            ["rule34.xxx:443".to_string()],
+            "and the second press still fetched nothing"
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The one door that stores a booru post's video, measured end to end: **the file's
+    /// own link, added as a source**. Same item, same vault, same button — the only
+    /// change is that a source now names a video file, and the decision flips from
+    /// `page` to `Applicable(Video)` and bytes arrive.
+    ///
+    /// Why a candidate would not have been enough, and why this is the whole gap:
+    /// `video::video_source` reads `sources` and never `source_images`
+    /// (`video.rs:43-46`), and a booru re-fetch never records the post's own file at all
+    /// — `post_from_json` builds `Meta { tags, ..Default }` and leaves `Meta.images`
+    /// empty (`ingest.rs:726-729`), so `remember_candidates` has nothing to write. The
+    /// only thing the api path ever produces for a video post is the sentence
+    /// `video (video/webm) — kept as a link, not stored in the vault`
+    /// (`ingest.rs:563-568`), and that sentence names no url. So the url has to come
+    /// from the user, out of a browser, and this app never shows it to them: a
+    /// danbooru-family post page whose file is a video cannot be stored by this app as
+    /// it stands. Reported, not fixed here.
+    ///
+    /// Fixture note, so nobody reads this as a production url: `http://` is what lets a
+    /// loopback proxy answer the file (see `R34_FILE_VIDEO`). The real file host answers
+    /// `https://`, and `store_video` takes either.
+    #[tokio::test]
+    async fn the_same_post_page_becomes_storeable_when_a_source_names_the_video_file() {
+        let (core, tmp) = crate::scratch_core("bulk-booru-door", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "rule34");
+            mk(
+                conn,
+                "b-r34-file",
+                "Bulk R34 Video File",
+                &[("rule34", R34_PAGE)],
+                &[],
+            );
+            let (_t, d) = classify_item(conn, "b-r34-file");
+            assert!(
+                matches!(&d, Decision::Refused { code, .. } if *code == "page"),
+                "the page alone is refused: {d:?}"
+            );
+            assert!(
+                asked(&host).is_empty(),
+                "and the refusal fetched nothing: {:?}",
+                asked(&host)
+            );
+        }
+
+        // The door: Sources → add the file's own link. `add_source` (`lib.rs:2326`) is
+        // `db::insert_source`, which is exactly what this calls.
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            db::insert_source(conn, "b-r34-file", "rule34", R34_FILE_VIDEO, None, None).unwrap();
+            let (_t, d) = classify_item(conn, "b-r34-file");
+            assert_eq!(
+                d,
+                Decision::Applicable(Action::Video),
+                "the same item becomes storeable the moment a source names the video file"
+            );
+        }
+
+        let run = store_selected(&core, vec!["b-r34-file".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(run.stored, 1);
+        assert_eq!(run.video_stored, 1);
+        assert_eq!(run.picture_stored, 0);
+        assert_eq!(run.refused, 0, "{:?}", run.details);
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            assert!(
+                has_row(conn, "b-r34-file", "video"),
+                "the bytes that were unreachable from the post page are in the vault now"
+            );
+        }
+        assert_eq!(
+            run.notes.len(),
+            1,
+            "stored with no first frame, and the batch says so: {:?}",
+            run.notes
+        );
+        assert!(run.notes[0].note.contains("no first-frame thumbnail"));
+        assert_eq!(
+            asked(&host),
+            [R34_FILE_VIDEO.to_string()],
+            "one request, to the file host, and the page url was never fetched"
+        );
         drop(host);
         std::fs::remove_dir_all(&tmp).ok();
     }

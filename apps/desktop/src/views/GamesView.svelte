@@ -38,6 +38,7 @@
     storeSelected,
     type AppStatus,
     type BulkRefusalRow,
+    type BulkStoreNoteRow,
     type GameImportReport,
     type ItemSummary,
     type MatchSuggestion,
@@ -541,6 +542,15 @@
   let storeRefusals = $state<BulkRefusalRow[]>([]);
   let storeTruncated = $state(false);
   let storeRefusalsOpen = $state(false);
+  // The other half of the run's answer, and deliberately its own block: an item whose
+  // bytes reached the vault was not skipped, so its sentence ("stored as image/png;
+  // the picture would not decode into a tile", "stored, but no first-frame thumbnail")
+  // must not join the refusal tally — and a run that stored 20 things with 3 holes
+  // must not read as 20 clean stores either. The wording is the store path's own,
+  // the same sentence the Sources panel prints for one item. (#73)
+  let storeNotes = $state<BulkStoreNoteRow[]>([]);
+  let storeNotesTruncated = $state(false);
+  let storeNotesOpen = $state(false);
   async function doBatchStore() {
     const ids = [...selectedIds];
     if (ids.length === 0 || storeBusy) return;
@@ -548,6 +558,9 @@
     storeRefusals = [];
     storeTruncated = false;
     storeRefusalsOpen = false;
+    storeNotes = [];
+    storeNotesTruncated = false;
+    storeNotesOpen = false;
     noteJobStart("store");
     try {
       const r = await storeSelected(ids);
@@ -555,6 +568,9 @@
       storeRefusals = r.details;
       storeTruncated = r.detailsTruncated;
       storeRefusalsOpen = r.details.length > 0;
+      storeNotes = r.notes;
+      storeNotesTruncated = r.notesTruncated;
+      storeNotesOpen = r.notes.length > 0;
       await load();
     } catch (e) {
       report = `store failed: ${e}`;
@@ -713,6 +729,7 @@
     onDismiss={() => {
       report = null;
       storeRefusalsOpen = false;
+      storeNotesOpen = false;
     }}
   />
   {#if storeRefusalsOpen && storeRefusals.length > 0}
@@ -726,6 +743,23 @@
           {#each storeRefusals as f (f.id)}
             <li>
               <strong>{f.title || f.id}</strong> — {f.reason}
+            </li>
+          {/each}
+        </ul>
+      </details>
+    </div>
+  {/if}
+  {#if storeNotesOpen && storeNotes.length > 0}
+    <div class="report">
+      <details class="details" open>
+        <summary>
+          {storeNotes.length} stored item{storeNotes.length === 1 ? "" : "s"} with nothing to show in the grid
+          {#if storeNotesTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
+        </summary>
+        <ul>
+          {#each storeNotes as n (n.id)}
+            <li>
+              <strong>{n.title || n.id}</strong> — {n.note}
             </li>
           {/each}
         </ul>

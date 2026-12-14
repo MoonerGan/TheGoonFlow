@@ -27,6 +27,7 @@
     storeSelected,
     type AppStatus,
     type BulkRefusalRow,
+    type BulkStoreNoteRow,
     type FailureDetail,
     type ItemSummary,
     type PairSuggestion,
@@ -561,6 +562,15 @@
   // Ties the refusal-details block to the store run that produced it, so it cannot
   // sit under a later action's report (invariants 24: a stale verdict is a wrong one).
   let storeRefusalsOpen = $state(false);
+  // The other half of the answer: items whose bytes **did** reach the vault and still
+  // left a card the grid cannot draw (no tile from an undecodable picture, no first
+  // frame from a video). Kept apart from `storeRefusals` on purpose — an item that is
+  // in the vault was not "skipped", and a run that stored 20 things with 3 holes must
+  // read as neither 3 refusals nor 20 clean stores. The sentence is the store path's
+  // own, the same one the Sources panel prints for one item. (#73)
+  let storeNotes = $state<BulkStoreNoteRow[]>([]);
+  let storeNotesTruncated = $state(false);
+  let storeNotesOpen = $state(false);
   async function doBatchStore() {
     const ids = [...selectedIds];
     if (ids.length === 0 || storeBusy) return;
@@ -568,6 +578,9 @@
     storeRefusals = [];
     storeTruncated = false;
     storeRefusalsOpen = false;
+    storeNotes = [];
+    storeNotesTruncated = false;
+    storeNotesOpen = false;
     // Ask the strip to look now, so a store that starts and finishes inside one idle
     // poll still shows its Stop control while it runs (noteJobStart, activity.svelte).
     noteJobStart("store");
@@ -577,6 +590,9 @@
       storeRefusals = r.details;
       storeTruncated = r.detailsTruncated;
       storeRefusalsOpen = r.details.length > 0;
+      storeNotes = r.notes;
+      storeNotesTruncated = r.notesTruncated;
+      storeNotesOpen = r.notes.length > 0;
       await load();
     } catch (e) {
       report = `store failed: ${e}`;
@@ -658,6 +674,7 @@
     onDismiss={() => {
       report = null;
       storeRefusalsOpen = false;
+      storeNotesOpen = false;
     }}
   />
   {#if storeRefusalsOpen && storeRefusals.length > 0}
@@ -671,6 +688,23 @@
           {#each storeRefusals as f (f.id)}
             <li>
               <strong>{f.title || f.id}</strong> — {f.reason}
+            </li>
+          {/each}
+        </ul>
+      </details>
+    </div>
+  {/if}
+  {#if storeNotesOpen && storeNotes.length > 0}
+    <div class="report">
+      <details class="details" open>
+        <summary>
+          {storeNotes.length} stored item{storeNotes.length === 1 ? "" : "s"} with nothing to show in the grid
+          {#if storeNotesTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
+        </summary>
+        <ul>
+          {#each storeNotes as n (n.id)}
+            <li>
+              <strong>{n.title || n.id}</strong> — {n.note}
             </li>
           {/each}
         </ul>

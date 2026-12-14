@@ -15,7 +15,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Magic bytes → image mime. Never the URL extension: f95zone answers
-/// `content-type: image/avif` for a URL ending in `…_642380pr.jpg` (#46), so a
+/// `content-type: image/avif` for a URL ending in `…_first.jpg` (#46), so a
 /// filename says nothing about the bytes we are about to store or thumbnail.
 pub fn detect_mime(bytes: &[u8]) -> Option<&'static str> {
     let starts = |sig: &[u8]| bytes.starts_with(sig);

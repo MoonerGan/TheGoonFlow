@@ -1229,25 +1229,64 @@ tools/
     `report.images_found` only *counted* the names the page had listed, and the only production
     caller of `remember_candidates` was `clip()` — so the case written before the fix measured an
     empty candidate list and the next press printed the same refusal. Re-fetch now hands its names
-    to `remember_candidates` beside `apply_meta` (`ingest.rs:2716`) as **candidates only**: no byte
+    to `remember_candidates` beside `apply_meta` (`ingest.rs:2719`) as **candidates only**: no byte
     is fetched there, which is what keeps #53's one-download-stays-a-deliberate-act rule and the
     polite lanes (#15/#57) untouched. It is deliberately **not** lifted into `apply_meta`, because
     a version sweep asks for no images (`fetch_meta_with(..., false)` from `check_updates`,
-    `ingest.rs:2453`) and would otherwise write candidate rows for pages it was told not to read
+    `ingest.rs:2456`) and would otherwise write candidate rows for pages it was told not to read
     images from; `clip()` keeps its own call, and remembering twice is a no-op because
     `db::remember_source_images` is `INSERT OR IGNORE` over `UNIQUE (item_id, url)` (`db.rs:2058`).
-    Both doors then fetch through `ingest::fetch_one` (`ingest.rs:1765`), pulled out of
+    Both doors then fetch through `ingest::fetch_one` (`ingest.rs:1768`), pulled out of
     `store_picture` with its body unchanged, so the examination and the Sources button cannot
     disagree about what a candidate is — which is also why an e-hentai `/s/` slideshow candidate
     reads as **applicable** instead of `page`: that page names its own art and the shared fetch
     stores it, and a gallery's candidates are its slideshow page links for the same reason
-    (`eh_gallery` keeps `g.slides`, `ingest.rs:1180-1182`). The sentences that failed the same
+    (`eh_gallery` keeps `g.slides`, `ingest.rs:1183-1185`). The sentences that failed the same
     audit now name a door that works: `dead` no longer offers a re-fetch, because nothing in this
     app ever clears `sources.dead` and the Sources door's `db::insert_source` row (`db.rs:1999`) is
     live; the local-picture sentence says the importer's copy lands **as its own entry**
     (`importer.rs:443-446`), which is where its bytes actually go; and the two path/folder
     sentences no longer send the user to *+ Video* / *+ Images* for a file that is not there.
-    TESTING item 54 carries the measurements, including the claim it did **not** measure.
+    A **success** path's sentence is part of that interface too. When the bytes arrive and the
+    tile does not, the store path already says so in one sentence — `ingest::fetch_one` writes
+    one for a picture whose bytes would not decode (`ingest.rs:1842`) and another for a format
+    this build has no decoder for (`ingest.rs:1851`), and `video::store_video` writes its own
+    when Windows returns no first frame (`video.rs:335`). The batch used to throw all three
+    away: its picture and video arms were `Ok(_) => Outcome::Stored`, so a run could print
+    `stored 3` while two of those items had nothing to draw, and the sentence only existed in
+    the single-item Sources report. A bulk run carries them now as `BulkStoreReport::notes`
+    (`StoreNoteRow` — id, title, and the store path's sentence **verbatim**, because a
+    paraphrase of a store path's sentence is a second sentence to keep honest), the strip's
+    one-line summary counts them (`; 2 are in the vault with no tile (see details)`) so the
+    hole is visible with the details list closed, and the view prints them in their own
+    details block. A note is **not** a refusal: those bytes are in the vault, so folding the
+    row into `refused`/`reasons` would report a failure that did not happen and would make the
+    tally lie about why nothing arrived. `note_clause` is written so a run with no notes
+    renders the old sentence byte for byte. TESTING item 54 carries the measurements,
+    including the claim it did **not** measure.
+    And the `page` sentence is now **per shape**, because one sentence was covering two
+    different doors. A page that *lists* files — an f95 thread, an e-hentai gallery — keeps the
+    old words, and both are now compared byte for byte rather than with a `contains`. A
+    danbooru-family **post page** reaches its file only through the site's metadata api
+    (`ingest::classify` answers `Mode::BooruId`, `fetch_meta_with`'s `BooruId` arms,
+    `ingest.rs:601-641`), and for that shape the old promise was a lie: a post names exactly
+    **one** file, `post_from_json` keeps `Meta { tags, ..Default }` and records no candidate
+    (`ingest.rs:726-729`), and what becomes of the bytes is decided by sniffing them
+    (`store_bytes_in`, `ingest.rs:546-578`) — a picture lands in the vault inside that same pass,
+    so the next press answers `already`, while a video yields one sentence
+    (`video (video/webm) — kept as a link, not stored in the vault`, `ingest.rs:563-568`), no
+    media row, and its url kept nowhere: `video::video_source` reads `sources` and never
+    `source_images` (`video.rs:43-46`). The post-page sentence therefore states the api door,
+    states what a video means, and names the one door that does store it — the file's own link
+    added under Sources (`add_source`, `lib.rs:2326`), measured flipping the same item from
+    `page` to `Applicable(Action::Video)` and fetching it in one request. That is a copy change
+    over a measured split, not page-to-file resolution: **a booru post page whose file is a video
+    cannot be stored by this app as it stands**, and closing that would mean recording the post's
+    own `file_url` as a candidate or resolving the page inside the pass — neither is done here,
+    and both are reported rather than smoothed over. TESTING item 54 carries the two new cases,
+    the fixture limit that forced the measurement to be split in two (the api url is `https` and
+    the loopback `proxy_url` fixture is a plain HTTP proxy, so no route there can answer it), and
+    the real host's own answer (`403` with `cf-mitigated: challenge`, measured 2026-11-14).
 
 ## 5. Testing
 

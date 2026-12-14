@@ -30,7 +30,7 @@ that ran the probe.
 | before | `Store selected` | enabled | nothing about this job |
 | during | `Storing...` | disabled | [live] label=`bulk store N/N` note=`storing what the examination found` naming the item it is on Stop button |
 | after-stop | `stopping...` | disabled | [live] label=`bulk store: stopping...` note=`stopping...` naming the item it is on Stop button |
-| after-run | `Store selected` | enabled | [finished] note=`bulk store: stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected)` no current item no Stop button |
+| after-run | `Store selected` | enabled | [finished] note=`bulk store: stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected); 1 is in the vault with no tile (see details)` no current item no Stop button |
 | after-strip-expiry | `Store selected` | enabled | nothing about this job |
 | exam-before | `Store selected` | enabled | nothing about this job |
 | exam-during | `Examining...` | disabled | [live] label=`bulk store N/N` note=`examining the selection first` no current item Stop button |
@@ -38,9 +38,15 @@ that ran the probe.
 
 ## What the backend said
 
-- the run: `stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected)`
+- the run: `stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected); 1 is in the vault with no tile (see details)`
 - ledger at finish: kind `store`, cancelled yes, finished yes,
-  `done/total = 1/2`, note `stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected)`
+  `done/total = 1/2`, note `stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected); 1 is in the vault with no tile (see details)`
+- what the view printed for items that were stored and still have nothing to draw,
+  read off the DOM with the item titles dropped:
+  `1 stored item with nothing to show in the grid`: `stored, but no first-frame thumbnail — Windows has no codec for that format`
+  Each sentence is the store path's own — the one the Sources button prints for one
+  item — and the strip's line carries the count, so the hole is visible with the block
+  closed. It is not counted as a refusal: those bytes are in the vault.
 - the strip's finished row left the view after 12 s; the ledger still holds that
   row (`cancelled: yes, finished: yes`), and the
   old derivation, evaluated live on that same row, still calls it busy (yes) while
@@ -87,7 +93,8 @@ that ran the probe.
 - ok   the strip reported the running job, so a Stop was reachable: live row: label "bulk store 0/2", names the item it is on=true, Stop button=true
 - ok   one item was genuinely in flight when Stop was pressed: slow body started=true, not finished when Stop landed=true, client hung up mid-body=true
 - ok   labelled "stopping..." while cancelled but unfinished: stopping… / disabled=true
-- ok   stopped run keeps what it stored and names the boundary: stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected)
+- ok   stopped run keeps what it stored and names the boundary: stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected); 1 is in the vault with no tile (see details)
+- ok   the stored item with nothing to draw is named on screen, in the store path's own words: block "1 stored item with nothing to show in the grid" -> ["stored, but no first-frame thumbnail — Windows has no codec for that format"], and the strip's line counts it too
 - ok   re-armed with the finished row on screen and the run answered in the view: Store selected / disabled=false / finished strip row present / report line matches the note
 - ok   still armed after its row left the strip, and the ledger still holds it: Store selected / disabled=false / strip mentions the job=false / ledger row cancelled=true finished=true
 - ok   the old rule still calls that held row busy, and the button does not: old rule on the held row: busy=true / button Store selected, disabled=false

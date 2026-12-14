@@ -1462,7 +1462,7 @@ the board's *In review* column is the current list.
 
     54. **A bulk *Store selected* is measured as a classification first, a loop second**
         (#73). DEVELOPMENT invariant 41 is the rule; this item is the evidence. The default
-        set is 24 cases, `cmd /c "cargo test -p goonflow-desktop --lib bulkstore"`; the two
+        set is 27 cases, `cmd /c "cargo test -p goonflow-desktop --lib bulkstore"`; the two
         expensive ones are `#[ignore]`d and are quoted below **with their profile**, because
         a debug figure beside a release run is a different claim.
 
@@ -1482,7 +1482,10 @@ the board's *In review* column is the current list.
         bulkstore::tests::zero_applicable_reads_as_nothing_to_store_never_a_success
         bulkstore::tests::a_cancelled_run_names_the_boundary_it_stopped_at
         bulkstore::tests::a_host_error_becomes_a_tallied_category_and_keeps_its_sentence
+        bulkstore::tests::a_stored_item_with_no_tile_is_named_in_the_strip_sentence
         bulkstore::tests::loopback_bytes_are_stored_then_a_rerun_skips_them
+        bulkstore::tests::a_stored_picture_with_no_tile_says_so_in_the_batch_report
+        bulkstore::tests::a_stored_video_with_no_first_frame_says_so_in_the_batch_report
         bulkstore::tests::dead_hosts_are_refused_and_the_batch_keeps_going
         bulkstore::tests::stop_keeps_what_it_stored_and_names_the_boundary
         bulkstore::tests::zero_applicable_fetches_nothing_and_never_reads_as_a_success
@@ -1518,6 +1521,65 @@ the board's *In review* column is the current list.
         boundary (`stopped after 1 of 2 to store; 1 not attempted`), the stopped item has no
         half-written row, and the strip row is cancelled *and* finished with that sentence.
 
+        **A stored item with nothing to draw is named in the batch report, in the store path's
+        own words** (the review round's first finding: "where does the store path's sentence
+        go?"). Three sentences that a *success* can carry were being thrown away by the batch.
+        `ingest::fetch_one` writes one when a picture's bytes will not decode into a tile
+        (`ingest.rs:1838-1845`), another when the type has no decoder in this build
+        (`ingest.rs:1847-1855`), and `video::store_video` writes one when Windows returns no
+        first frame (`video.rs:335`); `run_work` matched all three as `Ok(_) => Outcome::Stored`,
+        so a run could print `stored 3` while two of those cards were nameless. The dedup
+        sentence (`ingest.rs:1862`) survived only as the `already` tally, which is why it was
+        never listed. Three cases close it, and the default set is **29 cases, 0 failed, 2
+        `#[ignore]`d, 30.36 s, debug profile** (`cmd /c "cargo test -p goonflow-desktop --lib
+        bulkstore"`, 2026-12-14, `tools/q4-bulkstore.log`) — the two booru post-page cases
+        further down this item are the newest two in it.
+        `a_stored_picture_with_no_tile_says_so_in_the_batch_report` seeds three items — a PNG
+        that sniffs and will not decode, the same store with a tile already in place, and bytes
+        that sniff as HEIF behind a `.png` name (the #46 shape: `storable_picture` sniffs, never
+        the suffix, `ingest.rs:1692-1696`) — stores all three, and asserts the report's two note
+        rows carry both arms' sentences **verbatim** and in selection order:
+        `stored as image/png; the picture would not decode into a tile, so the grid tile stays
+        missing` and `stored as image/heif; this build cannot decode image/heif into a tile, so
+        the grid tile stays missing`. The middle item is the control: `fetch_one` only writes
+        those notes when the item has no tile yet (`ingest.rs:1835`), so a green here is not
+        "everything is a note". `a_stored_video_with_no_first_frame_says_so_in_the_batch_report`
+        pins the video sentence — `stored, but no first-frame thumbnail — Windows has no codec
+        for that format` — against an `ftyp`-only mp4, which is a storable video with no frame.
+        Both assert `refused == 0` with `reasons` empty, and
+        `a_host_error_becomes_a_tallied_category_and_keeps_its_sentence` now asserts the same
+        from the other side: a note never enters the refusal tally, because a note is a hole
+        inside a success and the bytes **are** in the vault (both cases assert the `full` media
+        row exists). `a_stored_item_with_no_tile_is_named_in_the_strip_sentence` pins the
+        the summary builder — the exact string `stored 1, skipped 1: 1 already in vault (3 to
+        store of 4 selected); 1 is in the vault with no tile (see details)`, the
+        `(details capped at 100; the count is the full set)` form past `DETAIL_CAP`
+        (`bulkstore.rs:48`), and that a run with **no** notes renders the old sentence byte for
+        byte, which is what keeps every older case's wording assertion and the probe's recorded
+        strip text true. The plural form comes from a **real** two-note run (the picture case
+        above: `; 2 are in the vault with no tile (see details)`); the 150-note cap wording is
+        `build_summary`'s arithmetic, and no case here seeded a run with more than `DETAIL_CAP`
+        noted items, so **a real run past the note cap is not measured**. What the batch also
+        keeps: a note from an item whose bytes were already in the vault rides in the same list
+        (`Outcome::Already`, `bulkstore.rs:767-778`) while the item is counted in `already`, so
+        the dedup sentence (`ingest.rs:1862`) is no longer only a tally. The over-ceiling
+        sentences needed nothing: an over-`MAX_MEDIA_BYTES` picture (`ingest.rs:1698-1704`) and an
+        over-`STORE_CAP` video (`video.rs:164-168`) come back as errors, so they were already
+        counted refusals with their own sentences.
+
+        **That claim is about the screen, so the probe reads the screen.** `api.ts` carries
+        `notes`/`notesTruncated` and both views render a second details block — "N stored items
+        with nothing to show in the grid" — whose rows are the store path's sentences.
+        `tools/bulk-store-probe.js` does not trust the report field: its new check reads the
+        block out of the DOM, asserts its heading, the row's sentence verbatim, and that the
+        strip's own line counts it, and `docs/probes/bulk-store-probe.md` prints what the DOM
+        said (item titles dropped, since they belong to the machine that ran it). Measured with
+        the real exe on a real WebView2 against a throwaway vault and a loopback fixture: every
+        check `ok`, and a plain run reproduces the tracked report **byte for byte** — 111 lines,
+        9992 bytes — with the stopped run's sentence the only wording that moved
+        (`…; 1 is in the vault with no tile (see details)`). `svelte-check` over 139 files: 0
+        errors, 0 warnings; `npm run build` green.
+
         **The two states that chunking created are pinned.** Chunking the classification is
         what makes the pass interruptible, and it also made a Lock or a Nuke able to land
         *between* holds; and it left a window before the first hold in which a press had
@@ -1543,14 +1605,14 @@ the board's *In review* column is the current list.
 
         **Which test answers "a zero-applicable press still shows a finished row, and fetches
         nothing"** (`zero_applicable_fetches_nothing_and_never_reads_as_a_success`,
-        `bulkstore.rs:2139`): the row exists and is `finished && !cancelled` (`:2172`), so no
-        Stop button outlives it (`:2158` asserts no unfinished `store` row at all), its note is
-        the zero-applicable sentence itself (`:2173`, `row.note == report.summary`), and the
-        refused item has no vault row (`:2178`, `!vaulted(conn, "b-page")`). The **no-requests**
+        `bulkstore.rs:2795`): the row exists and is `finished && !cancelled` (`:2828`), so no
+        Stop button outlives it (`:2814-2820` asserts no unfinished `store` row at all), its note is
+        the zero-applicable sentence itself (`:2829`, `row.note == report.summary`), and the
+        refused item has no vault row (`:2833-2836`, `!vaulted(conn, "b-page")`). The **no-requests**
         half is measured rather than inferred at the loopback host, by the re-run case above: a
         selection already in the vault asks for zero further bytes and still answers
         `nothing to store`. The one case that opens no row at all is an **empty** selection
-        (`:2182`: an error, and no unfinished row — `:2186`). DEVELOPMENT invariant 41 used to
+        (`:2838-2841`: an error, and no unfinished row — `:2842-2848`). DEVELOPMENT invariant 41 used to
         state this as "zero applicable starts **no job**", written before the examination became
         a job; it now says **no fetch job**, and that test is what the sentence points at.
         `a_lock_served_during_the_examination_stops_the_run_before_any_fetch` drives the same
@@ -1573,13 +1635,13 @@ the board's *In review* column is the current list.
         two attachment files its fixture page named should have been, on an item its own
         `ingest::reenrich_item` had just read end to end. `apply_meta` keeps the tile, the extension
         tag, the tags and the title; `report.images_found` only **counted** the names it had read;
-        and the only production caller of `remember_candidates` was `clip()` (`ingest.rs:2314`). So
+        and the only production caller of `remember_candidates` was `clip()` (`ingest.rs:2317`). So
         following the instruction left the item exactly as it was, refused `page` a second time. The
-        fix is one call beside `apply_meta` in `reenrich_item` (`ingest.rs:2716`) — **candidates
+        fix is one call beside `apply_meta` in `reenrich_item` (`ingest.rs:2719`) — **candidates
         only**, no byte fetched, so #53's one-download-stays-a-deliberate-act rule and the polite
         lanes (#15/#57) are untouched — and it is deliberately **not** lifted into `apply_meta`:
-        `f95_thread` fills `Meta.images` before it looks at `want_images` (`ingest.rs:1555`, early
-        return `:1558`) and `check_updates` calls with `want_images = false` (`ingest.rs:2453`), so
+        `f95_thread` fills `Meta.images` before it looks at `want_images` (`ingest.rs:1558`, early
+        return `:1561`) and `check_updates` calls with `want_images = false` (`ingest.rs:2456`), so
         a version sweep that was told not to want images would start writing candidate rows.
         `clip()` keeps its own call, and nothing double-remembers, because
         `db::remember_source_images` is `INSERT OR IGNORE` over `UNIQUE (item_id, url)`
@@ -1593,7 +1655,7 @@ the board's *In review* column is the current list.
         `store_selected` then refuses `host` with the host's own `http 403 Forbidden`, because the
         fixture answers a guest that way — and the case **asserts the Re-fetch's own note** ("f95
         gates its art behind a login: save your f95 cookie under Sources and re-fetch",
-        `ingest.rs:1606-1610`, carried into `EnrichReport::notes` at `ingest.rs:2722-2724`) names
+        `ingest.rs:1609-1613`, carried into `EnrichReport::notes` at `ingest.rs:2725-2727`) names
         that same state, instead of assuming it. The cookie then goes in through
         `db::set_site_setting` (`db.rs:2660`), the store every fetch reads back with
         `db::site_cookie` (`db.rs:2726`); and the press after that stores 1 picture, marks that
@@ -1624,33 +1686,173 @@ the board's *In review* column is the current list.
         attachment host without a `Cookie` header and a PNG with it, and an e-hentai gallery grid
         with two slideshow links and **no cover box**, so a Re-fetch of that gallery stores no bytes
         and its item cannot quietly read as `already`. Its urls are the placeholder shapes the
-        privacy audit already blesses (`audit.rs:290-302`), which is what keeps the fixture from
-        naming a real item, and `cargo test -p goon-core audit` is in the §1 gate list for exactly
-        that reason. Measured 2026-12-14, debug profile, this fixture in the tree:
-        `fixture audit: 124 tracked text files, 92 content-shaped urls, 0 not obviously fake`. The
-        run before the fixture recorded **85** content-shaped urls over the same 124 files
-        (`tools/gate-f-audit.log`), so the seven new ones are this fixture's seven url constants,
-        and none of them reads as real.
+        privacy audit blesses — an id starting with `9`, a one-repeated-digit id, a `1` followed by
+        nothing but zeros, a four-digit year, a barely-varying hash (`id_is_placeholder`,
+        `audit.rs:206-231`), or a host that cannot exist (`reserved_host`, `audit.rs:88-112`) —
+        which is what keeps the fixture from naming a real item, and `cargo test -p goon-core audit`
+        is in the §1 gate list for exactly that reason.
+
+        **That audit passed one of this fixture's urls by accident, and the second review finding
+        is right about it.** `https://attachments.f95zone.to/2026-11-9000015_first.png` — the shape
+        a real f95 attachment has — was not **content-shaped** at all under the old rule, so
+        `placeholders_only` never ran on it: `file_link` needs a `?` after the extension
+        (`audit.rs:124-128`), the `thread` clause read `png` as the id (`audit.rs:135-141`),
+        `numeric_file` wants an all-digit stem (`audit.rs:158-166`), and the address carries no
+        `/images/` or `/upload/` (`audit.rs:142`). A real attachment url —
+        `/2023-09-4812345_cover.png` — was therefore green, and the gate printed `0 not obviously
+        fake` without ever looking at it. The rule is tightened here rather than excused:
+        `content_shaped` also matches a **digit run inside a file name** (`named_by_number`,
+        `audit.rs:169-173`, split on `. - _`) and a **product-code digit tail** (`product_code` at
+        `audit.rs:175-187` over `digit_tail`, `audit.rs:192-199`); `placeholders_only` judges that
+        tail by the same placeholder rule (`audit.rs:253-261`); and `example_host` became
+        `reserved_host`, which adds `.invalid`, `.localhost`, `localhost`, `127.*`, `[::1]`, `::1`
+        and strips `:port` (`audit.rs:88-112`) — so the house's own synthetic vocabulary (`9…` ids,
+        `.invalid`, `.example`, `127.0.0.1`, `goon-*` scratch paths) still passes while a plausible
+        real resource path is flagged. What is left unfixed is stated in the module header
+        (`audit.rs:14-20`): a file with **no** number in it — a hex-named static asset, a tile
+        sheet — is not content-shaped and cannot be policed by this rule.
+
+        **Re-running the tightened rule over the tracked tree failed, and what it flagged is
+        reported here — in shape, not in number.** The first run after the tightening was
+        `fixture audit: 124 tracked text files, 121 content-shaped urls, 9 not obviously fake`
+        (`tools/audit-tight.log`, debug profile, 2026-12-14), and every one of the nine was a real
+        item number already committed in a doc comment or a fixture. The ids are **not repeated
+        here**: an url that names one real post is exactly what this audit exists to keep out of a
+        public repo, and the audit proved that on this very paragraph — the first draft quoted the
+        nine and `cargo test -p goon-core audit` failed on `docs/TESTING.md` with the same nine
+        lines (`fixture audit: 124 tracked text files, 131 content-shaped urls, 9 not obviously
+        fake`). The exact strings are in `tools/audit-tight.log` on this machine (`tools/*.log` is
+        gitignored, which is the one place a real url may sit). What they were, by shape:
+
+        ```text
+        ingest.rs:839    hath.network   c2/…/<gallery id>-<page>.webp          (a hath gallery file)
+        ingest.rs:1394   f95zone.to     attachments/2026-11-<attach id>_d_<thread id>pr.jpg
+        ingest.rs:1395   f95zone.to     the same attachment url, second line
+        ingest.rs:2860   dlsite.com     work/=/product_id/RJ<8 digits>.html
+        ingest.rs:3395   dlsite.com     RJ<8 digits> (this product, three lines)
+        ingest.rs:3397   dlsite.com     RJ<8 digits> (a second product)
+        ingest.rs:3398   dlsite.com     circle/profile/=/maker_id/RG<5 digits>.html
+        ingest.rs:3592   hath.network   h/<md5>-<post id>-1200-630-jpg/keystamp=<epoch>-0
+        ```
+
+        Each one is now the placeholder vocabulary instead — `…/9000006-0.webp`,
+        `2026-11-9000015_first.jpg`, `RJ9000001`, `RJ9000002`, `RG900001`, `…-1000-630-jpg` — and
+        `media.rs:18`, whose comment quoted the same attachment name, says `…_first.jpg`. After it,
+        the gate line is `fixture audit: 124 tracked text files, 122 content-shaped urls, 0 not
+        obviously fake` (`tools/q1-audit4.log`). Adding this round's booru fixture moved it to
+        `fixture audit: 124 tracked text files, 124 content-shaped urls, 0 not obviously fake`
+        (`tools/q3-audit5.log`, debug profile, 2026-12-14): the two new matches are a post-page url
+        and a file-host url in `bulkstore.rs`, and both are the house's own vocabulary — a
+        `9`-leading id for the post, and the same `9…` id used as the file name — which is exactly
+        what that vocabulary is for. The url count moved from **92** to **122** over the
+        **same 124 files** (`tools/gate-k-audit.log` is the 92 run) because file-name ids and
+        product codes count as content now, not because the tree grew urls; one of the new matches,
+        `ehgt.org/w/02/546/9000009-aaaaaaaaaa.webp`, moved from "a site link nobody would read as an
+        item" to "content-shaped, and a placeholder", which is the honest place for it. Nothing was
+        added to the audit's exemption list to reach 0.
 
         **The other shape that sentence had to hold.** An e-hentai Re-fetch remembers slideshow
-        **page** links, not file links (`eh_gallery` keeps `g.slides`, `ingest.rs:1180-1182`, because
+        **page** links, not file links (`eh_gallery` keeps `g.slides`, `ingest.rs:1183-1185`, because
         the art url a page hands out carries a per-request host and keystamp), and `classify_item`
         refused those with the same `page` sentence while the single-item Sources button stored
         exactly such a link through its `eh_is_show` branch. So the candidate step
-        (`bulkstore.rs:230`) accepts a `/s/` candidate, and the fetch it hands it to is
-        `ingest::fetch_one` (`ingest.rs:1765`) — the one-thing fetch pulled out of `store_picture`
+        (`bulkstore.rs:249`) accepts a `/s/` candidate, and the fetch it hands it to is
+        `ingest::fetch_one` (`ingest.rs:1768`) — the one-thing fetch pulled out of `store_picture`
         with its body unchanged, so the examination and the Sources button cannot disagree about what
-        a candidate is; `store_picture` (`ingest.rs:1883`) is now that report's shape over it, and
-        `run_work`'s picture branch calls the shared function directly (`bulkstore.rs:641`).
+        a candidate is; `store_picture` (`ingest.rs:1886`) is now that report's shape over it, and
+        `run_work`'s picture branch calls the shared function directly (`bulkstore.rs:745`).
         `a_gallery_pages_candidate_stores_because_its_page_names_its_own_art` measures it: gallery
         page, slideshow page, the art that page named — three requests, page 2 never asked for, one
         stored, page 1 marked stored and page 2 still a candidate.
 
+        **A booru post page is the third shape that one `page` sentence was covering, and for
+        that shape the sentence was a lie.** The rule that makes it a shape rather than a detail
+        is #73's own: classification does no network, so `classify_item` cannot know whether a
+        post's file is a picture or a clip — both arrive as `page`, and only the site's api knows.
+        What the new cases measured, in the order the user meets it:
+
+        * the press asks the fixture for **nothing** (`asked` is empty) — the answer comes out of
+          the vault's own rows;
+        * a post page classifies as `Mode::BooruId` (`ingest.rs:274-280` rule34,
+          `ingest.rs:293-299` e621, `ingest.rs:354-362` for the site-pack hosts), and the door it
+          opens is the site's **metadata api** (`booru_dapi`, `ingest.rs:689-692`) — not the
+          "names its file" link path the old sentence pointed at. Nothing reaches `source_images`
+          either: `post_from_json` returns `Meta { tags, ..Default }` (`ingest.rs:726-729`), so
+          `remember_candidates` (`ingest.rs:2719`) is handed an empty list;
+        * what becomes of the bytes the api path fetched is decided by sniffing them
+          (`store_bytes_in`, `ingest.rs:546-578`). A **picture** goes into the vault inside that
+          same pass (`apply_meta` → `media::put_full_image`, `ingest.rs:2529`), so the next press
+          answers `already` — the state the re-run case pins, where an item already in the vault
+          asks for no bytes and the answer is `nothing to store` (`bulkstore.rs:1021`). A
+          **video** yields one sentence, `video (video/webm) — kept as a link, not stored in the
+          vault` (`ingest.rs:563-568`), which names no url: no media row, no candidate row, and
+          `video::video_source` reads `sources` and never `source_images` (`video.rs:43-46`). The
+          bytes are fetched and dropped, the link is kept nowhere, and every later press prints
+          the same `page` refusal.
+
+        Both halves are pinned, in the two places they are reachable, and the reason they are
+        split is a fixture limit rather than a choice. `booru_dapi` builds an **https** url, and
+        the `proxy_url` fixture this file uses is a plain HTTP forward proxy: an `https` target
+        becomes a `CONNECT` tunnel that no route in this crate answers.
+        `a_booru_post_pages_refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_gets`
+        measures exactly that, running the press, the app's own Re-fetch door, and the press
+        again: refusal `page` with the new sentence and the exact strip line
+        `nothing to store: of 1 selected, 0 already in vault, 1 refused (page, not a file 1)`;
+        then `sources == 1`, `enriched == 0`, `notes` empty, one failure reading
+        `the rule34 metadata api refused us (fetch failed: error sending request for url
+        (…/public/index.php?page=dapi&s=post&q=index&json=1&id=9000004)) and that link is not a
+        file` (`ingest.rs:626-631`); one `CONNECT rule34.xxx:443` on the socket and **no other
+        request**, before or after; and no media row, no candidate row, and a second summary
+        byte-identical to the first. **No test in this crate has ever read that api offline, and
+        the real hosts are no kinder**: rule34 and e621 answer it `403` with
+        `cf-mitigated: challenge` to both client identities this app has (measured 2026-11-14 and
+        recorded at `ingest.rs:605-610`), so a user's run ends at the same sentence from a
+        different reason. The picture/video split therefore lives beside the writes it belongs to,
+        in
+        `ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`:
+        real bytes (a PNG that sniffs, a webm that sniffs) through `store_bytes_in`, then
+        `apply_meta` and `remember_candidates` in `reenrich_item`'s own order (`ingest.rs:2700`,
+        `ingest.rs:2719`), then the real `bulkstore::classify_item` — `Already` with one media row
+        for the picture, `Refused { code: "page" }` with none for the video, and
+        `source_images_for` empty for **both** shapes.
+
+        **The sentence is per shape now, and it names only a door that was measured.** A
+        `Mode::BooruId` source gets, byte for byte: `the source is a post page, not a file — this
+        app reaches a post page only through the site's metadata api: Re-fetch metadata stores the
+        picture when that api answers and says so when it does not. A video is never stored from a
+        post page: add the video's own file link under Sources, which this button does store`. The
+        second half is a measurement, not a promise:
+        `the_same_post_page_becomes_storeable_when_a_source_names_the_video_file` puts the file's
+        own link on that same item through the door the Sources section uses (`add_source`,
+        `lib.rs:2326` → `db::insert_source`, `db.rs:1999`), `classify_item` answers
+        `Applicable(Action::Video)` on the spot, and the press stores 1 video with exactly one
+        request (`asked` is that file url and nothing else), writes the `video` media row, and
+        hands back the one note `stored, but no first-frame thumbnail …` (`video.rs:335`). The f95
+        and e-hentai wording is untouched, and it is now pinned as bytes rather than substrings:
+        `refetch_names_the_file_the_page_refusal_sends_the_user_to` and
+        `a_gallery_pages_candidate_stores_because_its_page_names_its_own_art` each compare the
+        whole sentence, which is what stops a "per shape" change from quietly rewriting the shape
+        that was already true. That takes the default set to the **29 cases** quoted above, plus
+        the one offline case in `ingest::tests`.
+
+        **The capability gap, said once, in the sentence it should be said in: a booru post page
+        whose file is a video cannot be stored by this app as it stands.** The only link this app
+        ever learns from that page is the page's own, and the file's bytes are fetched, described
+        in one sentence and thrown away. Closing it means recording the post's `file_url` as a
+        candidate (`ingest.rs:726-729`) or resolving a page to its file inside the pass — a change
+        of capability, not of wording, and neither belongs to this copy fix. Two neighbouring
+        inaccuracies are reported rather than papered over: a booru host on the site-pack list
+        with **no** wired api (`ingest.rs:636-641`) reaches the same `page` refusal and the same
+        dead end, where the new sentence's "that api" is only as good as the re-fetch's own note
+        (`no metadata API wired for … yet — stored as bare link`); and `ingest.rs:735-739` and
+        `ingest.rs:781-785` carry two fallback note sentences no path can reach, because
+        `store_bytes_in` always writes its own note when it returns `None` — so the live video
+        sentence is `ingest.rs:563-568` and those two are dead code.
         **Every neighbouring sentence, answered.** `cookie` ("exhentai needs a login cookie — add it
-        under Sources first", `bulkstore.rs:153`) is delivered by the door every fetch reads:
+        under Sources first", `bulkstore.rs:172`) is delivered by the door every fetch reads:
         `set_site_setting` (`api.ts:474` → `db::set_site_setting`, `db.rs:2660`) is what
         `db::site_cookie` reads back, and
-        `exhentai_without_a_cookie_is_refused_before_a_doomed_fetch` (`bulkstore.rs:1376-1425`)
+        `exhentai_without_a_cookie_is_refused_before_a_doomed_fetch` (`bulkstore.rs:1606-1655`)
         measures both halves — refused with no cookie, applicable after one. `dead` was half a no-op:
         it said "Re-fetch metadata **or** replace the link", and nothing in this app ever clears
         `sources.dead` — `db::insert_source` (`db.rs:1999`) writes the schema's default of 0, no path
@@ -1677,7 +1879,7 @@ the board's *In review* column is the current list.
         new item without copying bytes (`importer.rs:530`), and `import_image_files` counts a
         directory as failed because `fs::read` on a folder fails (`importer.rs:474`). Both now name
         what those doors actually take — the files inside the folder; where a moved file is now —
-        rather than promising a fix neither performs. `nosrc` (`bulkstore.rs:181` and `:310`)
+        rather than promising a fix neither performs. `nosrc` (`bulkstore.rs:200` and `:380`)
         promises nothing, so it stands as written. One door with the same hole as the `page` sentence
         is **reported and not fixed here**: bookmark-enrich calls `ingest::apply_meta`
         (`bookmarks.rs:336-337`) without remembering what the page named, so an enriched bookmark
@@ -1686,19 +1888,23 @@ the board's *In review* column is the current list.
         **What this round did not measure.** This module prints sentences; it never calls either
         importer, so the two doors it names are decided here and measured somewhere else.
         *+ Video* is measured live by `tools/bulk-store-probe.js`, which seeds its rows through the
-        command (`tools/bulk-store-probe.js:303`, `:384`) with paths that are **never written to
+        command (`tools/bulk-store-probe.js:317`, `:398`) with paths that are **never written to
         disk** — an imported video is tracked as a path, not copied in (D13) — and then reports
         those same rows as refused, so "if the file moved, + Video tracks where it is now" and
         "add the files inside it with + Images or + Video" are backed by that run and by
         `a_file_import_tags_what_the_file_calls_itself` (`facts.rs:1723`), not by anything in
         `bulkstore.rs`. Two candidate shapes are claimed **nowhere**: nothing in this tree ever
         makes a `/g/` gallery link or a bare f95 thread page a candidate row — the only production
-        writers of candidate rows are `clip()` (`ingest.rs:2314`) and Re-fetch
-        (`ingest.rs:2716`), and what they store are `f95_thread`'s attachment names and
+        writers of candidate rows are `clip()` (`ingest.rs:2317`) and Re-fetch
+        (`ingest.rs:2719`), and what they store are `f95_thread`'s attachment names and
         `eh_gallery`'s slideshow links — so no case here stores either shape, and any sentence
-        about storing them would be **not measured**. The `page` sentence itself is only measured
-        on the two page adapters the fixture can answer; the other page-shaped hosts
-        (`HOST_SUFFIXES`, `ingest.rs:90-117`) are not re-fetched by any loopback case.
+        about storing them would be **not measured**. The `page` sentence is measured on the two
+        page adapters the fixture can answer, and on a booru post page's **refusal** and the door
+        that works there; the other page-shaped hosts (`HOST_SUFFIXES`, `ingest.rs:90-117`) are not
+        re-fetched by any loopback case, and **no case anywhere reads a booru metadata api's
+        answer over a socket** — that half is pinned offline, beside the writes it produces
+        (`ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`),
+        because the api url is `https` and the fixture proxy is plain HTTP.
 
         **Scale, measured, both profiles.** The classification takes the global vault
         mutex, the one almost every other command waits on, and its reachable size is
