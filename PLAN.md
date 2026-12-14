@@ -561,7 +561,7 @@ Build order note: M4 extension codegen depends on site-packs (§6), which land i
   13. Viewer (#34/#35): open a picture, start an import → no flicker; `f` fills
      the screen, first Esc leaves fullscreen, second Esc closes the viewer.
   14. File links (#39) + queues (#40) + batch (#36): import
-     `C:\Users\Admin\Downloads\bookmarks.html` → the bare gelbooru/rule34 image
+     `C:\Users\you\Downloads\bookmarks.html` → the bare gelbooru/rule34 image
      links now store the picture (with a *no post could be identified* note
      where that is the case); sidebar **Sources → No tags** lists exactly those;
      select all → **Re-fetch metadata** fixes what the sites can identify, and

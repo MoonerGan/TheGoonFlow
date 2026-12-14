@@ -571,15 +571,18 @@ mod tests {
     #[test]
     fn entity_escaped_local_urls_still_resolve() {
         // Real Firefox exports escape `'` in HREF as `&#39;` — the path has to
-        // come back unescaped or the file lookup fails.
+        // come back unescaped or the file lookup fails. The path itself is invented:
+        // a real one from anyone's library would name the machine and the item, and
+        // this repository is public. Only the shape (`&#39;` inside a `file:///`
+        // HREF with a bracketed folder and spaces) is what the test depends on.
         let html = r##"<DL><p>
-    <DT><A HREF="file:///C:/Users/Admin/Videos/[Kimochi]%20Cissia&#39;s%20Paizuri-fellatio%20animation/uncensored%20fix.mp4">uncensored fix.mp4</A>
+    <DT><A HREF="file:///C:/Users/example/Videos/[ExampleGroup]%20Sample&#39;s%20clip%20animation/fix%20one.mp4">fix one.mp4</A>
     <DT><A HREF="https://hypnohub.net/index.php?page=post&amp;s=view&amp;id=9000001">hypnohub post</A>
 </DL><p>"##;
         let bms = parse_bookmarks(html);
         assert_eq!(bms.len(), 2);
         assert!(
-            bms[0].url.contains("Cissia's"),
+            bms[0].url.contains("Sample's"),
             "url unescaped: {}",
             bms[0].url
         );
@@ -600,7 +603,7 @@ mod tests {
         let html = r##"<DL><p>
     <DT><A HREF="https://gelbooru.com/index.php?page=post&s=view&id=9000005">cool post - Gelbooru</A>
     <DT><A HREF="https://rule34.xxx/index.php?page=post&s=view&id=123456&amp;foo=1">esc &amp; test</A>
-    <DT><A HREF="file:///C:/Users/Admin/Videos/EnomeSnake.mp4">EnomeSnake.mp4</A>
+    <DT><A HREF="file:///C:/Users/example/Videos/clip-one.mp4">clip-one.mp4</A>
     <DT><A HREF="https://example.com/random">nope</A>
 </DL><p>"##;
         let bms = parse_bookmarks(html);

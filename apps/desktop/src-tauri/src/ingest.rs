@@ -3425,17 +3425,29 @@ mod tests {
         assert_eq!(hits[1].title, "Other Game & Sequel");
     }
 
-    /// The exact shapes from the M1 field report — these used to land in
+    /// The exact **shapes** from the M1 field report — these used to land in
     /// "not a known site yet".
+    ///
+    /// The four `file:///` fixtures are invented, and they have to stay that way: this
+    /// repository is public, and a path out of anyone's real library names the machine, the
+    /// folder layout and the item itself, which is a fact no test string should publish.
+    /// What the test needs is the four shapes that used to be misclassified, so each
+    /// fixture keeps one of them and none of them is a real file:
+    ///
+    /// 1. a drive-letter path with a bare file name,
+    /// 2. nested folders whose names contain spaces (`%20`),
+    /// 3. a bracketed group tag with an apostrophe and spaces in the file name,
+    /// 4. percent-encoded non-ASCII folder and file names (here: the word "sample" and
+    ///    "example video", nothing more).
     #[test]
     fn field_report_urls_all_resolve_as_media() {
         let urls = [
             "https://hypnohub.net//images/6c/e0/1111111111111111111111111111aaaa.gif?9000001",
             "https://hypnohub.net//images/ec/47/2222222222222222222222222222bbbb.mp4?9000002",
-            "file:///C:/Users/Admin/Videos/EnomeSnake.mp4",
-            "file:///C:/Users/Admin/Documents/New%20folder/Media/Renetan/Renetan_Animations_2025-08_Update/hasumi%20swimsuit%20zuri%20uncensored%20sound.mp4",
-            "file:///C:/Users/Admin/Videos/[Kimochi]%20Cissia's%20Paizuri-fellatio%20animation/uncensored%20fix.mp4",
-            "file:///C:/Users/Admin/Documents/New%20folder/Media/[%E3%82%A2%E3%83%8B%E3%83%A1]/[%E3%82%A2%E3%83%8B%E3%83%A1]%20%E3%83%8B%E3%82%B3%E3%81%AE%E6%B0%B4%E7%9D%80%E3%83%91%E3%82%A4%E3%82%BA%E3%83%AA.mp4",
+            "file:///C:/Users/example/Videos/clip-one.mp4",
+            "file:///C:/Users/example/Documents/Example%20folder/Media/ExampleGroup/ExampleGroup_Animations_2025-08_Update/sample%20clip%20one%20two.mp4",
+            "file:///C:/Users/example/Videos/[ExampleGroup]%20Sample's%20clip%20animation/fix%20one.mp4",
+            "file:///C:/Users/example/Documents/Example%20folder/Media/[%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB]/[%E3%82%B5%E3%83%B3%E3%83%97%E3%83%AB]%20%E4%BE%8B%E3%81%AE%E5%8B%95%E7%94%BB.mp4",
         ];
         for u in urls {
             let s = classify(u).unwrap_or_else(|| panic!("unrecognized: {u}"));
@@ -3452,10 +3464,12 @@ mod tests {
 
     #[test]
     fn windows_file_urls_become_paths() {
-        let p = local_path("/C:/Users/Admin/Videos/EnomeSnake.mp4").unwrap();
+        // Invented path, same shape as #39's real one: `file:///` + a drive letter, which is
+        // what a Windows local link looks like after stripping the scheme.
+        let p = local_path("/C:/Users/example/Videos/clip-one.mp4").unwrap();
         assert_eq!(
             p.display().to_string(),
-            "C:/Users/Admin/Videos/EnomeSnake.mp4"
+            "C:/Users/example/Videos/clip-one.mp4"
         );
         let p = local_path("//nas/share/clip.mp4").unwrap();
         assert_eq!(p.display().to_string(), r"\\nas\share\clip.mp4");
