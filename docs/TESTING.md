@@ -15,10 +15,11 @@ cmd /c "cargo clippy --workspace --all-targets"
 cd apps\desktop
 cmd /c "npx svelte-check --tsconfig ./tsconfig.json --output human"   # must be 0 errors AND 0 warnings
 cmd /c "npm run build"
-node tools\char-audit.js                                              # encoding guard. No arguments = every tracked text file (measured: "121 file(s) audited"); naming files narrows it. Quote the count it printed, never a bare "CLEAN" - "CLEAN" over zero files read is a pass that was never earned
+node tools\char-audit.js                                              # encoding guard. No arguments = every tracked text file (measured: "121 file(s) audited" when this line was written, "128 file(s) audited / CLEAN" on the merged tree, tools/q6-char.log); naming files narrows it. Quote the count it printed, never a bare "CLEAN" - "CLEAN" over zero files read is a pass that was never earned
 node tools\lost-calls.js apps\desktop\src\components\ItemEditor.svelte <rev before> HEAD
 node tools\probe-guard-check.js                                         # the probe guard's own self-check (no vault, no exe, no window): quote the line it printed, "6/6 guard cases OK", same rule as char-audit - a guard check that ran zero cases is not a pass
 cmd /c "cargo test -p goon-core audit -- --nocapture"        # the privacy guard, with the coverage line it printed
+node tools\plan-refs.js                                              # citation drift (#80): every path:line claim in a markdown file is opened and judged in four counted states - definition-in-range, name-in-range, FAILED, NOT MEASURED - exiting 0/1/4 like tools/check-report.ps1. Quote all four counts, never a verdict. Measured on the merged tree: docs/plan = 17 definition-in-range, 16 name-in-range, 112 FAILED, 209 NOT MEASURED (exit 1), and checked against origin/main exactly 2 of those 112 are this branch's doing, the other 110 were already wrong. Naming the files your branch touched is the run a reviewer can act on: this branch's own text = 49 definition-in-range, 24 name-in-range, 0 FAILED, 111 NOT MEASURED (exit 4 - nothing failed, and every NOT MEASURED one is a citation carrying no symbol claim, or a basename four crates share). A bare :NNNN is not a citation to this tool: it names no file, so there is no claim it could check
 ```
 
 **The formatting gate is rustfmt over the files your change touched, not
@@ -1531,9 +1532,12 @@ the board's *In review* column is the current list.
         so a run could print `stored 3` while two of those cards were nameless. The dedup
         sentence (`ingest.rs:1862`) survived only as the `already` tally, which is why it was
         never listed. Three cases close it, and the default set is **29 cases, 0 failed, 2
-        `#[ignore]`d, 30.36 s, debug profile** (`cmd /c "cargo test -p goonflow-desktop --lib
-        bulkstore"`, 2026-12-14, `tools/q4-bulkstore.log`) — the two booru post-page cases
-        further down this item are the newest two in it.
+        `#[ignore]`d**, debug profile, 2026-12-14, `cmd /c "cargo test -p goonflow-desktop --lib
+        bulkstore"` — **30.36 s** warm (`tools/q4-bulkstore.log`) and **81.73 s** cold, re-measured
+        on the merged tree straight after `cargo clean -p goon-core -p goonflow-desktop`
+        (`tools/q6-bulkstore.log`); both numbers are the same 29 cases, and the cold one is the one
+        to quote beside a clippy run cleaned the same way. The two booru post-page cases further
+        down this item are the newest two in it.
         `a_stored_picture_with_no_tile_says_so_in_the_batch_report` seeds three items — a PNG
         that sniffs and will not decode, the same store with a tile already in place, and bytes
         that sniff as HEIF behind a `.png` name (the #46 shape: `storable_picture` sniffs, never
@@ -1637,11 +1641,12 @@ the board's *In review* column is the current list.
         tag, the tags and the title; `report.images_found` only **counted** the names it had read;
         and the only production caller of `remember_candidates` was `clip()` (`ingest.rs:2317`). So
         following the instruction left the item exactly as it was, refused `page` a second time. The
-        fix is one call beside `apply_meta` in `reenrich_item` (`ingest.rs:2719`) — **candidates
-        only**, no byte fetched, so #53's one-download-stays-a-deliberate-act rule and the polite
-        lanes (#15/#57) are untouched — and it is deliberately **not** lifted into `apply_meta`:
-        `f95_thread` fills `Meta.images` before it looks at `want_images` (`ingest.rs:1558`, early
-        return `:1561`) and `check_updates` calls with `want_images = false` (`ingest.rs:2456`), so
+        fix is one `remember_candidates` (`ingest.rs:2719`) beside `apply_meta` inside
+        `reenrich_item` — **candidates only**, no byte fetched, so #53's
+        one-download-stays-a-deliberate-act rule and the polite lanes (#15/#57) are untouched —
+        and it is deliberately **not** lifted into `apply_meta`: `f95_thread` (`ingest.rs:1537`)
+        fills `Meta.images` before it looks at `want_images` (`ingest.rs:1561`, early return
+        `:1562`), and `check_updates` (`ingest.rs:2389`) calls it with `want_images = false`, so
         a version sweep that was told not to want images would start writing candidate rows.
         `clip()` keeps its own call, and nothing double-remembers, because
         `db::remember_source_images` is `INSERT OR IGNORE` over `UNIQUE (item_id, url)`
@@ -1649,7 +1654,7 @@ the board's *In review* column is the current list.
 
         **The chain, end to end, with every request read off the socket**
         (`the_page_refusal_sentence_is_honoured_end_to_end_down_to_stored_bytes`): the press refuses
-        `page`; the app's own Re-fetch door (`re_enrich_items`, `lib.rs:2252`, the command
+        `page`; the app's own Re-fetch door (`re_enrich_items`, `src-tauri/src/lib.rs:2252`, the command
         `ingest::reenrich_item` serves) names both files and leaves them on the item with
         `stored_at` NULL; the next press calls the item applicable **for the first named file**;
         `store_selected` then refuses `host` with the host's own `http 403 Forbidden`, because the
@@ -1680,7 +1685,7 @@ the board's *In review* column is the current list.
         (`http.rs:94-112`): an HTTP proxy is handed the **whole target url in its request line**, so
         the real adapter runs while every socket stays on 127.0.0.1 — no DNS, no real host, nothing
         new built — and that route is already pinned by
-        `http::wiring_tests::vault_proxy_is_applied_to_clients` (`http.rs:301`). The one listener
+        `http::wiring_tests::vault_proxy_is_applied_to_clients` (`http.rs:302`). The one listener
         answers an f95 thread page naming two attachments (one via `data-src`, one via `data-url`, so
         both halves of `parse_f95_post_images`' fallback chain are exercised), `403` from the
         attachment host without a `Cookie` header and a PNG with it, and an e-hentai gallery grid
@@ -1696,7 +1701,7 @@ the board's *In review* column is the current list.
         is right about it.** `https://attachments.f95zone.to/2026-11-9000015_first.png` — the shape
         a real f95 attachment has — was not **content-shaped** at all under the old rule, so
         `placeholders_only` never ran on it: `file_link` needs a `?` after the extension
-        (`audit.rs:124-128`), the `thread` clause read `png` as the id (`audit.rs:135-141`),
+        (`audit.rs:124-128`), the `thread` clause (`audit.rs:135-141`) read `png` as the id,
         `numeric_file` wants an all-digit stem (`audit.rs:158-166`), and the address carries no
         `/images/` or `/upload/` (`audit.rs:142`). A real attachment url —
         `/2023-09-4812345_cover.png` — was therefore green, and the gate printed `0 not obviously
@@ -1749,18 +1754,34 @@ the board's *In review* column is the current list.
         product codes count as content now, not because the tree grew urls; one of the new matches,
         `ehgt.org/w/02/546/9000009-aaaaaaaaaa.webp`, moved from "a site link nobody would read as an
         item" to "content-shaped, and a placeholder", which is the honest place for it. Nothing was
-        added to the audit's exemption list to reach 0.
+        added to the audit's exemption list to reach 0. Merging `origin/main` added one tracked text
+        file (`tools/plan-refs.js`), and the same gate line on the merged tree is
+        `fixture audit: 125 tracked text files, 124 content-shaped urls, 0 not obviously fake`
+        (`tools/q6-audit.log`, debug profile, 2026-12-14) — **one more file, the same 124 urls,
+        still 0 flagged**, because a citation-checking tool's own text quotes `path:line` claims and
+        not urls. That tool is also why this item's and invariant 41's citations were re-checked:
+        **17 of them could not be checked as written** — the symbol quoted next to the number was
+        not the thing living at that number — and `tools/plan-refs.js` named all 17 together with
+        the line each symbol really lives on. Over its own default scope (`docs/plan`) the
+        same tool counts 17 definition-in-range, 16 name-in-range, **112 FAILED**, 209 NOT MEASURED
+        on this tip against 19 / 16 / 110 / 209 measured at `main` `342dcde`, and checked
+        citation-by-citation against `origin/main` the branch is answerable for exactly **two** of
+        them, both in `docs/plan/76-map.md` (lines 215 and 263) and both into `ingest.rs`:
+        `direct_media` (`ingest.rs:1917`) used to fall inside the cited 1776-1886, and
+        `store_bytes_in` (`ingest.rs:546`) used to fall inside the cited 515-545. The other 110
+        were already wrong on `origin/main`. No plan file is edited here — a plan document records
+        the state it surveyed — so those two are reported with the numbers they should carry.
 
         **The other shape that sentence had to hold.** An e-hentai Re-fetch remembers slideshow
-        **page** links, not file links (`eh_gallery` keeps `g.slides`, `ingest.rs:1183-1185`, because
-        the art url a page hands out carries a per-request host and keystamp), and `classify_item`
+        **page** links, not file links (`eh_gallery`, `ingest.rs:1146`, keeps `g.slides` `:1185`,
+        because the art url carries a per-request host and keystamp), and `classify_item`
         refused those with the same `page` sentence while the single-item Sources button stored
         exactly such a link through its `eh_is_show` branch. So the candidate step
         (`bulkstore.rs:249`) accepts a `/s/` candidate, and the fetch it hands it to is
         `ingest::fetch_one` (`ingest.rs:1768`) — the one-thing fetch pulled out of `store_picture`
         with its body unchanged, so the examination and the Sources button cannot disagree about what
-        a candidate is; `store_picture` (`ingest.rs:1886`) is now that report's shape over it, and
-        `run_work`'s picture branch calls the shared function directly (`bulkstore.rs:745`).
+        a candidate is; `store_picture` (`ingest.rs:1886`) is now that report's shape over it, so
+        `run_work` (`bulkstore.rs:708`) calls `fetch_one` from its picture branch (`:745`).
         `a_gallery_pages_candidate_stores_because_its_page_names_its_own_art` measures it: gallery
         page, slideshow page, the art that page named — three requests, page 2 never asked for, one
         stored, page 1 marked stored and page 2 still a candidate.
@@ -1775,10 +1796,10 @@ the board's *In review* column is the current list.
           the vault's own rows;
         * a post page classifies as `Mode::BooruId` (`ingest.rs:274-280` rule34,
           `ingest.rs:293-299` e621, `ingest.rs:354-362` for the site-pack hosts), and the door it
-          opens is the site's **metadata api** (`booru_dapi`, `ingest.rs:689-692`) — not the
+          opens is the site's **metadata api** (`booru_dapi`, `ingest.rs:678-692`) — not the
           "names its file" link path the old sentence pointed at. Nothing reaches `source_images`
-          either: `post_from_json` returns `Meta { tags, ..Default }` (`ingest.rs:726-729`), so
-          `remember_candidates` (`ingest.rs:2719`) is handed an empty list;
+          either: `post_from_json` (`ingest.rs:709`) returns `Meta { tags, ..Default }`
+          (`:726-729`), so `remember_candidates` (`ingest.rs:2719`) is handed an empty list;
         * what becomes of the bytes the api path fetched is decided by sniffing them
           (`store_bytes_in`, `ingest.rs:546-578`). A **picture** goes into the vault inside that
           same pass (`apply_meta` → `media::put_full_image`, `ingest.rs:2529`), so the next press
@@ -1786,7 +1807,7 @@ the board's *In review* column is the current list.
           asks for no bytes and the answer is `nothing to store` (`bulkstore.rs:1021`). A
           **video** yields one sentence, `video (video/webm) — kept as a link, not stored in the
           vault` (`ingest.rs:563-568`), which names no url: no media row, no candidate row, and
-          `video::video_source` reads `sources` and never `source_images` (`video.rs:43-46`). The
+          `video_source` (`video.rs:43-46`) reads `sources` and never `source_images`. The
           bytes are fetched and dropped, the link is kept nowhere, and every later press prints
           the same `page` refusal.
 
@@ -1811,10 +1832,10 @@ the board's *In review* column is the current list.
         in
         `ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`:
         real bytes (a PNG that sniffs, a webm that sniffs) through `store_bytes_in`, then
-        `apply_meta` and `remember_candidates` in `reenrich_item`'s own order (`ingest.rs:2700`,
-        `ingest.rs:2719`), then the real `bulkstore::classify_item` — `Already` with one media row
-        for the picture, `Refused { code: "page" }` with none for the video, and
-        `source_images_for` empty for **both** shapes.
+        `apply_meta` (`ingest.rs:2700`) and `remember_candidates` (`ingest.rs:2719`) in the order
+        `reenrich_item` (`ingest.rs:2600`) runs them, then the real `bulkstore::classify_item` —
+        `Already` with one media row for the picture, `Refused { code: "page" }` with none
+        for the video, and `source_images_for` empty for **both** shapes.
 
         **The sentence is per shape now, and it names only a door that was measured.** A
         `Mode::BooruId` source gets, byte for byte: `the source is a post page, not a file — this
@@ -1823,8 +1844,8 @@ the board's *In review* column is the current list.
         post page: add the video's own file link under Sources, which this button does store`. The
         second half is a measurement, not a promise:
         `the_same_post_page_becomes_storeable_when_a_source_names_the_video_file` puts the file's
-        own link on that same item through the door the Sources section uses (`add_source`,
-        `lib.rs:2326` → `db::insert_source`, `db.rs:1999`), `classify_item` answers
+        own link on that same item through the door the Sources section uses — `add_source`
+        (`src-tauri/src/lib.rs:2326`) → `db::insert_source` (`db.rs:1999`) — `classify_item` answers
         `Applicable(Action::Video)` on the spot, and the press stores 1 video with exactly one
         request (`asked` is that file url and nothing else), writes the `video` media row, and
         hands back the one note `stored, but no first-frame thumbnail …` (`video.rs:335`). The f95
@@ -1861,7 +1882,7 @@ the board's *In review* column is the current list.
         way. It now reads "add a working link under Sources; re-fetching metadata does not lift the
         mark", and `the_dead_refusal_names_the_door_that_lifts_the_mark_because_refetch_does_not`
         measures the no-op (the real Re-fetch reads the page, `images_found == 2`, the item is still
-        refused `dead`) and the door (`add_source`, `lib.rs:2326` → `db::insert_source`, which makes
+        refused `dead`) and the door (`add_source`, `src-tauri/src/lib.rs:2326` → `db::insert_source`, which makes
         it applicable). `local` promised "+ Images copies it into the vault", which is true of the
         door it names (`importer::import_image_files`, `importer.rs:429`: `fs::read` then
         `put_full_image`) but left out where those bytes land — **one new Gallery entry** for the

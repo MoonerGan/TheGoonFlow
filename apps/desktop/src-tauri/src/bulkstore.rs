@@ -184,7 +184,7 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
                 // (`insert_source` writes the schema's default of 0, `db.rs:1999`, and no
                 // path UPDATEs the column), so a re-fetch over a dead source leaves the
                 // item refused the same way. The door that does work is the Sources one:
-                // `add_source` (`lib.rs:2326`) → `db::insert_source`, whose new row is
+                // `add_source` (`src-tauri/src/lib.rs:2326`) → `db::insert_source`, whose new row is
                 // live. Pinned by `the_dead_refusal_names_the_door_that_lifts_the_mark_
                 // because_refetch_does_not`.
                 "every source for this item is marked dead — add a working link under Sources; \
@@ -239,11 +239,11 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     //
     // A candidate may also be an e-hentai **slideshow page** (`/s/…`), because that
     // is what an e-hentai item's candidate list actually holds: `eh_gallery` keeps
-    // `g.slides` (`ingest.rs:1183`) since the art url the page hands out carries a
+    // `g.slides` (`ingest.rs:1185`) since the art url the page hands out carries a
     // per-request host and keystamp and is not worth remembering. Refusing those
     // would be the `page` sentence lying in a second costume — that door's own
     // button stores such a link today, through the `eh_is_show` branch of
-    // `ingest::fetch_one` (`ingest.rs:1815`), which is the fetch this action runs.
+    // `ingest::fetch_one` (`ingest.rs:1768`, branch at `:1815`), the fetch this action runs.
     if let Some(c) = candidates.iter().find(|c| {
         c.stored_at.is_none()
             && (ingest::media_ext(&c.url) == Some("image") || ingest::eh_is_show(&c.url))
@@ -303,9 +303,9 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     //
     // The sentence is a **direction**, and both halves of it exist:
     //
-    // * "Re-fetch metadata names its file" — `re_enrich_items` (`lib.rs:2252`) →
+    // * "Re-fetch metadata names its file" — `re_enrich_items` (`src-tauri/src/lib.rs:2252`) →
     //   `ingest::reenrich_item`, which now hands the names it read to
-    //   `remember_candidates` next to `apply_meta` (`ingest.rs:2719`), so the page's
+    //   `remember_candidates` (`ingest.rs:2719`), next to `apply_meta`, so the page's
     //   files land in `source_images` as candidates with `stored_at` NULL. Before
     //   that call this sentence was a no-op, measured: the case named in TESTING item
     //   54 failed with `left: []` where the two named files should have been, and the
@@ -342,7 +342,7 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
         //
         // So the copy for this shape states what the api door is, states the one thing
         // that is always true of a video, and names the door that actually works —
-        // `add_source` (`lib.rs:2326`) with the file's own link, which makes the item
+        // `add_source` (`src-tauri/src/lib.rs:2326`) with the file's own link, which makes the item
         // `Applicable(Action::Video)` and stores it
         // (`the_same_post_page_becomes_storeable_when_a_source_names_the_video_file`). The
         // user has to copy that link out of a browser, because nothing in this app ever
@@ -498,14 +498,14 @@ impl<'a> Examination<'a> {
     ///
     /// Both checks happen **inside** the hold, in one order: is the vault still open, then
     /// is the run cancelled. That order is what makes the two events nameable.
-    /// `lock_core`/`nuke_core` need this same mutex to close the vault (`lib.rs:320` and
-    /// `lib.rs:827`), so while a hold is running they cannot act; the instant they do act is
-    /// the gap this loop leaves, and the next hold then sees `opened == None` and says so. A
-    /// cancelled flag is only read when the vault is open at that same instant, which means Stop was
-    /// pressed — the one honest reading available, because `lock_core` calls
-    /// `jobs.cancel_all()` *before* it can reach the mutex, so a Lock that is still on its
-    /// way shows up as `Stopped` one instant before its close shows up as `VaultClosed`.
-    /// Nothing is fetched in either case, which is the part that has to be true.
+    /// `lock_core` (`src-tauri/src/lib.rs:320`) and `nuke_core` (`src-tauri/src/lib.rs:827`) need
+    /// this same mutex to close the vault, so while a hold is running they cannot act; the instant
+    /// they do act is the gap this loop leaves, and the next hold then sees `opened == None` and
+    /// says so. A cancelled flag is only read when the vault is open at that same instant, which
+    /// means Stop was pressed — the one honest reading available, because `lock_core` calls
+    /// `jobs.cancel_all()` *before* it can reach the mutex, so a Lock that is still on its way
+    /// shows up as `Stopped` one instant before its close shows up as `VaultClosed`. Nothing is
+    /// fetched in either case, which is the part that has to be true.
     pub fn next_hold(&mut self) -> Option<Result<(), Interrupted>> {
         if self.rest.is_empty() {
             return None;
@@ -1447,7 +1447,7 @@ mod tests {
         host.asked.lock().unwrap().clone()
     }
 
-    /// The door the `page` sentence names. `re_enrich_items` (`lib.rs:2252`) calls
+    /// The door the `page` sentence names. `re_enrich_items` (`src-tauri/src/lib.rs:2252`) calls
     /// `ingest::reenrich_item` per item, which is exactly what this does.
     async fn refetch(core: &Core, id: &str) -> ingest::EnrichReport {
         let job = core
@@ -1780,7 +1780,7 @@ mod tests {
 
     /// Chunk 1: the vault closes in the gap between holds — the Lock/Nuke case. `opened =
     /// None` is exactly what `lock_core` does to the shared state under this same mutex
-    /// (`lib.rs:320-327`), and the house test for the same race drives it the same way
+    /// (`src-tauri/src/lib.rs:320-327`), and the house test for the same race drives it the same way
     /// (`ingest::tests::clip_gives_up_when_the_vault_locks_while_it_waits`, `ingest.rs:4019`).
     /// The report has to say the selection was **not** examined, name how far the pass
     #[test]
@@ -2534,7 +2534,7 @@ mod tests {
             put_thumb_row(conn, "b-tiled");
             // The other arm of the picture path's sentence: a type this build can name
             // and cannot decode. `media::detect_mime` calls these bytes `image/heif`
-            // (`media.rs:36`) and `media::thumbnailable` refuses it (`media.rs:119`,
+            // (`media.rs:36`) and `media::thumbnailable` refuses it (`media.rs:116`,
             // pinned at `media.rs:1293`). Two different notes from two different arms of
             // the same `match`, and both have to survive the batch.
             mk(
@@ -2600,10 +2600,10 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// The same for the video path's sentence (`video::finish_store`, `video.rs:334`):
-    /// the clip is in the vault, the first frame is not, and a batch that printed
-    /// `stored 1` about a card the grid cannot draw would be reporting a half-success
-    /// as a whole one.
+    /// The same for the video path's sentence (`video::finish_store`, `video.rs:281`,
+    /// the note at `:334`): the clip is in the vault, the first frame is not, and a
+    /// batch that printed `stored 1` about a card the grid cannot draw would be
+    /// reporting a half-success as a whole one.
     #[tokio::test]
     async fn a_stored_video_with_no_first_frame_says_so_in_the_batch_report() {
         let (core, tmp) = crate::scratch_core("bulk-note-thumb", true);
@@ -3325,11 +3325,12 @@ mod tests {
 
     /// The other page shape the `page` sentence has to hold for: an e-hentai gallery.
     /// What its Re-fetch remembers are slideshow **page** links, not file links
-    /// (`eh_gallery` keeps `g.slides`, `ingest.rs:1180-1182`, because the art url the
-    /// page hands out is per-request and worthless to keep). Refusing those is the
-    /// same lie in a different costume: the Sources button stores exactly such a link
-    /// today, through `fetch_one`'s `eh_is_show` branch (`ingest.rs:1815`), so Store
-    /// selected has to accept what that door accepts.
+    /// (`eh_gallery`, `ingest.rs:1146`, keeps `g.slides` `:1185`, because the
+    /// art url the page hands out is per-request and worthless to keep). Refusing those
+    /// is the same lie in a different costume: the Sources button stores exactly such a
+    /// link today, through the `eh_is_show` branch of `ingest::fetch_one`
+    /// (`ingest.rs:1768`, branch at `:1815`), so Store selected has to accept what that
+    /// door accepts.
     #[tokio::test]
     async fn a_gallery_pages_candidate_stores_because_its_page_names_its_own_art() {
         let (core, tmp) = crate::scratch_core("bulk-refetch-gallery", true);
@@ -3489,7 +3490,7 @@ mod tests {
     /// the first half was a no-op — `reenrich_item` never writes `sources.dead`, and no
     /// path in this app does (the only writer of that column in the tree is this
     /// module's own `kill_sources` helper). What does lift the mark is the Sources door:
-    /// `add_source` (`lib.rs:2326`) → `db::insert_source` (`db.rs:1999`), whose new row
+    /// `add_source` (`src-tauri/src/lib.rs:2326`) → `db::insert_source` (`db.rs:1999`), whose new row
     /// takes the schema's `dead` default of 0. The sentence now names that door and
     /// nothing else, and this case pins both halves.
     #[tokio::test]
@@ -3694,10 +3695,10 @@ mod tests {
     /// `page` to `Applicable(Video)` and bytes arrive.
     ///
     /// Why a candidate would not have been enough, and why this is the whole gap:
-    /// `video::video_source` reads `sources` and never `source_images`
-    /// (`video.rs:43-46`), and a booru re-fetch never records the post's own file at all
-    /// — `post_from_json` builds `Meta { tags, ..Default }` and leaves `Meta.images`
-    /// empty (`ingest.rs:726-729`), so `remember_candidates` has nothing to write. The
+    /// `video_source` (`video.rs:43-46`) reads `sources` and never `source_images`, and a
+    /// booru re-fetch never records the post's own file at all — `post_from_json`
+    /// (`ingest.rs:709`) builds `Meta { tags, ..Default }` and leaves `Meta.images` empty
+    /// (`:726-729`), so `remember_candidates` has nothing to write. The
     /// only thing the api path ever produces for a video post is the sentence
     /// `video (video/webm) — kept as a link, not stored in the vault`
     /// (`ingest.rs:563-568`), and that sentence names no url. So the url has to come
@@ -3736,7 +3737,7 @@ mod tests {
             );
         }
 
-        // The door: Sources → add the file's own link. `add_source` (`lib.rs:2326`) is
+        // The door: Sources → add the file's own link. `add_source` (`src-tauri/src/lib.rs:2326`) is
         // `db::insert_source`, which is exactly what this calls.
         {
             let inner = core.inner.lock().unwrap();

@@ -1255,8 +1255,8 @@ tools/
     `report.images_found` only *counted* the names the page had listed, and the only production
     caller of `remember_candidates` was `clip()` — so the case written before the fix measured an
     empty candidate list and the next press printed the same refusal. Re-fetch now hands its names
-    to `remember_candidates` beside `apply_meta` (`ingest.rs:2719`) as **candidates only**: no byte
-    is fetched there, which is what keeps #53's one-download-stays-a-deliberate-act rule and the
+    to `remember_candidates` (`ingest.rs:2719`) beside `apply_meta` as **candidates only**: no
+    byte is fetched there, which keeps #53's one-download-stays-a-deliberate-act rule and the
     polite lanes (#15/#57) untouched. It is deliberately **not** lifted into `apply_meta`, because
     a version sweep asks for no images (`fetch_meta_with(..., false)` from `check_updates`,
     `ingest.rs:2456`) and would otherwise write candidate rows for pages it was told not to read
@@ -1267,7 +1267,7 @@ tools/
     disagree about what a candidate is — which is also why an e-hentai `/s/` slideshow candidate
     reads as **applicable** instead of `page`: that page names its own art and the shared fetch
     stores it, and a gallery's candidates are its slideshow page links for the same reason
-    (`eh_gallery` keeps `g.slides`, `ingest.rs:1183-1185`). The sentences that failed the same
+    (`eh_gallery`, `ingest.rs:1146`, keeps `g.slides` `:1185`). The sentences that failed the
     audit now name a door that works: `dead` no longer offers a re-fetch, because nothing in this
     app ever clears `sources.dead` and the Sources door's `db::insert_source` row (`db.rs:1999`) is
     live; the local-picture sentence says the importer's copy lands **as its own entry**
@@ -1296,15 +1296,15 @@ tools/
     danbooru-family **post page** reaches its file only through the site's metadata api
     (`ingest::classify` answers `Mode::BooruId`, `fetch_meta_with`'s `BooruId` arms,
     `ingest.rs:601-641`), and for that shape the old promise was a lie: a post names exactly
-    **one** file, `post_from_json` keeps `Meta { tags, ..Default }` and records no candidate
-    (`ingest.rs:726-729`), and what becomes of the bytes is decided by sniffing them
+    **one** file, `post_from_json` (`ingest.rs:709`) keeps `Meta { tags, ..Default }` and
+    records no candidate (`:726-729`), and what becomes of the bytes is decided by sniffing them
     (`store_bytes_in`, `ingest.rs:546-578`) — a picture lands in the vault inside that same pass,
     so the next press answers `already`, while a video yields one sentence
     (`video (video/webm) — kept as a link, not stored in the vault`, `ingest.rs:563-568`), no
-    media row, and its url kept nowhere: `video::video_source` reads `sources` and never
-    `source_images` (`video.rs:43-46`). The post-page sentence therefore states the api door,
+    media row, and its url kept nowhere: `video_source` (`video.rs:43-46`) reads `sources` and
+    never `source_images`. The post-page sentence therefore states the api door,
     states what a video means, and names the one door that does store it — the file's own link
-    added under Sources (`add_source`, `lib.rs:2326`), measured flipping the same item from
+    added under Sources (`add_source`, `src-tauri/src/lib.rs:2326`), measured flipping the same item from
     `page` to `Applicable(Action::Video)` and fetching it in one request. That is a copy change
     over a measured split, not page-to-file resolution: **a booru post page whose file is a video
     cannot be stored by this app as it stands**, and closing that would mean recording the post's
