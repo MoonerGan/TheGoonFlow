@@ -37,12 +37,42 @@ public class Win {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int idx);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   public delegate bool EnumProc(IntPtr h, IntPtr l);
+  public struct RECT { public int Left, Top, Right, Bottom; }
   public const uint UP = 2;
+  public const int GWL_EXSTYLE = -20;
+  public const int WS_EX_TOOLWINDOW = 0x00000080, WS_EX_TRANSPARENT = 0x00000020, WS_EX_LAYERED = 0x00080000;
   public static void Tap() {
     keybd_event(0x11, 0, 0, IntPtr.Zero); keybd_event(0x12, 0, 0, IntPtr.Zero);
     keybd_event(0x4C, 0, 0, IntPtr.Zero);
     keybd_event(0x4C, 0, UP, IntPtr.Zero); keybd_event(0x12, 0, UP, IntPtr.Zero); keybd_event(0x11, 0, UP, IntPtr.Zero);
+  }
+
+  // "Visible" here means "something a person could see": visible, a non-zero
+  // rectangle, and not a tool window. The measured reason this is needed is in
+  // tools\close-exit-test.ps1 - the single-instance plumbing window
+  // (`dev.goonflow.desktop-siw`, class `dev.goonflow.desktop-sic`, 16x16 at (0,0),
+  // tool window + click-through + layered) keeps WS_VISIBLE while the app is hidden
+  // and paints nothing, so counting it made this test impossible to pass. Excluded
+  // windows are printed with their reason rather than dropped.
+  public static bool Presentable(IntPtr h) {
+    if (!IsWindowVisible(h)) return false;
+    if ((GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return false;
+    RECT r;
+    if (!GetWindowRect(h, out r)) return false;
+    return (r.Right - r.Left) > 0 && (r.Bottom - r.Top) > 0;
+  }
+  static string WhySkipped(IntPtr h) {
+    int ex = GetWindowLongW(h, GWL_EXSTYLE);
+    RECT r; GetWindowRect(h, out r);
+    var p = new List<string>();
+    if ((ex & WS_EX_TOOLWINDOW) != 0) p.Add("tool window");
+    if ((ex & WS_EX_TRANSPARENT) != 0) p.Add("click-through");
+    if ((ex & WS_EX_LAYERED) != 0) p.Add("layered");
+    p.Add((r.Right - r.Left) + "x" + (r.Bottom - r.Top) + " at (" + r.Left + "," + r.Top + ")");
+    return string.Join(", ", p.ToArray());
   }
   public static List<string> TitledWindows(uint target) {
     var list = new List<string>();
@@ -51,7 +81,12 @@ public class Win {
       if (pid == target) {
         var sb = new StringBuilder(256);
         int n = GetWindowTextW(h, sb, 256);
-        if (n > 0) list.Add((IsWindowVisible(h) ? "VIS " : "HID ") + sb.ToString(0, n));
+        if (n > 0) {
+          if (IsWindowVisible(h) && !Presentable(h))
+            list.Add("SKIP " + sb.ToString(0, n) + " [" + WhySkipped(h) + "]");
+          else
+            list.Add((IsWindowVisible(h) ? "VIS " : "HID ") + sb.ToString(0, n));
+        }
       }
       return true;
     }, IntPtr.Zero);
@@ -61,8 +96,8 @@ public class Win {
 "@
 
 function Visible([int]$procId) {
-  # titled windows of this process that are actually visible. ($procId, not $pid:
-  # $PID is an automatic read-only variable in PowerShell.)
+  # titled windows of this process that a person could actually see: Presentable()
+  # above. ($procId, not $pid: $PID is an automatic read-only variable in PowerShell.)
   @([Win]::TitledWindows($procId) | Where-Object { $_.StartsWith('VIS ') }).Count
 }
 

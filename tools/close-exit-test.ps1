@@ -38,9 +38,49 @@ public class Win2 {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int idx);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   public delegate bool EnumProc(IntPtr h, IntPtr l);
+  public struct RECT { public int Left, Top, Right, Bottom; }
   public const uint UP = 2, WM_CLOSE = 0x10;
+  public const int GWL_EXSTYLE = -20;
+  public const int WS_EX_TOOLWINDOW = 0x00000080, WS_EX_TRANSPARENT = 0x00000020, WS_EX_LAYERED = 0x00080000;
+
+  // What "a window the user can see" means, and why it needs a rule at all.
+  // Measured 2026-12-14 on the release build: a Tauri app that uses the single
+  // instance plugin always keeps one plumbing window alive - title
+  // `dev.goonflow.desktop-siw`, class `dev.goonflow.desktop-sic`, 16x16 at (0,0),
+  // WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED - and it keeps WS_VISIBLE
+  // when the panic hotkey hides the app. The app window itself does hide (`Flow`
+  // visible=True, then False, then True again), so a check that called that helper
+  // "a visible titled window" could never pass on any build of this app. It was
+  // measuring plumbing, not what a person can see. The helper also paints nothing:
+  // the 16x16 patch of screen it covers is byte-identical with the app hidden and
+  // with the app closed (all 256 pixels FF000000).
+  //
+  // So a window only counts when it is visible, has a non-zero rectangle, and is not
+  // a tool window. A tool window cannot appear in the taskbar or the alt-tab list.
+  // Every excluded window is still printed, with the reason, so nothing disappears
+  // from the report silently.
+  public static bool Presentable(IntPtr h) {
+    if (!IsWindowVisible(h)) return false;
+    if ((GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return false;
+    RECT r;
+    if (!GetWindowRect(h, out r)) return false;
+    return (r.Right - r.Left) > 0 && (r.Bottom - r.Top) > 0;
+  }
+  static string WhySkipped(IntPtr h) {
+    int ex = GetWindowLongW(h, GWL_EXSTYLE);
+    RECT r; GetWindowRect(h, out r);
+    var p = new List<string>();
+    if ((ex & WS_EX_TOOLWINDOW) != 0) p.Add("tool window: not in the taskbar or alt-tab");
+    if ((ex & WS_EX_TRANSPARENT) != 0) p.Add("click-through");
+    if ((ex & WS_EX_LAYERED) != 0) p.Add("layered");
+    p.Add((r.Right - r.Left) + "x" + (r.Bottom - r.Top) + " at (" + r.Left + "," + r.Top + ")");
+    return string.Join(", ", p.ToArray());
+  }
   public static void TapPanic() {
     keybd_event(0x11, 0, 0, IntPtr.Zero); keybd_event(0x12, 0, 0, IntPtr.Zero);
     keybd_event(0x4C, 0, 0, IntPtr.Zero);
@@ -58,6 +98,18 @@ public class Win2 {
     }, IntPtr.Zero);
     return list;
   }
+  public static List<IntPtr> PresentableTitled(uint target) {
+    var list = new List<IntPtr>();
+    EnumWindows((h, l) => {
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      if (pid == target && Presentable(h)) {
+        var sb = new StringBuilder(256);
+        if (GetWindowTextW(h, sb, 256) > 0) list.Add(h);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return list;
+  }
   public static string Describe(uint target) {
     var parts = new List<string>();
     EnumWindows((h, l) => {
@@ -65,7 +117,12 @@ public class Win2 {
       if (pid == target) {
         var sb = new StringBuilder(256);
         int n = GetWindowTextW(h, sb, 256);
-        if (n > 0) parts.Add((IsWindowVisible(h) ? "VIS " : "HID ") + sb.ToString(0, n));
+        if (n > 0) {
+          if (IsWindowVisible(h) && !Presentable(h))
+            parts.Add("SKIP " + sb.ToString(0, n) + " [" + WhySkipped(h) + "]");
+          else
+            parts.Add((IsWindowVisible(h) ? "VIS " : "HID ") + sb.ToString(0, n));
+        }
       }
       return true;
     }, IntPtr.Zero);
@@ -105,10 +162,17 @@ $p = StartOne
 "Q1  launched pid $($p.Id)"
 "    windows      : $([Win2]::Describe($p.Id))"
 $wins = [Win2]::Titled($p.Id)
+$app = [Win2]::PresentableTitled($p.Id)
 if ($wins.Count -eq 0) { "    NO titled window - test inconclusive"; Stop-Process -Id $p.Id -Force }
+elseif ($app.Count -eq 0) {
+  "    NOT MEASURED: no presentable titled window to close - every titled window of this process is plumbing"
+  Stop-Process -Id $p.Id -Force
+}
 else {
-  [void][Win2]::SendMessageW($wins[0], [Win2]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
-  "    WM_CLOSE sent to hwnd $($wins[0])"
+  # close the window the user can see, never a plumbing window: WM_CLOSE to the
+  # single-instance helper would not exit the app and Q1 would read as a false fail
+  [void][Win2]::SendMessageW($app[0], [Win2]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
+  "    WM_CLOSE sent to hwnd $($app[0]) (presentable titled windows: $($app.Count) of $($wins.Count) titled)"
   Start-Sleep -Seconds 4
   $alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
   "Q1  after close  : process $(if ($alive) { 'STILL RUNNING (pid ' + $p.Id + ')' } else { 'gone' })"
@@ -127,8 +191,10 @@ $afterTap = [Win2]::Describe($p.Id)
 "    after tap    : $afterTap"
 $alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
 "Q2  after hide   : process $(if ($alive) { 'STILL RUNNING (pid ' + $p.Id + ')' } else { 'gone' })"
-# hiding counts only if the process is alive AND none of its titled windows is visible;
-# a window that stayed visible while the process survived is a fail, not a pass.
+# hiding counts only if the process is alive AND no window the user could see is left
+# visible; a window that stayed visible while the process survived is a fail, not a
+# pass. The rule behind "could see" is Presentable() above - it is what made this
+# check able to pass at all, and the excluded windows are named in the line above.
 $hidden = ($alive -and ($afterTap -notmatch 'VIS '))
 $verdicts['Q2'] = if (-not $alive) { 'fail' } elseif ($hidden) { 'pass' } else { 'fail' }
 "Q2  verdict      : $(if ($verdicts.Q2 -eq 'pass') { 'pass - panic tap hid the window and the process survived' } else { 'fail - expected: process alive with no visible titled window' })"

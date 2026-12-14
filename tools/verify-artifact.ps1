@@ -39,12 +39,15 @@ if (-not (Test-Path $exe)) {
 
 "=== 0. the exe must carry its own UI (no vite dev server) ==="
 & 'C:\Source\TheGoonFlow\tools\webview-embedded-test.ps1' 2>&1 | Out-String -Width 200
-if ($LASTEXITCODE -ne 0) {
+if ($LASTEXITCODE -eq 1) {
   Report 'step 0 embedded UI' 'fail' 'the window is not served from the exe - do not hand this exe over'
   ChecksLine
   exit 1
 }
-Report 'step 0 embedded UI' 'pass' 'the window comes from tauri.localhost, not a dev server'
+# exit 4 means the child refused because a GoonFlow instance it did not start is already
+# up. That is neither a pass nor a fail, so it counts as the third state rather than
+# aborting the whole verification.
+Report 'step 0 embedded UI' (StateOfChild $LASTEXITCODE) "webview-embedded-test.ps1 exit $LASTEXITCODE"
 
 "=== 1. smoke on the release exe (window find + companion handshake) ==="
 & 'C:\Source\TheGoonFlow\tools\smoke-release.ps1' 2>&1 | Out-String -Width 200
@@ -59,48 +62,77 @@ $sandbox = Join-Path $env:TEMP 'goon-panic-sandbox'
 New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
 Copy-Item $exe (Join-Path $sandbox 'GoonFlow.exe') -Force
 Remove-Item (Join-Path $sandbox 'flow.cfg') -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath (Join-Path $sandbox 'GoonFlow.exe')
-$cfg = $null
-for ($i = 0; $i -lt 20 -and -not $cfg; $i++) {
+# Only processes this script started are ever stopped, and they are found by pid.
+# This block used to end with `Get-Process GoonFlow | Stop-Process -Force`, which stops
+# GoonFlow *by image name*: it would close the operator's own instance, including one
+# in the middle of a field round. tools\probe-guard.js exists because no check may buy a
+# green reading by closing a process it did not open, so the rule is enforced here too -
+# anything still running that was not started here is named by pid and path and left alone.
+$script:mine = @()
+function Stop-Mine() {
+  foreach ($i in $script:mine) { Stop-Process -Id $i -Force -ErrorAction SilentlyContinue }
+  $script:mine = @()
   Start-Sleep -Seconds 2
-  $f = Join-Path $sandbox 'flow.cfg'
-  if (Test-Path $f) {
-    $o = @{}
-    foreach ($l in [System.IO.File]::ReadAllLines($f)) {
-      # $j, not $i: the original copied the outer retry counter into the value slice, so
-      # a flow.cfg found on the 6th wait parsed every value six characters off. The
-      # port it then asked was garbage, and the step still went green - which is the
-      # whole #80 pattern in one character.
-      $j = $l.IndexOf('='); if ($j -gt 0) { $o[$l.Substring(0, $j)] = $l.Substring($j + 1) }
-    }
-    $cfg = $o
-  }
 }
-if (-not $cfg) {
-  # This used to print a sentence and go green. The API half of this step has never
-  # run in that case, so it is reported as what it is.
-  Report 'step 3a companion API (scratch copy)' 'not-measured' 'no flow.cfg appeared within 40 s, so there was no companion port to ask'
+function Report-Leftovers($label) {
+  $all = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
+  $other = @($all | Where-Object { $script:mine -notcontains $_.Id })
+  $names = @($other | ForEach-Object {
+    # A process that is on its way out has no readable Path, so say which of the two it
+    # is instead of printing a bare "(path not readable)" that reads like a permissions bug.
+    $where = try { if ($_.Path) { '(' + $_.Path + ')' } else { '(path not reported)' } }
+    catch { '(already exiting - path not readable)' }
+    "$($_.Id) $where"
+  })
+  $who = if ($script:mine.Count) { 'started here: ' + ($script:mine -join ', ') } else { 'started here: none' }
+  $rest = if ($names.Count) { 'not started here: ' + ($names -join ', ') + ' - left alone' } else { 'no other GoonFlow process' }
+  "  $label - $who / $rest"
+}
+
+$p3 = Start-Process -FilePath (Join-Path $sandbox 'GoonFlow.exe') -PassThru
+$script:mine += $p3.Id
+# The companion port is taken the way tools\smoke-release.ps1 takes it: the loopback
+# listener owned by the pid this script started. The old code waited for a flow.cfg
+# holding `api_port`, and that can never appear - flow.cfg is the JSON library pointer
+# the app writes when a folder is chosen ({version, volume_label, drive_hint,
+# path_on_volume}) and it has never carried a port. Step 3a therefore reported
+# NOT MEASURED on every build, forever, with nothing to explain. There is a measurement
+# now. The copy still has no flow.cfg beside it, which is the safe condition: no library
+# folder is attached, so this run cannot read anyone's vault.
+$port = $null
+for ($i = 0; $i -lt 15 -and -not $port; $i++) {
+  Start-Sleep -Seconds 2
+  if (-not (Get-Process -Id $p3.Id -ErrorAction SilentlyContinue)) { break }
+  $conns = @(Get-NetTCPConnection -OwningProcess $p3.Id -State Listen -ErrorAction SilentlyContinue |
+             Where-Object { $_.LocalAddress -eq '127.0.0.1' })
+  if ($conns) { $port = ($conns | Select-Object -First 1).LocalPort }
+}
+if (-not $port) {
+  Report 'step 3a companion API (scratch copy)' 'not-measured' "pid $($p3.Id) opened no 127.0.0.1 listener within 30 s, so there was no companion port to ask"
 }
 else {
-  "scratch companion port = $($cfg.api_port)"
-  $hs = curl.exe -s --max-time 5 "http://127.0.0.1:$($cfg.api_port)/api/handshake"
+  "scratch companion port = $port (pid $($p3.Id), no flow.cfg beside the copy - no library folder attached)"
+  $hs = curl.exe -s --max-time 5 "http://127.0.0.1:$port/api/handshake"
   "scratch handshake: $hs"
   if ($hs -match 'TheGoonFlow' -and $hs -match '"locked"\s*:\s*true') {
-    Report 'step 3a companion API (scratch copy)' 'pass' 'handshake names the app and reports the vault locked'
+    Report 'step 3a companion API (scratch copy)' 'pass' 'handshake names the app and reports the vault locked, with no library folder attached'
   }
   else {
     Report 'step 3a companion API (scratch copy)' 'fail' 'the scratch instance answered no handshake, or answered it with the vault unlocked'
   }
 }
-Get-Process GoonFlow -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 2
+Stop-Mine
+Report-Leftovers 'after 3a'
 # The haptics half runs on the copy in the sandbox, not on target\release: that is what
 # this step has always claimed to do. It is done after the instance above is stopped,
 # because the panic key is a global hotkey and tapping it in a session this script did
 # not open would hide someone else's window.
 & 'C:\Source\TheGoonFlow\tools\panic-tap-test.ps1' -Exe (Join-Path $sandbox 'GoonFlow.exe') 2>&1 | Out-String -Width 200
 Report 'step 3b panic tap' (StateOfChild $LASTEXITCODE) "panic-tap-test.ps1 exit $LASTEXITCODE"
-Get-Process GoonFlow -ErrorAction SilentlyContinue | Stop-Process -Force
+# Nothing is stopped here on purpose: panic-tap-test.ps1 stops the instance it opened, by
+# pid. Whatever is still running is named in the next line and left alone, because
+# stopping GoonFlow by image name is exactly how a verifier hides a stranger's session.
+Report-Leftovers 'after 3b'
 Start-Sleep -Seconds 2
 "processes left = $((Get-Process GoonFlow -ErrorAction SilentlyContinue | Measure-Object).Count)"
 

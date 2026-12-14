@@ -26,8 +26,16 @@ foreach ($p in 9223..9243) {
 if (-not $port) { "FAIL: no free loopback port to probe on"; exit 1 }
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
 
-Get-Process GoonFlow -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 500
+# No GoonFlow is stopped here by image name. This test starts its own copy of the release
+# exe with a DevTools port open, and it used to begin by killing every GoonFlow on the box
+# - which would end the operator's own session, possibly one in the middle of a field
+# round. If an instance is already up, this refuses and says so (exit 4, the house code
+# for "not measured"), the way tools\smoke-release.ps1 and tools\panic-tap-test.ps1 do.
+$foreign = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
+if ($foreign.Count) {
+    "NOT MEASURED: GoonFlow already running (pid $($foreign.Id -join ', ')) - this test opens its own copy with a DevTools port and must not stop a session it did not open. Close that instance first."
+    exit 4
+}
 $p = Start-Process -FilePath $exe -PassThru -NoNewWindow
 
 $page = $null
@@ -40,7 +48,7 @@ for ($i = 0; $i -lt 30 -and -not $page; $i++) {
     } catch { }
 }
 
-Get-Process GoonFlow -ErrorAction SilentlyContinue | Stop-Process -Force
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue   # only the copy started above
 Start-Sleep -Milliseconds 800
 Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
 
