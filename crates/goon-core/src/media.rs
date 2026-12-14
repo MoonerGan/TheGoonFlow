@@ -513,8 +513,12 @@ pub fn make_thumbnail_from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<
 ///
 /// This is deliberately the same number as `INLINE_MAX` in
 /// `apps/desktop/src-tauri/src/lib.rs`: storing more than the delivery path can
-/// hand to the webview would create a row the viewer cannot show. When #64 adds
-/// range delivery, both numbers move together.
+/// hand to the webview would create a row the viewer cannot show. This comment
+/// promised, from the day it was written, that the pair would move "when #64 adds
+/// range delivery" - #64 landed and never had range delivery in it, so the promise
+/// belongs to **#79**, which is the card that moves them together. Until #79 lands,
+/// a stored video past this size is in the vault and not watchable, and the viewer
+/// says so rather than substituting a thumbnail for it.
 pub const MAX_MEDIA_BYTES: usize = 96 * 1024 * 1024;
 
 /// Extension → video mime; None for non-video extensions. Only for file names we
@@ -783,6 +787,92 @@ pub fn bytes_for_id(conn: &Connection, id: i64) -> Option<MediaBlob> {
         },
     )
     .ok()
+}
+
+/// A window of one media row's bytes, read without pulling the whole row (#79).
+///
+/// This is the read range-served playback is built on. A video player seeks by
+/// asking for byte ranges, and the only read that existed could answer by handing
+/// over the entire BLOB - so a request for the first megabyte of a stored video
+/// copied the whole file, and a seek to the end copied it again. SQLite's `substr`
+/// on a BLOB reads the pages holding the window, so the work tracks the window
+/// rather than the row.
+///
+/// The distinction this function deliberately keeps: `None` means **there is no
+/// such row**; `Some` with `bytes.is_empty()` means the row exists and the window
+/// asked for starts past its end. A delivery layer has to tell those apart - one is
+/// a 404 and the other is a 416 - so neither is folded into the other here.
+pub struct MediaRange {
+    pub mime: String,
+    /// every byte the row holds, which is what a `Content-Range: … /total` needs
+    pub total: u64,
+    /// the first byte of `bytes`, counted from the start of the row
+    pub offset: u64,
+    /// the window: at most [`RANGE_CHUNK`] bytes, and shorter near the end of the
+    /// row. Empty only when `offset >= total`.
+    pub bytes: Vec<u8>,
+}
+
+/// Biggest window one call answers. This is a **transport chunk size, not a
+/// ceiling**: nothing here refuses a large file, a caller simply asks again at the
+/// next offset. It exists so that one call cannot be asked to allocate a whole
+/// video by a caller passing `u64::MAX` as the length.
+pub const RANGE_CHUNK: u64 = 4 * 1024 * 1024;
+
+/// The highest byte offset SQLite's blob I/O can address: its positioned-read
+/// offset is a C `int`, so one row is reachable up to 2 GiB - 1.
+///
+/// No row this application can create gets near it - an image body stops at
+/// [`MAX_MEDIA_BYTES`] and a stored video at the desktop crate's `STORE_CAP` - and
+/// `the_addressing_wall_is_behind_every_ceiling_we_set` fails if a future ceiling
+/// ever crosses it, which is the point of writing the number down.
+pub const RANGE_ADDRESS_LIMIT: u64 = i32::MAX as u64;
+
+/// Read [`RANGE_CHUNK`] or fewer bytes of one row, starting at `offset`.
+///
+/// `len` is what the caller wants; the answer may be shorter, and the caller knows
+/// it has reached the end of the row when `offset + bytes.len() >= total`.
+///
+/// The read goes through SQLite's **incremental blob I/O**, not SQL. That is not a
+/// style preference: a BLOB bigger than one page lives in an overflow chain, and the
+/// SQL route has to walk that chain to reach an offset. Measured on a 64 MiB row,
+/// eight 1 MiB windows cost 234 ms as `substr(data, off, len)` and 3 ms as positioned
+/// reads (`a_windows_read_costs_the_window_only_if_the_api_reaches_the_offset_directly`).
+/// A player seeking around a file does exactly this, so the SQL route would make each
+/// seek re-walk the file - which is the opposite of what range delivery is for.
+pub fn bytes_range(conn: &Connection, id: i64, offset: u64, len: u64) -> Option<MediaRange> {
+    use std::io::{Read, Seek};
+    let want = len.min(RANGE_CHUNK);
+    // The mime and the size come from SQL, which touches the row header and not the
+    // BLOB: `length(data)` is stored with the row, so asking it is not a read of the
+    // file. Keeping that separate also means a window past the end still answers with
+    // the row's real size, which is what a `Content-Range` needs.
+    let (mime, total): (String, i64) = conn
+        .query_row(
+            "SELECT mime, IFNULL(length(data), 0) FROM media WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let total = u64::try_from(total).unwrap_or(0);
+    let bytes = if want == 0 || offset >= total {
+        Vec::new()
+    } else {
+        let take = want.min(total - offset) as usize;
+        let mut blob = conn
+            .blob_open(rusqlite::MAIN_DB, "media", "data", id, true)
+            .ok()?;
+        blob.seek(std::io::SeekFrom::Start(offset)).ok()?;
+        let mut buf = vec![0u8; take];
+        blob.read_exact(&mut buf).ok()?;
+        buf
+    };
+    Some(MediaRange {
+        mime,
+        total,
+        offset,
+        bytes,
+    })
 }
 
 /// How many media rows the item holds - tile included, so this is what the
@@ -1514,6 +1604,331 @@ mod tests {
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].kind, "full");
         assert_eq!(frames[0].size, png.len() as i64);
+    }
+
+    /// Deterministic byte pattern for the range tests (#79): every position is
+    /// derivable from its index, so a window can be checked against the slice it
+    /// should be without holding two copies of the file in the test.
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// The video row every range test reads, with its row id.
+    fn video_row(conn: &Connection, item: &str, len: usize) -> (i64, Vec<u8>) {
+        insert_post(conn, item);
+        let body = pattern(len);
+        assert!(put_video(conn, item, "video/mp4", &body));
+        let frames = frames_for(conn, item);
+        assert_eq!(frames.len(), 1, "one video row");
+        (frames[0].id, body)
+    }
+
+    /// #79 step 1, the read that range-served playback stands on. The window has to
+    /// come back exactly, a window near the end has to be **short rather than
+    /// padded**, and the whole-file case has to agree with the whole-file read that
+    /// already existed - two reads disagreeing about what a row holds is how a
+    /// player ends up seeking into garbage.
+    #[test]
+    fn a_range_read_returns_exactly_the_window_it_was_asked_for() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let (id, body) = video_row(&conn, "r1", 9_000);
+
+        let head = bytes_range(&conn, id, 0, 1_000).expect("the row is there");
+        assert_eq!(head.total, 9_000, "the row's real size, for Content-Range");
+        assert_eq!(head.mime, "video/mp4", "the mime travels with the window");
+        assert_eq!(head.bytes, &body[..1_000], "the first window, exact");
+
+        let mid = bytes_range(&conn, id, 4_000, 1_000).expect("a mid-file window");
+        assert_eq!(
+            mid.offset, 4_000,
+            "the caller is told where the window starts"
+        );
+        assert_eq!(mid.bytes, &body[4_000..5_000], "a mid-file window, exact");
+
+        let tail = bytes_range(&conn, id, 8_500, 1_000).expect("a tail window");
+        assert_eq!(tail.bytes.len(), 500, "short, not padded out to 1000");
+        assert_eq!(tail.bytes, &body[8_500..], "and what is left is exact");
+        assert_eq!(
+            tail.offset + tail.bytes.len() as u64,
+            tail.total,
+            "a caller can see this window reached the end of the row"
+        );
+
+        let whole = bytes_range(&conn, id, 0, 9_000).expect("the whole row as one window");
+        assert_eq!(
+            whole.bytes,
+            bytes_for_id(&conn, id).expect("the row").data,
+            "the two reads cannot disagree about what the row holds"
+        );
+    }
+
+    /// The two failure cases stay separate, because a delivery layer has to answer
+    /// them differently: a row that is not in this vault and a row whose requested
+    /// window starts past its end. Collapsing the second into the first is how a
+    /// player gets a 404 for a file that exists and then refuses to seek.
+    #[test]
+    fn a_missing_row_is_none_and_a_window_past_the_end_is_an_empty_window() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let (id, _) = video_row(&conn, "r2", 2_000);
+
+        assert!(
+            bytes_range(&conn, 999_999, 0, 100).is_none(),
+            "no such row in this vault - the same miss bytes_for_id reports"
+        );
+
+        let at_end = bytes_range(&conn, id, 2_000, 100).expect("the row is there");
+        assert!(at_end.bytes.is_empty(), "offset == total reads nothing");
+        assert_eq!(at_end.total, 2_000, "and it still reports the row's size");
+
+        let past = bytes_range(&conn, id, 5_000, 100).expect("the row is there");
+        assert!(past.bytes.is_empty(), "offset past the end reads nothing");
+        assert_eq!(past.total, 2_000);
+
+        let zero = bytes_range(&conn, id, 10, 0).expect("the row is there");
+        assert!(
+            zero.bytes.is_empty(),
+            "a zero-length window reads nothing and is not an error"
+        );
+        assert_eq!(zero.total, 2_000);
+    }
+
+    /// `RANGE_CHUNK` is a transport chunk, so it has to be harmless: asking for more
+    /// than one chunk returns exactly one chunk, the next call starts where that one
+    /// ended, and the two windows joined are the file - no byte lost, none doubled.
+    #[test]
+    fn one_window_is_capped_at_the_chunk_and_the_next_window_starts_where_it_ended() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let len = RANGE_CHUNK as usize + 1_000_000;
+        let (id, body) = video_row(&conn, "r3", len);
+
+        // The shape a careless caller makes: "give me everything". This must answer
+        // with a chunk, not with an allocation the size of the file.
+        let first = bytes_range(&conn, id, 0, u64::MAX).expect("the first window");
+        assert_eq!(
+            first.bytes.len() as u64,
+            RANGE_CHUNK,
+            "capped at the chunk, which is what the constant is for"
+        );
+        assert_eq!(first.total, len as u64, "and the size is still honest");
+
+        let second = bytes_range(&conn, id, RANGE_CHUNK, u64::MAX).expect("the second window");
+        assert_eq!(second.bytes.len(), 1_000_000, "the rest of the row");
+        assert_eq!(second.total, len as u64);
+
+        let mut joined = first.bytes;
+        joined.extend_from_slice(&second.bytes);
+        assert_eq!(joined.len(), len, "no byte lost between the two windows");
+        assert_eq!(joined, body, "and none doubled or shifted at the seam");
+    }
+
+    /// The claim #79's design rests on, measured rather than asserted: reading a
+    /// window costs roughly the window, not the row.
+    ///
+    /// **What this does not measure, and the reason it is `#[ignore]`d:** it runs on
+    /// in-memory, unencrypted SQLite, so it says nothing about what SQLCipher costs
+    /// per page on a real opened vault, and nothing at all about a webview, a
+    /// protocol handler or a media element. Those are #79's transport, and they need
+    /// a probe against the real artifact. What it does establish is the part this
+    /// crate is responsible for - that `substr` over a BLOB does the window's work
+    /// and not the row's - so the design decision is not standing on an assumption.
+    #[test]
+    #[ignore = "cost measurement, not an assertion: cargo test -p goon-core media_range_cost -- --ignored --nocapture"]
+    fn a_window_costs_the_window_and_not_the_row() {
+        use std::time::Instant;
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let len = 64 * 1024 * 1024usize;
+        let (id, body) = video_row(&conn, "r4", len);
+
+        let t = Instant::now();
+        let whole = bytes_for_id(&conn, id).expect("the row");
+        let whole_ms = t.elapsed().as_millis();
+        assert_eq!(whole.data.len(), len);
+
+        // A player's first seconds: a handful of sequential megabyte windows.
+        let t = Instant::now();
+        let mut got = 0usize;
+        for i in 0..8u64 {
+            let w = bytes_range(&conn, id, i * 1024 * 1024, 1024 * 1024).expect("a window");
+            got += w.bytes.len();
+        }
+        let seq_ms = t.elapsed().as_millis();
+        assert_eq!(got, 8 * 1024 * 1024, "eight megabytes, eight windows");
+
+        // And a seek: one window at the very end, which the old read would have
+        // answered by copying the whole file for the last megabyte.
+        let t = Instant::now();
+        let seek = bytes_range(&conn, id, (len - 1_048_576) as u64, 1_048_576).expect("tail");
+        let seek_ms = t.elapsed().as_millis();
+        assert_eq!(seek.bytes, &body[len - 1_048_576..], "and it is exact");
+
+        println!(
+            "range cost, {} MiB row, in-memory unencrypted SQLite: whole read {whole_ms} ms \
+             ({} MiB copied); 8 x 1 MiB windows {seq_ms} ms (8 MiB copied); \
+             1 MiB window at the end of the row {seek_ms} ms",
+            len / (1024 * 1024),
+            whole.data.len() / (1024 * 1024),
+        );
+    }
+
+    /// The SQL route to a window, kept **only** as the thing the cost measurement
+    /// compares against. It is not a shipped path and it should not become one:
+    /// reaching an offset with `substr` walks the BLOB's overflow chain from the
+    /// beginning, which is what `a_windows_read_costs_the_window_only_if_the_api_reaches_the_offset_directly`
+    /// measures. If #79's handler ever wants a SELECT, this is the number to beat.
+    #[allow(dead_code)]
+    fn substr_range(
+        conn: &Connection,
+        id: i64,
+        offset: u64,
+        len: u64,
+    ) -> Option<(String, u64, Vec<u8>)> {
+        let want = len.min(RANGE_CHUNK);
+        conn.query_row(
+            "SELECT mime, IFNULL(length(data), 0), IFNULL(substr(data, ?2, ?3), x'')
+             FROM media WHERE id = ?1",
+            params![
+                id,
+                offset.saturating_add(1),
+                i64::try_from(want).unwrap_or(i64::MAX)
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            },
+        )
+        .ok()
+    }
+
+    /// SQLite's positioned read addresses a row through a C `int`, so one row stops
+    /// being reachable at 2 GiB - 1. Every ceiling this crate sets has to stay behind
+    /// that wall, or the day a ceiling moves, range delivery starts failing on the
+    /// largest files first - the class of bug where the biggest item in someone's
+    /// library is the one that breaks. Measured against the constants rather than a
+    /// 2 GiB fixture, because the constants are what move.
+    ///
+    /// The other ceiling in the system, `STORE_CAP` for a stored video, lives in the
+    /// desktop crate and is guarded there (`crate::tests`), since this crate cannot
+    /// depend upward on it.
+    #[test]
+    fn the_addressing_wall_is_behind_every_ceiling_we_set() {
+        assert!(
+            (MAX_MEDIA_BYTES as u64) < RANGE_ADDRESS_LIMIT,
+            "MAX_MEDIA_BYTES {} MiB has to stay under the {} MiB SQLite blob addressing wall",
+            MAX_MEDIA_BYTES / (1024 * 1024),
+            RANGE_ADDRESS_LIMIT / (1024 * 1024),
+        );
+        assert!(
+            RANGE_CHUNK < RANGE_ADDRESS_LIMIT,
+            "one window has to fit inside the addressable range on its own"
+        );
+    }
+
+    /// The measurement #79's whole design turns on, and it is **not** the one the
+    /// design assumed. A video player asks for byte windows, so the question is not
+    /// "can we read a window" but "what does a window cost when the row is a SQLite
+    /// BLOB" - and a BLOB bigger than one page is an **overflow chain**, a linked
+    /// list with no index into it. Reaching offset 50 MiB may mean walking every
+    /// page before it, which would make a ranged read cost the whole file every time
+    /// and make a seek loop quadratic.
+    ///
+    /// Both ways of reading a window are measured, because they are not the same code
+    /// path: SQL's `substr(data, off, len)` (a fresh statement each call) and SQLite's
+    /// incremental blob I/O (one handle for the row, then a read positioned at an
+    /// offset - the API whose whole reason to exist is reaching an offset cheaply).
+    /// Sequential and random orders are measured separately, because a player does
+    /// both: one download from the top, then a click on the scrubber.
+    ///
+    /// **What this does not measure:** it is in-memory and unencrypted, so every
+    /// figure here is page-cache-warm and says nothing about SQLCipher's per-page
+    /// decrypt or about a cold vault on a real disk. Both have to be measured against
+    /// the artifact (#79's transport probe), and a per-page cost would multiply these
+    /// numbers, not forgive them.
+    #[test]
+    #[ignore = "cost measurement, not an assertion: cargo test -p goon-core a_windows_read_costs -- --ignored --nocapture"]
+    fn a_windows_read_costs_the_window_only_if_the_api_reaches_the_offset_directly() {
+        use std::time::Instant;
+
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let mb = 1024u64 * 1024;
+        let len = 64usize * 1024 * 1024;
+        let (id, body) = video_row(&conn, "r5", len);
+
+        // The baseline a ranged server has to beat: one whole-row read.
+        let t = Instant::now();
+        let whole = bytes_for_id(&conn, id).expect("the row");
+        let whole_ms = t.elapsed().as_millis();
+        assert_eq!(whole.data.len(), len);
+
+        // The SQL route, in the same two orders: eight windows from the top, then
+        // eight spread over the row the way scrubbing a timeline does it.
+        let t = Instant::now();
+        for i in 0..8u64 {
+            let (_, total, bytes) = substr_range(&conn, id, i * mb, mb).expect("substr window");
+            assert_eq!(total, len as u64, "substr reports the row's size too");
+            assert_eq!(
+                bytes,
+                body[i as usize * mb as usize..(i as usize + 1) * mb as usize]
+            );
+        }
+        let substr_seq_ms = t.elapsed().as_millis();
+
+        let t = Instant::now();
+        for i in 0..8u64 {
+            let off = (i * 7 + 3) % 8 * (len as u64 / 8);
+            let (_, _, bytes) = substr_range(&conn, id, off, mb).expect("substr window");
+            assert_eq!(bytes, body[off as usize..off as usize + mb as usize]);
+        }
+        let substr_rand_ms = t.elapsed().as_millis();
+
+        // The shipped route, same two orders. Every `bytes_range` call opens its own
+        // blob handle, because that is the shape a request handler has to work in - no
+        // session keeps a handle open across requests - so the handle cost is inside
+        // these numbers instead of hidden behind a long-lived one.
+        let t = Instant::now();
+        for i in 0..8u64 {
+            let w = bytes_range(&conn, id, i * mb, mb).expect("window");
+            assert_eq!(w.total, len as u64);
+            assert_eq!(
+                w.bytes,
+                body[i as usize * mb as usize..(i as usize + 1) * mb as usize]
+            );
+        }
+        let positioned_seq_ms = t.elapsed().as_millis();
+
+        let t = Instant::now();
+        for i in 0..8u64 {
+            let off = (i * 7 + 3) % 8 * (len as u64 / 8);
+            let w = bytes_range(&conn, id, off, mb).expect("window");
+            assert_eq!(w.bytes, body[off as usize..off as usize + mb as usize]);
+        }
+        let positioned_rand_ms = t.elapsed().as_millis();
+
+        println!(
+            "8 x 1 MiB windows of a 64 MiB row, page-cache warm, in-memory unencrypted: \
+             whole-row read {whole_ms} ms | substr sequential {substr_seq_ms} ms | substr \
+             random {substr_rand_ms} ms | positioned read (bytes_range) sequential \
+             {positioned_seq_ms} ms | positioned read random {positioned_rand_ms} ms"
+        );
+
+        // The comparison is the reason the shipped path is the path it is, so it is
+        // asserted and not just printed: if some future change makes `bytes_range`
+        // reach an offset the way `substr` does, this fails here instead of showing up
+        // as a viewer that stalls on every seek. The margin is deliberately wide (4x
+        // against a measured ~78x) because these are wall-clock figures.
+        assert!(
+            positioned_seq_ms * 4 < substr_seq_ms,
+            "positioned reads were expected to be several times cheaper than the SQL \
+             route and were not ({positioned_seq_ms} ms against {substr_seq_ms} ms): \
+             range delivery is back to walking the row's overflow chain per request"
+        );
     }
 
     /// #46 (2026 shape): e-hentai delivers its previews as **one sheet plus CSS

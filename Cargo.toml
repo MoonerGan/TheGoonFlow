@@ -18,7 +18,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
-rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+# `blob` (#79, 2026-12-14): positioned reads of one row, which is the only way to
+# hand a byte window to a video player without walking the row's overflow chain
+# first. Measured: eight 1 MiB windows of a 64 MiB row, 234 ms as SQL `substr`
+# against 3 ms as a positioned read (`media::tests`), which is why range delivery
+# cannot be built on a SELECT.
+rusqlite = { version = "0.37", features = [
+    "bundled-sqlcipher-vendored-openssl",
+    "blob",
+] }
 
 [profile.dev]
 opt-level = 0

@@ -393,6 +393,24 @@ pub fn remove_stored_video(state: &Core, item_id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// #79: a stored video gets played by handing the web byte windows out of this row,
+    /// and SQLite reaches an offset inside a row through a C `int`, which stops at
+    /// 2 GiB - 1. This ceiling has to stay behind that wall, or the largest file in
+    /// somebody's library is the one that cannot seek - and it is the biggest item that
+    /// would break, which is how these bugs usually arrive. Measured against the
+    /// constants rather than a 2 GiB fixture, because a constant is the thing that
+    /// moves. goon-core guards its own ceiling the same way
+    /// (`media::the_addressing_wall_is_behind_every_ceiling_we_set`).
+    #[test]
+    fn a_stored_video_stays_inside_the_range_addressing_wall() {
+        assert!(
+            STORE_CAP < goon_core::media::RANGE_ADDRESS_LIMIT,
+            "STORE_CAP is {} MiB and SQLite's positioned read stops at {} MiB",
+            STORE_CAP / (1024 * 1024),
+            goon_core::media::RANGE_ADDRESS_LIMIT / (1024 * 1024),
+        );
+    }
+
     #[test]
     fn video_source_picks_the_video_url() {
         let src = |site: &str, url: &str| goon_core::db::SourceRow {
