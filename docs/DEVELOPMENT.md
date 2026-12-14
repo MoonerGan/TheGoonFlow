@@ -937,8 +937,9 @@ tools/
       catches what it is for) and prints its coverage, for the reason in item 29.
 
     **A committed local path is the same disclosure wearing different clothes** (found
-    2026-12-14, eleven rounds later). Six fixtures in `ingest.rs` and `bookmarks.rs` were
-    `file:///` paths out of the operator's real `Videos` and `Documents\New folder\Media`
+    2026-12-14, by a scan that was looking for something else). Six fixtures in `ingest.rs`
+    and `bookmarks.rs` were `file:///` paths out of the operator's real `Videos` and
+    `Documents\New folder\Media`
     folders, copied from the M1 field report into a `#[cfg(test)]` array and a bookmark-HTML
     string. A path like that names the machine, the folder layout and the specific item — the
     disclosure is worse than a url's, because a url at least addresses a public post. They
