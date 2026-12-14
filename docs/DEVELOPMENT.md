@@ -56,7 +56,14 @@ expect several minutes. Incremental afterwards is fast.
 
 Known harmless noise: linking emits hundreds of `LNK4099: PDB 'ossl_static.pdb'
 was not found` lines from the vendored OpenSSL objects (no debug info shipped).
-Ignore; it does not affect the build. Grep test runs with e.g.
+`LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs` appears twice per
+workspace test run, on the `goon-core` example/test link against the same static
+OpenSSL — measured pre-existing: 23 occurrences across 23 main-tree build logs from
+2026-11-11 to 2026-11-15 (`tools/cargo-test-m77.log` … `cargo-test-t27.log`), against
+3 208 `LNK4099` lines in the same run, in a crate no current card edits. Ignore both;
+they do not affect the build. A gate that says "0 warnings" means **0 non-linker**
+warning lines, and a clippy number is only trustworthy after
+`cargo clean -p goon-core -p goonflow-desktop`. Grep test runs with e.g.
 `Select-String -Pattern 'test result|error'` instead of reading raw tails.
 
 ### dav1d, the AVIF decoder (#52)
