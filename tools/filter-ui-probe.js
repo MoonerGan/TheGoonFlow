@@ -22,6 +22,16 @@
 // Build: this probes the **debug** build of the tree it lives in, so the frontend assets
 // baked into the exe have to be the ones under test. If the exe is older than any file
 // under apps/desktop/src, it says so and stops rather than measuring last week's markup.
+// `GOON_PROBE_EXE=<path>` measures a different build - e.g. the release artifact that is
+// actually being shipped - and then the mtime guard cannot apply (mtime says nothing
+// about a binary built elsewhere), so the run prints that build's sha256 and size as
+// its identity instead.
+//
+// It closes GoonFlow before starting its own copy, and that is safe only because it
+// first checks that no instance lives outside its scratch folder: the release artifact
+// and a debug build share an image name, so closing "any GoonFlow" would close a
+// session that is not the probe's - including an artifact under a field round.
+// `--kill-foreign` says out loud that the instance is yours to close.
 //
 // House note: the page-side scripts are template literals, so a backtick inside one of
 // their comments is a syntax error, not a comment — `node --check` catches it, and it is
@@ -31,15 +41,29 @@
 //   node tools/filter-ui-probe.js              # all cases, and checks the tracked report
 //   node tools/filter-ui-probe.js --write-report   # regenerate docs/probes/filter-ui-probe.md
 //   node tools/filter-ui-probe.js --keep       # leave the scratch folder alone
+//   set GOON_PROBE_EXE=target\release\GoonFlow.exe && node tools/filter-ui-probe.js   # measure the artifact
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
+const crypto = require('crypto');
 const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
+/** sha256 of a file, hex upper case - the identity of the bytes being measured. */
+function sha256File(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').toUpperCase();
+}
+
 const REPO = path.resolve(__dirname, '..');
-const EXE = path.join(REPO, 'target/debug/GoonFlow.exe');
+/** The exe under test. Default: this checkout's **debug** build, which is what the
+ *  freshness guard below assumes. `GOON_PROBE_EXE` overrides it - which is what makes
+ *  "measure the query box against the artifact we are actually shipping" a supported
+ *  thing to do instead of a hand-copied exe over `target/debug/GoonFlow.exe`, and what
+ *  DEVELOPMENT's claim about this probe now rests on. An override turns the freshness
+ *  guard off, because mtime says nothing about a binary built somewhere else; the sha
+ *  printed at the start of the run is the identity instead. */
+const EXE = process.env.GOON_PROBE_EXE || path.join(REPO, 'target/debug/GoonFlow.exe');
 const SCRATCH = path.join(os.tmpdir(), 'goon-filter-probe');
 const MEDIA = path.join(SCRATCH, 'media');
 const VAULT = path.join(SCRATCH, 'vault');
@@ -517,6 +541,41 @@ const PAGE = {
   })()`,
 };
 
+/** The GoonFlow instances this probe must not touch: any process not started from the
+ *  scratch folder. The probe closes every GoonFlow by **image name**, which cannot tell
+ *  its own leftover from the operator's session - and the release artifact under a field
+ *  round has the same image name as a debug build. So the image name is not the
+ *  question; the path is. A process whose path cannot be read counts as foreign: an
+ *  unknown instance is not one this probe gets to kill. */
+function foreignInstances() {
+  let out = '';
+  try {
+    out = execSync(
+      'powershell -NoProfile -Command "Get-Process GoonFlow -ErrorAction SilentlyContinue | ForEach-Object { \'\' + $_.Id + \',\' + $_.Path }"',
+      { encoding: 'utf8' },
+    );
+  } catch {
+    return [];
+  }
+  const mine = path.join(SCRATCH, 'GoonFlow.exe').toLowerCase();
+  const rows = out
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const foreign = [];
+  for (const row of rows) {
+    const i = row.indexOf(',');
+    const id = i > 0 ? row.slice(0, i) : '?';
+    const p = i > 0 ? row.slice(i + 1).trim() : '';
+    if (!p) {
+      foreign.push(`pid ${id}: path unreadable (treated as not this probe's)`);
+    } else if (p.toLowerCase() !== mine && !p.toLowerCase().startsWith(SCRATCH.toLowerCase() + path.sep)) {
+      foreign.push(`pid ${id}: ${p}`);
+    }
+  }
+  return foreign;
+}
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
@@ -533,6 +592,17 @@ function freePort() {
  *  Both trees are checked — `src` (what the assets are built from) and `dist` (what is
  *  actually embedded), because `cargo build` does not re-run `npm run build`. */
 function assertFreshExe() {
+  if (process.env.GOON_PROBE_EXE) {
+    // An exe from outside this tree cannot be judged by mtime: comparing it against
+    // this checkout's src/dist would either falsely pass or falsely fail, and a guard
+    // that fires on the wrong tree is worth nothing. So say plainly what is being
+    // measured, and let the digest be the identity.
+    const st = fs.statSync(EXE);
+    console.log(`exe: ${EXE}`);
+    console.log(`exe identity: ${sha256File(EXE)} ${st.size} B, mtime ${new Date(st.mtimeMs).toISOString()}`);
+    console.log('note: GOON_PROBE_EXE is set, so the dist-freshness guard does not apply - this build was not made here, and its sha is what identifies it');
+    return;
+  }
   const exeTime = fs.statSync(EXE).mtimeMs;
   let newest = 0;
   let newestFile = '';
@@ -679,8 +749,10 @@ function reportDiff(wanted, got) {
   return lines.slice(0, 60).join('\n');
 }
 
-/** Compares the run against the tracked file (or rewrites it, if asked). Returns `ok` /
- *  `written`, or a sentence explaining why the evidence is not trustworthy. */
+/** Compares the run against the tracked file (or rewrites it, if asked). Returns
+ *  `ok` (byte for byte), `ok-eol-normalised` (the render is identical, the working copy
+ *  disagrees with its blob on line endings - a real condition, never called byte-for-
+ *  byte), `written`, or a sentence explaining why the evidence is not trustworthy. */
 function reportOutcome(seen) {
   const text = renderReport(seen);
   const rel = path.relative(REPO, REPORT).split(path.sep).join('/');
@@ -695,8 +767,23 @@ function reportOutcome(seen) {
     return `no tracked report at ${rel}`;
   }
   const tracked = fs.readFileSync(REPORT, 'utf8');
-  if (tracked === text) {
-    console.log(`report reproduces ${rel} byte for byte (${text.split('\n').length} lines, ${text.length} bytes)`);
+  const crlfPairs = (tracked.match(/\r\n/g) || []).length;
+  const normalised = crlfPairs ? tracked.replace(/\r\n/g, '\n') : tracked;
+  if (normalised === text) {
+    // `text.length` counts UTF-16 code units, not bytes: the report carries CJK and
+    // box-drawing text, so the same report reads 34 257 here and 34 392 in the file's
+    // bytes. Say "chars" rather than imply a byte count that is not one.
+    if (crlfPairs) {
+      // The render is the same, the line endings are not. Measured on this repo's own
+      // history: one commit produced two different frontend bundles because the working
+      // copies had CRLF while the blobs had LF (#80). So this is a real condition, and
+      // it is deliberately not allowed to print "byte for byte".
+      console.log(
+        `report reproduces ${rel} after newline normalisation - NOT byte for byte: the working copy holds ${crlfPairs} CRLF pair(s) where the blob is LF (re-materialise the file from its blob; #80) (${text.split('\n').length} lines, ${text.length} chars)`,
+      );
+      return 'ok-eol-normalised';
+    }
+    console.log(`report reproduces ${rel} byte for byte (${text.split('\n').length} lines, ${text.length} chars)`);
     return 'ok';
   }
   console.log(`report does NOT reproduce ${rel}:\n${reportDiff(tracked, text)}`);
@@ -706,7 +793,12 @@ function reportOutcome(seen) {
 async function main() {
   guardScratch();
   if (!fs.existsSync(EXE)) {
-    throw new Error(`no debug exe at ${EXE} (run: cargo build -p goonflow-desktop)`);
+    throw new Error(
+      `no exe at ${EXE}` +
+        (process.env.GOON_PROBE_EXE
+          ? ' (GOON_PROBE_EXE points here; unset it to use this checkout\'s target/debug build)'
+          : ' (run: cargo build -p goonflow-desktop, or set GOON_PROBE_EXE to measure a different build)'),
+    );
   }
   assertFreshExe();
 
@@ -749,6 +841,17 @@ async function main() {
   console.log(`games fixtures: ${GAME_FIXTURES.length} game folders in ${GAMES_DIR}`);
 
   const port = await freePort();
+  const foreign = foreignInstances();
+  if (foreign.length && !process.argv.includes('--kill-foreign')) {
+    throw new Error(
+      `refusing to run: GoonFlow is already running outside this probe's scratch folder:\n  ${foreign.join(
+        '\n  ',
+      )}\n` +
+        'this probe closes every GoonFlow process by image name, so it would close a session that is not its own - ' +
+        'including a release artifact someone is field-testing. Close that instance, or pass --kill-foreign if it is yours to close.',
+    );
+  }
+  if (foreign.length) console.log(`--kill-foreign: closing ${foreign.length} instance(s) this probe did not start`);
   try {
     execSync('taskkill /IM GoonFlow.exe /F', { stdio: 'ignore' });
   } catch {
@@ -1318,7 +1421,11 @@ async function main() {
     const report = reportOutcome(seen);
     const verdict = failures ? `${failures} case(s) broken` : 'all cases OK';
     console.log(`\nVERDICT: ${verdict}; evidence: ${report}`);
-    process.exitCode = failures ? 1 : report === 'ok' || report === 'written' ? 0 : 2;
+    process.exitCode = failures
+      ? 1
+      : report === 'ok' || report === 'ok-eol-normalised' || report === 'written'
+        ? 0
+        : 2;
   } finally {
     // the console mangles non-ASCII (the codepage), so the exact strings the app
     // printed go to a UTF-8 log as well

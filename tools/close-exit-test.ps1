@@ -8,7 +8,25 @@
 #   Q3 launch a second copy while a hidden one runs -> one instance or two?
 #
 # Ctrl+Alt+L is the *tap* path only. Never hold it: holding is the erase path.
+#
+# #80 added the verdict. This script used to print what it saw and exit 0 whatever
+# happened - "single instance NOT working" was a line a caller could read, but the
+# exit code said success, so verify-artifact's step 2 could not fail. Now each of the
+# three questions gets a verdict and the exit code carries it: 0 passed, 1 failed,
+# 4 not measured (a question that could not be asked proves nothing either way).
+# It also refuses to run while an instance it did not start is up: the run ends by
+# stopping every GoonFlow process it can find, and doing that to a session someone
+# else is using is not a measurement.
+param(
+  [string]$Src = 'C:\Source\TheGoonFlow\target\release\GoonFlow.exe'
+)
 $ErrorActionPreference = "Stop"
+$foreign = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
+if ($foreign.Count) {
+  Write-Output "NOT MEASURED: GoonFlow already running (pid $($foreign.Id -join ', ')) - this test stops every GoonFlow process it finds at the end, so it will not run next to someone else's session. Close that instance first."
+  exit 4
+}
+if (-not (Test-Path $Src)) { Write-Output "FAIL: no exe at $Src"; exit 1 }
 Add-Type @"
 using System;
 using System.Text;
@@ -77,6 +95,11 @@ function StartOne() {
   return $p
 }
 
+# Each question gets one of three states, printed with the observation that earned it:
+# pass, fail, or not measured. "not measured" is not a soft pass - it means the
+# question could not be asked, and verify-artifact counts it separately.
+$verdicts = [ordered]@{ Q1 = 'not measured'; Q2 = 'not measured'; Q3 = 'not measured' }
+
 # ---- Q1: does closing the window exit the process? --------------------------
 $p = StartOne
 "Q1  launched pid $($p.Id)"
@@ -89,6 +112,7 @@ else {
   Start-Sleep -Seconds 4
   $alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
   "Q1  after close  : process $(if ($alive) { 'STILL RUNNING (pid ' + $p.Id + ')' } else { 'gone' })"
+  $verdicts['Q1'] = if ($alive) { 'fail' } else { 'pass' }
   if ($alive) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 }
 Start-Sleep -Seconds 2
@@ -99,24 +123,43 @@ $p = StartOne
 "    before tap   : $([Win2]::Describe($p.Id))"
 [Win2]::TapPanic()
 Start-Sleep -Milliseconds 2500
-"    after tap    : $([Win2]::Describe($p.Id))"
+$afterTap = [Win2]::Describe($p.Id)
+"    after tap    : $afterTap"
 $alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
 "Q2  after hide   : process $(if ($alive) { 'STILL RUNNING (pid ' + $p.Id + ')' } else { 'gone' })"
+# hiding counts only if the process is alive AND none of its titled windows is visible;
+# a window that stayed visible while the process survived is a fail, not a pass.
+$hidden = ($alive -and ($afterTap -notmatch 'VIS '))
+$verdicts['Q2'] = if (-not $alive) { 'fail' } elseif ($hidden) { 'pass' } else { 'fail' }
+"Q2  verdict      : $(if ($verdicts.Q2 -eq 'pass') { 'pass - panic tap hid the window and the process survived' } else { 'fail - expected: process alive with no visible titled window' })"
 
 # Q3 (the #41 fix): the second launch must hand off to the running instance —
 # the hidden window comes back and only ONE process is left alive.
 $q = StartOne
 Start-Sleep -Seconds 3
-"Q3  second launch: pid $($q.Id); after handoff the window is $([Win2]::Describe($p.Id))"
+$afterHandoff = [Win2]::Describe($p.Id)
+"Q3  second launch: pid $($q.Id); after handoff the window is $afterHandoff"
 $still = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
 $second = Get-Process -Id $q.Id -ErrorAction SilentlyContinue
 $all = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
 "Q3  first  instance (hidden one): $(if ($still) { 'alive, pid ' + $p.Id } else { 'gone' })"
 "Q3  second instance             : $(if ($second) { 'STILL RUNNING (pid ' + $q.Id + ') - single instance NOT working' } else { 'exited after handing off' })"
 "Q3  live GoonFlow processes     : $($all.Count) (pids $($all.Id -join ', '))"
+$q3ok = ($still -and (-not $second) -and $all.Count -eq 1 -and ($afterHandoff -match 'VIS '))
+$verdicts['Q3'] = if ($q3ok) { 'pass' } else { 'fail' }
+"Q3  verdict      : $(if ($q3ok) { 'pass - one process left, its window visible again' } else { 'fail - expected: first instance alive and visible, second gone, exactly one process' })"
 
 "--- stderr of the last instance ---"
 Get-Content "$sandbox\stderr.log" -ErrorAction SilentlyContinue | Select-Object -First 12
 Get-Process GoonFlow -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
 ""
-"done (everything stopped)"
+$passed = @($verdicts.GetEnumerator() | Where-Object { $_.Value -eq 'pass' }).Count
+$failed = @($verdicts.GetEnumerator() | Where-Object { $_.Value -eq 'fail' }).Count
+$unmeasured = @($verdicts.GetEnumerator() | Where-Object { $_.Value -ne 'pass' -and $_.Value -ne 'fail' }).Count
+$perQuestion = ($verdicts.GetEnumerator() | ForEach-Object { $_.Key + '=' + $_.Value }) -join ' '
+"close-exit summary: $perQuestion"
+"close-exit checks: $passed passed, $failed failed, $unmeasured not measured"
+if ($failed) { exit 1 }
+if ($unmeasured) { exit 4 }
+"done (everything stopped, all three questions passed)"
+exit 0

@@ -19,6 +19,7 @@
 param([string]$tag = 'dev')
 $ErrorActionPreference = 'Continue'
 & "$PSScriptRoot\dev-env.ps1"
+. "$PSScriptRoot\asset-digests.ps1"
 Set-Location "$PSScriptRoot\.."
 $log = "$PSScriptRoot\last-build-output.log"
 $exe = "$PSScriptRoot\..\target\release\GoonFlow.exe"
@@ -56,12 +57,27 @@ try {
     $feLog = "$PSScriptRoot\last-frontend-build.log"
     $feExit = 'no npm'
     $feFiles = @()
+    $assetLines = @()
+    $assetDigest = 'none'
+    $assetCount = 0
     if (Test-Path $npm) {
         Push-Location (Join-Path $root 'apps\desktop')
         & $npm run build 2>&1 | Out-File -Encoding utf8 $feLog
         $feExit = $LASTEXITCODE
         Pop-Location
         if ($feExit -eq 0 -and (Test-Path $dist)) {
+            # #80 step 3: a digest per embedded asset, not just name and length. Two
+            # builds of the same commit were measured producing index-CJKblEjr.js
+            # (175 892 B) and index-C3OUB6AM.js (175 894 B) - the hash-named bundle is
+            # the UI the exe embeds, and "name + length" cannot say which one went in.
+            # The record is tools\last-build-assets.txt (`path bytes sha256`, LF,
+            # gitignored); verify-artifact step 4 re-derives it from the tree.
+            $assetLines = Get-AssetLines -Dist $dist
+            $assetCount = $assetLines.Count
+            $assetDigest = Get-AssetDigest -Lines $assetLines
+            if ($assetCount -gt 0) {
+                Write-AssetRecord -Lines $assetLines -Path (Join-Path $PSScriptRoot 'last-build-assets.txt')
+            }
             $feFiles = @(Get-ChildItem $dist -Recurse -File | ForEach-Object { $_.Name + ' ' + $_.Length })
             # tauri-build only watches the dist directory itself
             # (tauri-build-2.7.4 codegen/context.rs:96), so bump it: otherwise cargo
@@ -110,6 +126,8 @@ try {
         "tag: $tag"
         "frontend build exit: $feExit"
         "embedded frontend: $($feFiles -join ' | ')"
+        "frontend assets recorded: $assetCount (path bytes sha256) -> tools\last-build-assets.txt"
+        "frontend digest: $assetDigest (sha256 over those asset lines, LF, no BOM)"
         "cargo build --release exit: $exit"
         "build ran to completion: $(if ($buildRan) { 'yes' } else { 'NO - the numbers below are the previous build' })"
         "log lines: $($lines.Count)"
