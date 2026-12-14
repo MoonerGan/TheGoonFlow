@@ -474,9 +474,17 @@ mod tests {
         // real member id with that bad hash all get `200` with **no body**. So an
         // empty 200 settles nothing and must not become a green light; only a
         // page actually in the body counts.
-        assert_eq!(judged("exhentai", 200, "https://exhentai.org/favorites.php", ""), None);
         assert_eq!(
-            judged("exhentai", 200, "https://exhentai.org/favorites.php", "<div/>"),
+            judged("exhentai", 200, "https://exhentai.org/favorites.php", ""),
+            None
+        );
+        assert_eq!(
+            judged(
+                "exhentai",
+                200,
+                "https://exhentai.org/favorites.php",
+                "<div/>"
+            ),
             Some(true)
         );
     }
@@ -507,7 +515,12 @@ mod tests {
         // cookie or not, which is why it is no longer the marker: an answer that
         // cannot tell the two apart is `None`, not an accusation.
         assert_eq!(
-            judged("ehentai", 404, "https://e-hentai.org/g/", "<title>404 Not Found</title>"),
+            judged(
+                "ehentai",
+                404,
+                "https://e-hentai.org/g/",
+                "<title>404 Not Found</title>"
+            ),
             None
         );
     }
@@ -526,8 +539,14 @@ mod tests {
         let mut v = structural("exhentai", "ipb_member_id=1; ipb_pass_hash=beef");
         assert!(v.ok);
         finish(&mut v, Ok(Live::Inconclusive));
-        assert_eq!(v.live, None, "the site proved nothing, so nothing is claimed");
-        assert!(v.note.contains("cannot tell a good cookie from a bad one"), "{v:?}");
+        assert_eq!(
+            v.live, None,
+            "the site proved nothing, so nothing is claimed"
+        );
+        assert!(
+            v.note.contains("cannot tell a good cookie from a bad one"),
+            "{v:?}"
+        );
     }
 
     #[test]
@@ -648,7 +667,11 @@ mod tests {
         let guest = ask(&client, "f95", "").await.unwrap();
         let member = ask(&client, "f95", &cookie).await.unwrap();
         println!("no cookie says {guest:?}, the saved cookie says {member:?}");
-        assert_eq!(guest, Live::No, "a cookie-less request must read as a guest");
+        assert_eq!(
+            guest,
+            Live::No,
+            "a cookie-less request must read as a guest"
+        );
         assert_eq!(member, Live::Yes, "the saved cookie must read as a member");
     }
 }
