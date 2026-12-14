@@ -1158,7 +1158,8 @@ tools/
     to carry ("zero applicable starts **no job**") predates the examination becoming a job and
     is the shape the paragraph below now contradicts: the jobless case left is an **empty
     selection**, refused as `nothing selected`, which opens no row at all. The fetching itself is *the existing paths* —
-    `video::store_video` and `ingest::store_picture` — so the politeness lanes
+    `video::store_video` and `ingest::fetch_one` (the one-thing fetch `ingest::store_picture` is a
+    report over) — so the politeness lanes
     (#15/#57), the byte ceilings (#72) and the fact rules (invariants 27/38/39) are
     inherited, not re-implemented; a parallel downloader would silently fork all four.
     The id set comes from `db::search_item_ids`, the same predicate the grid page and
@@ -1220,7 +1221,33 @@ tools/
     `timeout` instead of a generic fetch bucket. What a stall costs is stated with it: the
     video path runs on a 600 s client timeout and `store_video` checks the cancel flag
     **between chunks**, and a stalled send produces no chunks, so one hung item can hold the
-    batch for about ten minutes and Stop cannot cut that short.
+    batch for about ten minutes and Stop cannot cut that short. And a refusal **sentence** that
+    names another part of the app is part of the interface, so it may only name a door that
+    delivers the state it promises — and it gets measured as one. The `page` sentence ("Re-fetch
+    metadata names its file, then store that file per item") sent the user to a Re-fetch that kept
+    **nothing**: `apply_meta` writes the tile, the extension tag, the tags and the title,
+    `report.images_found` only *counted* the names the page had listed, and the only production
+    caller of `remember_candidates` was `clip()` — so the case written before the fix measured an
+    empty candidate list and the next press printed the same refusal. Re-fetch now hands its names
+    to `remember_candidates` beside `apply_meta` (`ingest.rs:2716`) as **candidates only**: no byte
+    is fetched there, which is what keeps #53's one-download-stays-a-deliberate-act rule and the
+    polite lanes (#15/#57) untouched. It is deliberately **not** lifted into `apply_meta`, because
+    a version sweep asks for no images (`fetch_meta_with(..., false)` from `check_updates`,
+    `ingest.rs:2453`) and would otherwise write candidate rows for pages it was told not to read
+    images from; `clip()` keeps its own call, and remembering twice is a no-op because
+    `db::remember_source_images` is `INSERT OR IGNORE` over `UNIQUE (item_id, url)` (`db.rs:2058`).
+    Both doors then fetch through `ingest::fetch_one` (`ingest.rs:1765`), pulled out of
+    `store_picture` with its body unchanged, so the examination and the Sources button cannot
+    disagree about what a candidate is — which is also why an e-hentai `/s/` slideshow candidate
+    reads as **applicable** instead of `page`: that page names its own art and the shared fetch
+    stores it, and a gallery's candidates are its slideshow page links for the same reason
+    (`eh_gallery` keeps `g.slides`, `ingest.rs:1180-1182`). The sentences that failed the same
+    audit now name a door that works: `dead` no longer offers a re-fetch, because nothing in this
+    app ever clears `sources.dead` and the Sources door's `db::insert_source` row (`db.rs:1999`) is
+    live; the local-picture sentence says the importer's copy lands **as its own entry**
+    (`importer.rs:443-446`), which is where its bytes actually go; and the two path/folder
+    sentences no longer send the user to *+ Video* / *+ Images* for a file that is not there.
+    TESTING item 54 carries the measurements, including the claim it did **not** measure.
 
 ## 5. Testing
 

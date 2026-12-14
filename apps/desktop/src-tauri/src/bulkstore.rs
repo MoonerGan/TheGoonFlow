@@ -160,7 +160,16 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
             title,
             refused(
                 "dead",
-                "every source for this item is marked dead — Re-fetch metadata or replace the link",
+                // The old sentence said "Re-fetch metadata or replace the link". The
+                // first half was a no-op: nothing in this app ever clears `sources.dead`
+                // (`insert_source` writes the schema's default of 0, `db.rs:1999`, and no
+                // path UPDATEs the column), so a re-fetch over a dead source leaves the
+                // item refused the same way. The door that does work is the Sources one:
+                // `add_source` (`lib.rs:2346`) → `db::insert_source`, whose new row is
+                // live. Pinned by `the_dead_refusal_names_the_door_that_lifts_the_mark_
+                // because_refetch_does_not`.
+                "every source for this item is marked dead — add a working link under Sources; \
+                 re-fetching metadata does not lift the mark",
             ),
         );
     }
@@ -185,8 +194,17 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
                 title,
                 refused(
                     "folder",
+                    // The path is not a file, so this button has no byte to copy and no
+                    // byte to fetch. The old sentence sent the user to + Video, which
+                    // cannot make this path exist: `import_video_files` (`importer.rs:530`)
+                    // takes a path list, skips anything whose name is not a video name,
+                    // and otherwise makes a **new** entry tracked by `file:///` path — it
+                    // never attaches a file to an item that already exists. So the
+                    // sentence names what that door really is (a tracker of where a file
+                    // is now), and nothing more.
                     format!(
-                        "the video source is a local path that is not a file ({}) — add it with + Video",
+                        "the video source is a local path that is not a file ({}) — nothing to \
+                         copy; if the file moved, + Video tracks where it is now",
                         p.display()
                     ),
                 ),
@@ -199,10 +217,18 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     // image file and not yet stored, or a source that is itself a **remote** image
     // file. A `file://` source is excluded here — it belongs to the refusal below,
     // never to a doomed fetch (store_picture speaks http(s) only).
-    if let Some(c) = candidates
-        .iter()
-        .find(|c| c.stored_at.is_none() && ingest::media_ext(&c.url) == Some("image"))
-    {
+    //
+    // A candidate may also be an e-hentai **slideshow page** (`/s/…`), because that
+    // is what an e-hentai item's candidate list actually holds: `eh_gallery` keeps
+    // `g.slides` (`ingest.rs:1180`) since the art url the page hands out carries a
+    // per-request host and keystamp and is not worth remembering. Refusing those
+    // would be the `page` sentence lying in a second costume — that door's own
+    // button stores such a link today, through the `eh_is_show` branch of
+    // `ingest::fetch_one` (`ingest.rs:1812`), which is the fetch this action runs.
+    if let Some(c) = candidates.iter().find(|c| {
+        c.stored_at.is_none()
+            && (ingest::media_ext(&c.url) == Some("image") || ingest::eh_is_show(&c.url))
+    }) {
         return (title, Decision::Applicable(Action::Picture(c.url.clone())));
     }
     if let Some(s) = d.sources.iter().find(|s| {
@@ -216,13 +242,21 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     // which is not this card. So a `file://` picture is refused with the door that
     // does copy it, never handed to a doomed fetch. (A `file:///` **video** above
     // *is* applicable: `store_video` copies that in, and this reuses it.)
+    //
+    // The named door, measured by its own code: `importer::import_image_files`
+    // (`importer.rs:429`, behind `api.ts:410`) reads each path with `fs::read` and
+    // puts those bytes in the vault with `media::put_full_image` — under **one new
+    // Gallery entry** for the batch (`new_id("i")` then `kind: ItemKind::Gallery`,
+    // `importer.rs:443-446`), not as another frame on this item. Hence "as its own
+    // entry" below, which is the part the old sentence left out.
     if let Some(s) = d.sources.iter().find(|s| s.url.starts_with("file://")) {
         if ingest::media_ext(&s.url) == Some("image") {
             return (
                 title,
                 refused(
                     "local",
-                    "the picture is already on this machine — + Images copies it into the vault; this button only pulls remote bytes",
+                    "the picture is already on this machine — + Images copies it into the vault \
+                     as its own entry; this button only pulls remote bytes",
                 ),
             );
         }
@@ -230,8 +264,14 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
             title,
             refused(
                 "folder",
+                // A folder is not something either door can take: `import_image_files`
+                // `fs::read`s each path (`importer.rs:474`), so a directory counts as
+                // failed, and `import_video_files` skips any path whose name is not a
+                // video name (`importer.rs:546`). So the sentence points at the files
+                // inside the folder, which is what those two doors do accept.
                 format!(
-                    "the source is a local folder/path ({}) — add it with + Images or + Video",
+                    "the source is a local folder/path ({}) — add the files inside it with \
+                     + Images or + Video",
                     s.url
                 ),
             ),
@@ -241,6 +281,20 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     // A source that is a page (a booru post page, a gallery, a game thread) or a
     // non-file link. Naming its file is Re-fetch metadata's job (#36), not a byte
     // pull; store that one file per item once it is named.
+    //
+    // The sentence is a **direction**, and both halves of it exist:
+    //
+    // * "Re-fetch metadata names its file" — `re_enrich_items` (`lib.rs:2282`) →
+    //   `ingest::reenrich_item`, which now hands the names it read to
+    //   `remember_candidates` next to `apply_meta` (`ingest.rs:2716`), so the page's
+    //   files land in `source_images` as candidates with `stored_at` NULL. Before
+    //   that call this sentence was a no-op, measured: the case named in TESTING item
+    //   54 failed with `left: []` where the two named files should have been, and the
+    //   next press printed this same refusal again.
+    // * "then store that file per item" — the candidate step above calls the item
+    //   applicable and `run_work` stores one file per item through
+    //   `ingest::fetch_one`, the same fetch the Sources button uses. One file, not
+    //   the whole page: #53's rule, and the polite lane's (#57).
     if !d.sources.is_empty() {
         return (
             title,
@@ -585,7 +639,12 @@ pub async fn run_work(
                 Err(e) => Outcome::Refused(e),
             },
             Action::Picture(url) => {
-                match ingest::store_picture(core, w.id.clone(), url.clone()).await {
+                // The same fetch the Sources button runs (`ingest::fetch_one`), so a
+                // candidate this examination called applicable is stored by code that
+                // is not allowed to disagree with the examination about what a
+                // candidate is. `already` is the vault having these exact bytes: it is
+                // counted as already-local, never as a new store.
+                match ingest::fetch_one(core, &w.id, url).await {
                     Ok(r) if r.already => Outcome::Already,
                     Ok(_) => Outcome::Stored,
                     Err(e) => Outcome::Refused(e),
@@ -1007,6 +1066,171 @@ mod tests {
         db::set_site_setting(conn, site, Some(true), None, Some(0), 0).unwrap();
     }
 
+    // ---------- a page that names its file, served on loopback ----------
+    //
+    // `serve_bulk` above is a **file** host: everything a bulk store can pull by
+    // itself. What this section adds is the other half of the card — a source that is
+    // a *page*, whose file only the site's own page states — because the `page`
+    // refusal's sentence in `classify_item` ("the source is a page or a link, not a
+    // file — Re-fetch metadata names its file, then store that file per item") sends the
+    // user to Re-fetch metadata, and that claim can only be measured by running Re-fetch
+    // over a page.
+    //
+    // Every url here is placeholder-shaped (`9000013`, `9000009`, `aaaaaaaaaa`): the
+    // same fake vocabulary `goon-core`'s fixture audit lists in
+    // `the_audit_refuses_a_real_shaped_url`, which is what keeps these from naming a
+    // real item.
+
+    /// The thread page a `Mode::F95` source points at.
+    const F95_THREAD: &str = "http://f95zone.to/threads/some-game.9000013/";
+
+    /// A XenForo thread page: `og:title` plus two post attachments. The second one
+    /// is spelled with `data-url` rather than `data-src`, so the list the page names
+    /// comes out of both halves of `parse_f95_post_images`' fallback chain.
+    const F95_PAGE: &str = r##"<html><head><meta property="og:title" content="Fake Game [v0.3] [renpy] | f95zone"></head>
+<body><article class="message-body">
+<img src="data:image/svg+xml;charset=utf-8,%3Csvg%3E" data-src="http://attachments.f95zone.to/2026-11-9000015_first.png" class="bbImage lazyload" alt="screenshot">
+<img src="data:image/svg+xml;charset=utf-8,%3Csvg%3E" data-url="http://attachments.f95zone.to/2026-11-9000016_second.png" class="bbImage lazyload" alt="screenshot">
+</article></body></html>"##;
+
+    /// The attachment host. It answers a **guest** with `403` and the logged-in
+    /// cookie with the picture, which is the state the note at `ingest.rs:1606-1610`
+    /// tells the user to fix by saving a cookie under Sources.
+    const F95_FIRST: &str = "http://attachments.f95zone.to/2026-11-9000015_first.png";
+    const F95_SECOND: &str = "http://attachments.f95zone.to/2026-11-9000016_second.png";
+
+    /// An e-hentai gallery page: the name, the page count, and one slideshow link
+    /// per page. Deliberately **no cover box** (`eh_cover_tile` finds none), so the
+    /// only thing this page teaches the item is the list of page links.
+    const EH_GRID: &str = r##"<html><body><h1 id="gn">Fake Gallery</h1>
+<table><tr><td>Length:</td><td class="gdt2">2 pages</td></tr></table>
+<div id="gdt"><div class="gdtm"><div><a href="http://e-hentai.org/s/aaaaaaaaaa/9000009-1">1</a></div></div>
+<div class="gdtm"><div><a href="http://e-hentai.org/s/aaaaaaaaaa/9000009-2">2</a></div></div></div>
+</body></html>"##;
+
+    const EH_GALLERY: &str = "http://e-hentai.org/g/9000009/0123456789/";
+    const EH_PAGE_1: &str = "http://e-hentai.org/s/aaaaaaaaaa/9000009-1";
+    const EH_PAGE_2: &str = "http://e-hentai.org/s/aaaaaaaaaa/9000009-2";
+
+    /// One slideshow page: the art it shows for that page, and the gallery link
+    /// with its key (`eh_gallery_link` reads it back out of this). The same shell is
+    /// answered for either page link; the case below never asks for page 2, and that
+    /// is one of its assertions, so nothing here has to tell the two pages apart.
+    const EH_SHOW: &str = r##"<html><head><title>Fake Gallery page 1</title></head><body>
+<div id="i3"><img id="img" src="http://ehgt.org/f/9000009-1.png"></div>
+<div id="i5"><a href="http://e-hentai.org/g/9000009/0123456789/">gallery</a> <span>1</span> / <span>2</span></div>
+</body></html>"##;
+
+    const EH_ART_1: &str = "http://ehgt.org/f/9000009-1.png";
+
+    /// One loopback HTTP server, wired in as the vault's own `proxy_url`.
+    ///
+    /// Why a proxy rather than a plain `http://127.0.0.1:<port>` url: `ingest::classify`
+    /// chooses the adapter from the **host**, and every adapter that reads a *page*
+    /// (`Mode::F95`, `Mode::Ehentai`) belongs to a real host name — a loopback url
+    /// classifies as `DirectMedia` or nothing. An HTTP proxy is handed the whole
+    /// target url in its request line, so the adapter runs for real while every
+    /// socket stays on 127.0.0.1: no DNS, no real host, nothing new to build. It is
+    /// also the app's own mechanism (`meta.proxy_url`, read by `http::build_client`
+    /// for every client this crate makes), and
+    /// `http::wiring_tests::vault_proxy_is_applied_to_clients` is the test that
+    /// already pins that route with no network.
+    struct PageHost {
+        proxy: String,
+        /// every target url this fixture was asked for, in the order it was asked
+        asked: Arc<std::sync::Mutex<Vec<String>>>,
+        _server: std::thread::JoinHandle<()>,
+    }
+
+    fn serve_pages() -> PageHost {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback port");
+        let port = listener.local_addr().unwrap().port();
+        let asked: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked2 = asked.clone();
+        let server = std::thread::spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(mut stream) = incoming else { break };
+                let mut buf = [0u8; 4096];
+                let n = match stream.read(&mut buf) {
+                    Ok(n) if n > 0 => n,
+                    _ => continue,
+                };
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                // A proxied request line names the whole target, not just a path.
+                let target = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let member = head.to_ascii_lowercase().contains("cookie:");
+                asked2.lock().unwrap().push(target.clone());
+                let (status, ctype, body) = match target.as_str() {
+                    F95_THREAD => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        F95_PAGE.as_bytes().to_vec(),
+                    ),
+                    F95_FIRST | F95_SECOND => {
+                        if member {
+                            ("200 OK", "image/png", png_body(15))
+                        } else {
+                            ("403 Forbidden", "text/plain", b"members only".to_vec())
+                        }
+                    }
+                    EH_GALLERY => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        EH_GRID.as_bytes().to_vec(),
+                    ),
+                    EH_PAGE_1 | EH_PAGE_2 => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        EH_SHOW.as_bytes().to_vec(),
+                    ),
+                    EH_ART_1 => ("200 OK", "image/png", png_body(16)),
+                    _ => ("404 Not Found", "text/plain", b"nothing here".to_vec()),
+                };
+                let mut reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                reply.extend_from_slice(&body);
+                let _ = stream.write_all(&reply);
+                let _ = stream.flush();
+            }
+        });
+        PageHost {
+            proxy: format!("http://127.0.0.1:{port}"),
+            asked,
+            _server: server,
+        }
+    }
+
+    /// Point this scratch vault at the fixture, through the same meta key the
+    /// app's proxy setting writes — so the enrich path and the store paths share
+    /// one route, exactly as they do for a user behind a real proxy.
+    fn point_at_host(conn: &Connection, host: &PageHost) {
+        db::set_meta(conn, "proxy_url", Some(&host.proxy)).unwrap();
+    }
+
+    /// What the fixture was asked for, one entry per request, in order. Read off the
+    /// socket, not out of the code: "it named the file" and "it fetched the file"
+    /// have to be two different measurements.
+    fn asked(host: &PageHost) -> Vec<String> {
+        host.asked.lock().unwrap().clone()
+    }
+
+    /// The door the `page` sentence names. `re_enrich_items` (`lib.rs:2252`) calls
+    /// `ingest::reenrich_item` per item, which is exactly what this does.
+    async fn refetch(core: &Core, id: &str) -> ingest::EnrichReport {
+        let job = core
+            .jobs
+            .start("enrich", "re-fetch one item")
+            .expect("no other enrich job is running in this scratch core");
+        let report = ingest::reenrich_item(core, id, &job)
+            .await
+            .expect("the re-fetch reached the fixture");
+        job.finish("done");
+        report
+    }
+
     // ---------- classification (pure, no network) ----------
 
     #[test]
@@ -1327,8 +1551,8 @@ mod tests {
     /// Chunk 1: the vault closes in the gap between holds — the Lock/Nuke case. `opened =
     /// None` is exactly what `lock_core` does to the shared state under this same mutex
     /// (`lib.rs:320-327`), and the house test for the same race drives it the same way
-    /// (`ingest.rs:3950`). What the report has to do is say the selection was **not**
-    /// examined, name how far the pass got, and carry no buckets at all.
+    /// (`ingest::tests::clip_gives_up_when_the_vault_locks_while_it_waits`, `ingest.rs:4016`).
+    /// The report has to say the selection was **not** examined, name how far the pass
     #[test]
     fn a_vault_that_closes_between_holds_reports_the_selection_as_not_examined() {
         let (core, tmp) = crate::scratch_core("bulk-midlock", true);
@@ -2460,6 +2684,431 @@ mod tests {
             worst_hold_ms < 1_000,
             "one classification chunk of {CLASSIFY_CHUNK} ids held the vault mutex for {worst_hold_ms} ms in {profile}"
         );
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    // ---------- the `page` refusal's sentence, measured ----------
+
+    /// The `page` refusal is the one this action prints that talks about **another
+    /// part of the app**: "Re-fetch metadata names its file, then store that file per
+    /// item". That is a claim about what Re-fetch *keeps*, so it gets a case that runs
+    /// the real Re-fetch path over a real page adapter on loopback and then reads the
+    /// item back.
+    ///
+    /// What this case caught (measured before any fix, in the words the assertions
+    /// failed with): `source_images_for` was **empty** and the second press answered
+    /// `page` again. `apply_meta` writes the thumbnail, the tags and the title, and
+    /// `reenrich_item` only *counted* the names it had read (`report.images_found`);
+    /// the only production caller of `remember_candidates` was `clip()`
+    /// (`ingest.rs:2314`). So the instruction was a no-op, and the item was refused the
+    /// same way after following it as before it.
+    #[tokio::test]
+    async fn refetch_names_the_file_the_page_refusal_sends_the_user_to() {
+        let (core, tmp) = crate::scratch_core("bulk-refetch-names", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "f95");
+            mk(conn, "b-thread", "Bulk Thread", &[("f95", F95_THREAD)], &[]);
+
+            // Step 1: the press the user starts with, and the sentence it prints.
+            let (title, d) = classify_item(conn, "b-thread");
+            assert_eq!(title, "Bulk Thread");
+            assert!(
+                matches!(&d, Decision::Refused { code, reason }
+                    if *code == "page" && reason.contains("Re-fetch metadata names its file")),
+                "a page-only item is refused `page`, and that sentence is the claim: {d:?}"
+            );
+        }
+
+        // Step 2: do exactly what the sentence says, through the door the app uses.
+        let report = refetch(&core, "b-thread").await;
+        assert_eq!(
+            report.enriched, 1,
+            "the thread page was read: {:?}",
+            report.notes
+        );
+        assert_eq!(
+            report.images_found, 2,
+            "the page named two attachment files"
+        );
+        assert!(
+            report.notes.iter().any(|n| n.contains("none came through")),
+            "the attachment host refused the guest, and the report has to say so: {:?}",
+            report.notes
+        );
+
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+
+            // The half that was missing: naming a file means the item *keeps* the name.
+            let cands = db::source_images_for(conn, "b-thread");
+            let urls: Vec<&str> = cands.iter().map(|c| c.url.as_str()).collect();
+            assert_eq!(
+                urls,
+                [F95_FIRST, F95_SECOND],
+                "Re-fetch must leave the files it named on the item, or the sentence is a no-op"
+            );
+            assert!(
+                cands.iter().all(|c| c.stored_at.is_none()),
+                "naming a file is not fetching it (#53: one download stays a deliberate act)"
+            );
+            assert!(
+                !vaulted(conn, "b-thread"),
+                "the re-fetch stored no bytes, so this item is not `already`"
+            );
+
+            // Step 3: the press that must now work, with nothing else in between.
+            let (_t, d) = classify_item(conn, "b-thread");
+            assert_eq!(
+                d,
+                Decision::Applicable(Action::Picture(F95_FIRST.into())),
+                "the second press must not print the first refusal again"
+            );
+        }
+
+        // And what actually went over the wire: one page read, the two named
+        // attachments tried for a cover, and nothing else.
+        assert_eq!(
+            asked(&host),
+            [F95_THREAD, F95_FIRST, F95_SECOND].map(str::to_string)
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The same sentence, walked all the way to bytes in the vault: refusal `page` →
+    /// Re-fetch names the file → the item is applicable → **Store selected** stores it.
+    /// Every count in this case is read off the fixture's socket, so "it named the
+    /// file" and "it fetched the file" are separate measurements.
+    #[tokio::test]
+    async fn the_page_refusal_sentence_is_honoured_end_to_end_down_to_stored_bytes() {
+        let (core, tmp) = crate::scratch_core("bulk-refetch-chain", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "f95");
+            mk(conn, "b-chain", "Bulk Chain", &[("f95", F95_THREAD)], &[]);
+            let (_t, d) = classify_item(conn, "b-chain");
+            assert!(
+                matches!(&d, Decision::Refused { code, .. } if *code == "page"),
+                "first press: {d:?}"
+            );
+        }
+
+        let report = refetch(&core, "b-chain").await;
+        assert_eq!(report.images_found, 2, "the page named two files");
+        // The re-fetch also says, in its own words, what stands between this item and
+        // those bytes. That sentence is the one the next press then proves true, so it
+        // is asserted here rather than assumed: `f95_thread` puts it in `Meta.note`
+        // (`ingest.rs:1606-1610`) and `reenrich_item` carries it into the report
+        // (`ingest.rs:2722-2724`).
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("save your f95 cookie under Sources")),
+            "the re-fetch names the login the fixture gates: {:?}",
+            report.notes
+        );
+
+        // Second press: the item is now applicable, and the only thing in the way is
+        // the login the re-fetch's own note named. That is a host refusal, not this
+        // action refusing something it could have fetched.
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            let (_t, d) = classify_item(conn, "b-chain");
+            assert_eq!(d, Decision::Applicable(Action::Picture(F95_FIRST.into())));
+        }
+        let gated = store_selected(&core, vec!["b-chain".into()]).await.unwrap();
+        assert_eq!(gated.applicable, 1, "the item is no longer refused by name");
+        assert_eq!(gated.stored, 0);
+        assert_eq!(gated.refused, 1);
+        assert_eq!(gated.details[0].code, "host");
+        assert!(
+            gated.details[0].reason.contains("http 403"),
+            "the attachment host refused the guest: {:?}",
+            gated.details[0].reason
+        );
+
+        // Third press, after the fix the note asked for: the cookie goes in through the
+        // Sources door, the same store every fetch reads.
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            db::set_site_setting(
+                conn,
+                "f95",
+                Some(true),
+                Some("ipb_member_id=1; ipb_pass_hash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                None,
+                700,
+            )
+            .unwrap();
+        }
+        let stored = store_selected(&core, vec!["b-chain".into()]).await.unwrap();
+        assert_eq!(stored.applicable, 1);
+        assert_eq!(stored.stored, 1);
+        assert_eq!(stored.picture_stored, 1);
+        assert_eq!(stored.refused, 0, "{:?}", stored.details);
+        assert!(stored.summary.contains("stored 1"), "{}", stored.summary);
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            assert!(vaulted(conn, "b-chain"), "the named file is in the vault");
+            let cands = db::source_images_for(conn, "b-chain");
+            assert_eq!(cands.len(), 2, "both names the page carried are kept");
+            assert!(
+                cands[0].stored_at.is_some(),
+                "the candidate that was stored is marked stored"
+            );
+            assert!(
+                cands[1].stored_at.is_none(),
+                "the other named file is still only a candidate: one picture per click (#53)"
+            );
+        }
+
+        // The socket's own account: one page read, two attachments tried for the cover,
+        // then one refused press, then the stored one. Page 2 was never fetched.
+        assert_eq!(
+            asked(&host),
+            [
+                F95_THREAD, F95_FIRST, F95_SECOND, // the re-fetch
+                F95_FIRST,  // the press with no cookie
+                F95_FIRST,  // the press that stored it
+            ]
+            .map(str::to_string)
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The other page shape the `page` sentence has to hold for: an e-hentai gallery.
+    /// What its Re-fetch remembers are slideshow **page** links, not file links
+    /// (`eh_gallery` keeps `g.slides`, `ingest.rs:1180-1182`, because the art url the
+    /// page hands out is per-request and worthless to keep). Refusing those is the
+    /// same lie in a different costume: the Sources button stores exactly such a link
+    /// today, through `fetch_one`'s `eh_is_show` branch (`ingest.rs:1812`), so Store
+    /// selected has to accept what that door accepts.
+    #[tokio::test]
+    async fn a_gallery_pages_candidate_stores_because_its_page_names_its_own_art() {
+        let (core, tmp) = crate::scratch_core("bulk-refetch-gallery", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "ehentai");
+            mk(
+                conn,
+                "b-gallery",
+                "Bulk Gallery",
+                &[("ehentai", EH_GALLERY)],
+                &[],
+            );
+            let (_t, d) = classify_item(conn, "b-gallery");
+            assert!(
+                matches!(&d, Decision::Refused { code, .. } if *code == "page"),
+                "first press: {d:?}"
+            );
+        }
+
+        let report = refetch(&core, "b-gallery").await;
+        assert_eq!(report.images_found, 2, "the gallery named two of its pages");
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("listed under Sources")),
+            "the report has to say where the pages went: {:?}",
+            report.notes
+        );
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            let cands = db::source_images_for(conn, "b-gallery");
+            assert_eq!(
+                cands.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(),
+                [EH_PAGE_1, EH_PAGE_2],
+                "a gallery keeps its page links, which is what #53 says is worth keeping"
+            );
+            assert!(
+                !vaulted(conn, "b-gallery"),
+                "the fixture gallery has no cover box, so a re-fetch stores nothing here"
+            );
+            let (_t, d) = classify_item(conn, "b-gallery");
+            assert_eq!(
+                d,
+                Decision::Applicable(Action::Picture(EH_PAGE_1.into())),
+                "a gallery page link is fetchable, because its page states its own art"
+            );
+        }
+
+        let stored = store_selected(&core, vec!["b-gallery".into()])
+            .await
+            .unwrap();
+        assert_eq!(
+            stored.stored, 1,
+            "the store ran through the same eh door the Sources button uses: {:?}",
+            stored.details
+        );
+        assert_eq!(stored.picture_stored, 1);
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            assert!(vaulted(conn, "b-gallery"), "page 1's art is in the vault");
+            let cands = db::source_images_for(conn, "b-gallery");
+            assert!(cands[0].stored_at.is_some(), "page 1 is marked stored");
+            assert!(
+                cands[1].stored_at.is_none(),
+                "page 2 was never fetched: one picture per click (#53)"
+            );
+        }
+        // gallery page, the slideshow page, the art that page named — and page 2 was
+        // not asked for at all.
+        assert_eq!(
+            asked(&host),
+            [EH_GALLERY, EH_PAGE_1, EH_ART_1].map(str::to_string)
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// Re-fetch now writes candidates on every pass, so two things have to stay true:
+    /// the list does not grow (`remember_source_images` is `INSERT OR IGNORE` on
+    /// UNIQUE (item_id, url), `db.rs:2058`), and a candidate the user already stored
+    /// does not come back to life as a new one.
+    #[tokio::test]
+    async fn a_second_refetch_neither_grows_the_list_nor_unstores_a_stored_candidate() {
+        let (core, tmp) = crate::scratch_core("bulk-refetch-twice", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "f95");
+            mk(conn, "b-twice", "Bulk Twice", &[("f95", F95_THREAD)], &[]);
+        }
+        refetch(&core, "b-twice").await;
+        let first = {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            let cands = db::source_images_for(conn, "b-twice");
+            // Pretend the user stored the first one through the Sources button: that is
+            // exactly what `store_picture` writes (`db::mark_source_image_stored`).
+            db::mark_source_image_stored(conn, "b-twice", F95_FIRST, 1_700_000_600);
+            cands
+        };
+        assert_eq!(
+            first.len(),
+            2,
+            "one row per named file, from the first pass"
+        );
+
+        refetch(&core, "b-twice").await;
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            let again = db::source_images_for(conn, "b-twice");
+            assert_eq!(
+                again.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(),
+                [F95_FIRST, F95_SECOND],
+                "a re-fetch of the same page does not grow the list, or reorder it"
+            );
+            assert_eq!(
+                again[0].found_at, first[0].found_at,
+                "a known url's row is never touched, so its first sighting survives"
+            );
+            assert!(
+                again[0].stored_at.is_some(),
+                "the stored candidate is still stored after the re-fetch"
+            );
+            assert!(again[1].stored_at.is_none());
+            // And with one candidate stored and one left, the item is still applicable —
+            // for the one that is *not* stored.
+            let (_t, d) = classify_item(conn, "b-twice");
+            assert_eq!(
+                d,
+                Decision::Applicable(Action::Picture(F95_SECOND.into())),
+                "a stored candidate must not be the one a later press re-fetches"
+            );
+        }
+        assert_eq!(
+            asked(&host),
+            [F95_THREAD, F95_FIRST, F95_SECOND, F95_THREAD, F95_FIRST, F95_SECOND]
+                .map(str::to_string)
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The neighbouring sentence with the same shape: the `dead` refusal in
+    /// `classify_item` used to say "Re-fetch metadata or replace the link". Measured,
+    /// the first half was a no-op — `reenrich_item` never writes `sources.dead`, and no
+    /// path in this app does (the only writer of that column in the tree is this
+    /// module's own `kill_sources` helper). What does lift the mark is the Sources door:
+    /// `add_source` (`lib.rs:2346`) → `db::insert_source` (`db.rs:1999`), whose new row
+    /// takes the schema's `dead` default of 0. The sentence now names that door and
+    /// nothing else, and this case pins both halves.
+    #[tokio::test]
+    async fn the_dead_refusal_names_the_door_that_lifts_the_mark_because_refetch_does_not() {
+        let (core, tmp) = crate::scratch_core("bulk-dead-sentence", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "f95");
+            mk(
+                conn,
+                "b-dead2",
+                "Bulk Dead Refetch",
+                &[("f95", F95_THREAD)],
+                &[],
+            );
+            kill_sources(conn, "b-dead2");
+            let (_t, d) = classify_item(conn, "b-dead2");
+            assert!(
+                matches!(&d, Decision::Refused { code, reason }
+                    if *code == "dead" && reason.contains("Sources")
+                        && !reason.contains("Re-fetch metadata or")),
+                "the dead refusal must name a door that works: {d:?}"
+            );
+        }
+
+        let report = refetch(&core, "b-dead2").await;
+        assert_eq!(report.sources, 1);
+        assert_eq!(
+            report.images_found, 2,
+            "the re-fetch really did read the page, dead mark or not"
+        );
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            let (_t, d) = classify_item(conn, "b-dead2");
+            assert!(
+                matches!(&d, Decision::Refused { code, .. } if *code == "dead"),
+                "Re-fetch metadata does not lift the mark, and the sentence no longer claims it does: {d:?}"
+            );
+
+            // The door it does name: drop the dead link, add the working one.
+            let src = db::get_item(conn, "b-dead2").unwrap().unwrap().sources;
+            db::delete_source(conn, "b-dead2", src[0].id).unwrap();
+            db::insert_source(conn, "b-dead2", "f95", F95_FIRST, None, None).unwrap();
+            let (_t, d) = classify_item(conn, "b-dead2");
+            assert_eq!(
+                d,
+                Decision::Applicable(Action::Picture(F95_FIRST.into())),
+                "a live source takes the dead one's place and the item is storeable"
+            );
+        }
+        drop(host);
         std::fs::remove_dir_all(&tmp).ok();
     }
 }

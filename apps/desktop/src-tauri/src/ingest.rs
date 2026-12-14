@@ -1732,30 +1732,48 @@ pub fn remember_candidates(conn: &rusqlite::Connection, item_id: &str, images: &
     db::remember_source_images(conn, item_id, images, now_secs())
 }
 
-/// #53: fetch **one** picture the user picked and store it on the item.
+/// What came back from [`fetch_one`].
+#[derive(Debug)]
+pub struct FetchOutcome {
+    /// the type the bytes sniffed as
+    pub mime: String,
+    pub bytes: usize,
+    /// the vault already held **these exact bytes** (deduped by content hash)
+    pub already: bool,
+    /// a tile was made for a card that had none
+    pub tile: bool,
+    /// anything the user should be told that is not an error
+    pub note: Option<String>,
+}
+
+/// Fetch **one** thing the user (or the examination) named, and put its bytes in
+/// the vault.
 ///
-/// Same guarantees as a clip, because it is the same machinery: the site's rate
-/// box is honoured through the queue lane (#57), the cookie comes from the same
-/// per-site store, the bytes are typed by sniffing (#46), the size ceiling is the
-/// cover ceiling, and a Lock or Nuke mid-fetch gives the picture up instead of
-/// writing into a closing vault. This is the deliberate alternative to downloading
-/// a whole thread: the user chose this image, so it is the only one fetched.
-pub async fn store_picture(
-    core: &Core,
-    item_id: String,
-    url: String,
-) -> Result<StorePictureReport, String> {
+/// #73 pulled this out of [`store_picture`] — body unchanged — so that the two
+/// doors which store one thing apiece cannot drift apart: #53's Sources button and
+/// #73's Store selected. Same lane (#57), same cookie store, same referer rule,
+/// same sniffing (#46), same media ceiling (#72), same content-hash dedup, same
+/// give-up-if-the-vault-closed rule, one `stored_at` mark on the candidate row.
+/// `store_picture` is now that report's shape over this function.
+///
+/// The url may be a **file** url or a slideshow **page** url, because both are
+/// things this app keeps as a candidate: e-hentai's art url carries a per-request
+/// host and keystamp, so what `eh_gallery` remembers is `g.slides`, the page links
+/// (`:1180`), and this function reads one of those pages and stores the art the
+/// page names. That is also why `bulkstore::classify_item` is allowed to call a
+/// `/s/` candidate applicable — see the note there.
+pub async fn fetch_one(core: &Core, item_id: &str, url: &str) -> Result<FetchOutcome, String> {
     let url = url.trim().to_string();
     if url.is_empty() {
         return Err("no url".into());
     }
 
-    // Phase 1 (sync): the item, the site whose rate box and cookie govern this
-    // fetch, and the page to name as referer (attachment hosts gate hotlinks).
+    // Phase 1 (sync): the site whose rate box and cookie govern this fetch, and
+    // the page to name as referer (attachment hosts gate hotlinks).
     let (site, rate_ms, cookie, referer) = {
         let inner = core.inner.lock().unwrap();
         let conn = &inner.opened.as_ref().ok_or("vault is locked")?.conn;
-        let d = db::get_item(conn, &item_id)
+        let d = db::get_item(conn, item_id)
             .map_err(|e| e.to_string())?
             .ok_or("no such item in this vault")?;
         let site = d
@@ -1804,27 +1822,33 @@ pub async fn store_picture(
 
     // Phase 3 (sync): store, mark the candidate stored, and report.
     let mut inner = core.inner.lock().unwrap();
-    let conn = &inner.opened.as_mut().ok_or("vault is locked")?.conn;
-    let fresh = media::put_full_image(conn, &item_id, &bytes);
-    db::mark_source_image_stored(conn, &item_id, &url, now_secs());
+    let conn = &mut inner.opened.as_mut().ok_or("vault is locked")?.conn;
+    let fresh = media::put_full_image(conn, item_id, &bytes);
+    db::mark_source_image_stored(conn, item_id, &url, now_secs());
     // An item with no tile yet gets one from this picture, so the grid stops
     // showing a nameless card; an item that already has its cover keeps it.
     let mut tile = false;
-    let mut note = None;
-    if media::get_thumb(conn, &item_id).is_none() {
+    let mut note: Option<String> = None;
+    if media::get_thumb(conn, item_id).is_none() {
         match media::make_thumbnail(&bytes) {
-            Some(t) => tile = media::set_thumbnail(conn, &item_id, &t),
+            Some(t) => tile = media::set_thumbnail(conn, item_id, &t),
             None if media::thumbnailable(mime) => {
-                note = Some(format!(
-                    "stored as {mime}; the picture would not decode into a tile, so the grid \
-                     tile stays missing"
-                ))
+                note = note_with(
+                    note.take(),
+                    Some(format!(
+                        "stored as {mime}; the picture would not decode into a tile, so the grid \
+                         tile stays missing"
+                    )),
+                );
             }
             None => {
-                note = Some(format!(
-                    "stored as {mime}; this build cannot decode {mime} into a tile, so the grid \
-                 tile stays missing"
-                ))
+                note = note_with(
+                    note.take(),
+                    Some(format!(
+                        "stored as {mime}; this build cannot decode {mime} into a tile, so the \
+                         grid tile stays missing"
+                    )),
+                );
             }
         }
     }
@@ -1837,14 +1861,51 @@ pub async fn store_picture(
             ),
         );
     }
-    Ok(StorePictureReport {
-        url,
+    Ok(FetchOutcome {
         mime: mime.to_string(),
         bytes: bytes.len(),
-        frames: media::media_count(conn, &item_id),
         already: !fresh,
         tile,
         note,
+    })
+}
+
+/// #53: fetch **one** picture the user picked and store it on the item.
+///
+/// Same guarantees as a clip, because it is the same machinery: the site's rate
+/// box is honoured through the queue lane (#57), the cookie comes from the same
+/// per-site store, the bytes are typed by sniffing (#46), the size ceiling is the
+/// media ceiling (#72), and a Lock or Nuke mid-fetch gives the picture up instead
+/// of writing into a closing vault. This is the deliberate alternative to
+/// downloading a whole thread: the user chose this image, so it is the only one
+/// fetched. #73 moved all of that into [`fetch_one`], so the bulk action and this
+/// button fetch one item the same way.
+pub async fn store_picture(
+    core: &Core,
+    item_id: String,
+    url: String,
+) -> Result<StorePictureReport, String> {
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return Err("no url".into());
+    }
+
+    // #73: all of this is [`fetch_one`] now — the same fetch Store selected runs —
+    // so the Sources button and the bulk action cannot drift on the lane, the
+    // cookie, the referer, the sniff, the ceiling, the dedup or the mark. The
+    // report keeps its own shape because the Sources panel reads `frames` and
+    // `tile` off it.
+    let out = fetch_one(core, &item_id, &url).await?;
+    let inner = core.inner.lock().unwrap();
+    let conn = &inner.opened.as_ref().ok_or("vault is locked")?.conn;
+    Ok(StorePictureReport {
+        url,
+        mime: out.mime,
+        bytes: out.bytes,
+        frames: media::media_count(conn, &item_id),
+        already: out.already,
+        tile: out.tile,
+        note: out.note,
     })
 }
 
@@ -2634,6 +2695,25 @@ pub async fn reenrich_item(
         // "the source answered but carried nothing new".
         let had_art = media::best_for(&opened.conn, item_id).is_some();
         let (thumb, tags, title_updated) = apply_meta(&opened.conn, item_id, site, &meta);
+        // #73, measured: this is the line that makes the `page` refusal's sentence in
+        // `bulkstore::classify_item` ("Re-fetch metadata names its file, then store that
+        // file per item") a direction instead of a no-op. `apply_meta` above keeps the
+        // thumbnail, the extension tag, the tags and the title; the *names* the page
+        // listed were only counted a few lines below and dropped, and the only
+        // production caller of `remember_candidates` was `clip()`. So an item came back
+        // from a re-fetch with `source_images` still empty and Store selected refused it
+        // `page` again — `bulkstore::tests::refetch_names_the_file_the_page_refusal_sends_
+        // the_user_to` failed with `left: []` here before this call existed.
+        //
+        // It sits here rather than inside `apply_meta`, which would hand it to clip and
+        // bookmark-enrich as well, for one measured reason: `f95_thread` fills
+        // `Meta.images` *before* it looks at `want_images` (`:1550-1560`), and the version
+        // sweep calls through `fetch_meta_with(..., false)` from `check_updates` (`:2453`),
+        // so lifting this into `apply_meta` would make a sweep that was told not to want
+        // images start writing candidate rows. Candidates only, as everywhere in #53: no
+        // byte is fetched here, so the polite lane and the mirror-off-by-default rules are
+        // untouched.
+        remember_candidates(&opened.conn, item_id, &meta.images);
         report.images_found += meta.images.len();
         if thumb || tags > 0 || title_updated {
             report.enriched += 1;

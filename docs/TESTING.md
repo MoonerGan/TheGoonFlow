@@ -1462,7 +1462,7 @@ the board's *In review* column is the current list.
 
     54. **A bulk *Store selected* is measured as a classification first, a loop second**
         (#73). DEVELOPMENT invariant 41 is the rule; this item is the evidence. The default
-        set is 19 cases, `cmd /c "cargo test -p goonflow-desktop --lib bulkstore"`; the two
+        set is 24 cases, `cmd /c "cargo test -p goonflow-desktop --lib bulkstore"`; the two
         expensive ones are `#[ignore]`d and are quoted below **with their profile**, because
         a debug figure beside a release run is a different claim.
 
@@ -1486,6 +1486,11 @@ the board's *In review* column is the current list.
         bulkstore::tests::dead_hosts_are_refused_and_the_batch_keeps_going
         bulkstore::tests::stop_keeps_what_it_stored_and_names_the_boundary
         bulkstore::tests::zero_applicable_fetches_nothing_and_never_reads_as_a_success
+        bulkstore::tests::refetch_names_the_file_the_page_refusal_sends_the_user_to
+        bulkstore::tests::the_page_refusal_sentence_is_honoured_end_to_end_down_to_stored_bytes
+        bulkstore::tests::a_gallery_pages_candidate_stores_because_its_page_names_its_own_art
+        bulkstore::tests::a_second_refetch_neither_grows_the_list_nor_unstores_a_stored_candidate
+        bulkstore::tests::the_dead_refusal_names_the_door_that_lifts_the_mark_because_refetch_does_not
         ```
 
         The pure cases decide from rows alone, no network: a 10-id selection partitions
@@ -1558,6 +1563,142 @@ the board's *In review* column is the current list.
         is the already-closed case, answered the way every other command answers it:
         `vault is locked` as an error, and the row the press opened finished with that
         sentence and `done = 0`, so a run that never started does not invite a Stop.
+
+        **A refusal sentence that names another door is an interface, and it gets measured like
+        one** (the #73 review round). Every sentence `classify_item` prints sends the user
+        somewhere, so each one was checked against the code that is supposed to deliver the state
+        it promises. The `page` sentence failed: "Re-fetch metadata names its file, then store that
+        file per item". The case was written **first**, and it failed before any fix —
+        `refetch_names_the_file_the_page_refusal_sends_the_user_to` measured `left: []` where the
+        two attachment files its fixture page named should have been, on an item its own
+        `ingest::reenrich_item` had just read end to end. `apply_meta` keeps the tile, the extension
+        tag, the tags and the title; `report.images_found` only **counted** the names it had read;
+        and the only production caller of `remember_candidates` was `clip()` (`ingest.rs:2314`). So
+        following the instruction left the item exactly as it was, refused `page` a second time. The
+        fix is one call beside `apply_meta` in `reenrich_item` (`ingest.rs:2716`) — **candidates
+        only**, no byte fetched, so #53's one-download-stays-a-deliberate-act rule and the polite
+        lanes (#15/#57) are untouched — and it is deliberately **not** lifted into `apply_meta`:
+        `f95_thread` fills `Meta.images` before it looks at `want_images` (`ingest.rs:1555`, early
+        return `:1558`) and `check_updates` calls with `want_images = false` (`ingest.rs:2453`), so
+        a version sweep that was told not to want images would start writing candidate rows.
+        `clip()` keeps its own call, and nothing double-remembers, because
+        `db::remember_source_images` is `INSERT OR IGNORE` over `UNIQUE (item_id, url)`
+        (`db.rs:2058`).
+
+        **The chain, end to end, with every request read off the socket**
+        (`the_page_refusal_sentence_is_honoured_end_to_end_down_to_stored_bytes`): the press refuses
+        `page`; the app's own Re-fetch door (`re_enrich_items`, `lib.rs:2252`, the command
+        `ingest::reenrich_item` serves) names both files and leaves them on the item with
+        `stored_at` NULL; the next press calls the item applicable **for the first named file**;
+        `store_selected` then refuses `host` with the host's own `http 403 Forbidden`, because the
+        fixture answers a guest that way — and the case **asserts the Re-fetch's own note** ("f95
+        gates its art behind a login: save your f95 cookie under Sources and re-fetch",
+        `ingest.rs:1606-1610`, carried into `EnrichReport::notes` at `ingest.rs:2722-2724`) names
+        that same state, instead of assuming it. The cookie then goes in through
+        `db::set_site_setting` (`db.rs:2660`), the store every fetch reads back with
+        `db::site_cookie` (`db.rs:2726`); and the press after that stores 1 picture, marks that
+        candidate `stored_at`, and leaves the second named file a candidate. What crossed the socket
+        is asserted as an ordered list — thread page, then the two attachments (the cover attempt
+        `f95_thread` makes), then one request for the press with no cookie, then one for the press
+        that stored it: **five**, and the second named file is never fetched, because one press is
+        one picture (#53).
+        `a_second_refetch_neither_grows_the_list_nor_unstores_a_stored_candidate` pins what writing
+        candidates on every pass has to keep true: a second Re-fetch of the same page adds no rows,
+        does not move a row's `found_at`, does not clear a stored candidate, and the press after it
+        aims at the candidate that is **not** stored.
+
+        **The fixture, because no page adapter is reachable from a loopback url.**
+        `ingest::classify` chooses its adapter from the **host** (`HOST_SUFFIXES`,
+        `ingest.rs:90-117`), and every adapter that reads a page belongs to a real host name, so
+        `http://127.0.0.1:<port>/…` can never reach `Mode::F95` or `Mode::Ehentai` — which is
+        itself a fact about the `page` sentence: on the one host a test can name with an ip literal,
+        no page mode exists to re-fetch. The cases therefore point the
+        vault's own `proxy_url` meta at a loopback listener, the same key the app's proxy setting
+        writes and that `http::build_client` reads for every client this crate makes
+        (`http.rs:94-112`): an HTTP proxy is handed the **whole target url in its request line**, so
+        the real adapter runs while every socket stays on 127.0.0.1 — no DNS, no real host, nothing
+        new built — and that route is already pinned by
+        `http::wiring_tests::vault_proxy_is_applied_to_clients` (`http.rs:301`). The one listener
+        answers an f95 thread page naming two attachments (one via `data-src`, one via `data-url`, so
+        both halves of `parse_f95_post_images`' fallback chain are exercised), `403` from the
+        attachment host without a `Cookie` header and a PNG with it, and an e-hentai gallery grid
+        with two slideshow links and **no cover box**, so a Re-fetch of that gallery stores no bytes
+        and its item cannot quietly read as `already`. Its urls are the placeholder shapes the
+        privacy audit already blesses (`audit.rs:290-302`), which is what keeps the fixture from
+        naming a real item, and `cargo test -p goon-core audit` is in the §1 gate list for exactly
+        that reason. Measured 2026-12-14, debug profile, this fixture in the tree:
+        `fixture audit: 124 tracked text files, 92 content-shaped urls, 0 not obviously fake`. The
+        run before the fixture recorded **85** content-shaped urls over the same 124 files
+        (`tools/gate-f-audit.log`), so the seven new ones are this fixture's seven url constants,
+        and none of them reads as real.
+
+        **The other shape that sentence had to hold.** An e-hentai Re-fetch remembers slideshow
+        **page** links, not file links (`eh_gallery` keeps `g.slides`, `ingest.rs:1180-1182`, because
+        the art url a page hands out carries a per-request host and keystamp), and `classify_item`
+        refused those with the same `page` sentence while the single-item Sources button stored
+        exactly such a link through its `eh_is_show` branch. So the candidate step
+        (`bulkstore.rs:230`) accepts a `/s/` candidate, and the fetch it hands it to is
+        `ingest::fetch_one` (`ingest.rs:1765`) — the one-thing fetch pulled out of `store_picture`
+        with its body unchanged, so the examination and the Sources button cannot disagree about what
+        a candidate is; `store_picture` (`ingest.rs:1883`) is now that report's shape over it, and
+        `run_work`'s picture branch calls the shared function directly (`bulkstore.rs:641`).
+        `a_gallery_pages_candidate_stores_because_its_page_names_its_own_art` measures it: gallery
+        page, slideshow page, the art that page named — three requests, page 2 never asked for, one
+        stored, page 1 marked stored and page 2 still a candidate.
+
+        **Every neighbouring sentence, answered.** `cookie` ("exhentai needs a login cookie — add it
+        under Sources first", `bulkstore.rs:153`) is delivered by the door every fetch reads:
+        `set_site_setting` (`api.ts:474` → `db::set_site_setting`, `db.rs:2660`) is what
+        `db::site_cookie` reads back, and
+        `exhentai_without_a_cookie_is_refused_before_a_doomed_fetch` (`bulkstore.rs:1376-1425`)
+        measures both halves — refused with no cookie, applicable after one. `dead` was half a no-op:
+        it said "Re-fetch metadata **or** replace the link", and nothing in this app ever clears
+        `sources.dead` — `db::insert_source` (`db.rs:1999`) writes the schema's default of 0, no path
+        updates the column, and the only writer of `dead = 1` anywhere in the tree is this module's
+        own `kill_sources` helper — so a Re-fetch over a dead source left the item refused the same
+        way. It now reads "add a working link under Sources; re-fetching metadata does not lift the
+        mark", and `the_dead_refusal_names_the_door_that_lifts_the_mark_because_refetch_does_not`
+        measures the no-op (the real Re-fetch reads the page, `images_found == 2`, the item is still
+        refused `dead`) and the door (`add_source`, `lib.rs:2326` → `db::insert_source`, which makes
+        it applicable). `local` promised "+ Images copies it into the vault", which is true of the
+        door it names (`importer::import_image_files`, `importer.rs:429`: `fs::read` then
+        `put_full_image`) but left out where those bytes land — **one new Gallery entry** for the
+        batch (`importer.rs:443-446`), not another frame on this item — so the sentence now says "as
+        its own entry". That door is pinned by its own tests, not by this module:
+        `an_imported_still_answers_motion_without_waiting_for_the_facts_job` (`facts.rs:1874`) and
+        `a_file_import_tags_what_the_file_calls_itself` (`facts.rs:1723`, already cited in item 51)
+        both call `import_image_files` and `import_video_files` and assert on the rows they write;
+        this module only decides the refusal. And no test anywhere asserted any of these sentences'
+        wording (measured with `git grep` over the refusal fragments before they were changed), which
+        is why rewording them broke nothing — and why nothing but a case like the ones above would
+        ever have noticed they pointed nowhere. The two path/folder sentences promised "+ Video" and
+        "+ Images or + Video" for a path that **is not a file**: `import_video_files` skips any path
+        whose name is not a video name (`importer.rs:546`) and otherwise tracks a `file:///` path on a
+        new item without copying bytes (`importer.rs:530`), and `import_image_files` counts a
+        directory as failed because `fs::read` on a folder fails (`importer.rs:474`). Both now name
+        what those doors actually take — the files inside the folder; where a moved file is now —
+        rather than promising a fix neither performs. `nosrc` (`bulkstore.rs:181` and `:310`)
+        promises nothing, so it stands as written. One door with the same hole as the `page` sentence
+        is **reported and not fixed here**: bookmark-enrich calls `ingest::apply_meta`
+        (`bookmarks.rs:336-337`) without remembering what the page named, so an enriched bookmark
+        keeps its tile and tags and gains no candidates. That is #11's door, not #73's.
+
+        **What this round did not measure.** This module prints sentences; it never calls either
+        importer, so the two doors it names are decided here and measured somewhere else.
+        *+ Video* is measured live by `tools/bulk-store-probe.js`, which seeds its rows through the
+        command (`tools/bulk-store-probe.js:303`, `:384`) with paths that are **never written to
+        disk** — an imported video is tracked as a path, not copied in (D13) — and then reports
+        those same rows as refused, so "if the file moved, + Video tracks where it is now" and
+        "add the files inside it with + Images or + Video" are backed by that run and by
+        `a_file_import_tags_what_the_file_calls_itself` (`facts.rs:1723`), not by anything in
+        `bulkstore.rs`. Two candidate shapes are claimed **nowhere**: nothing in this tree ever
+        makes a `/g/` gallery link or a bare f95 thread page a candidate row — the only production
+        writers of candidate rows are `clip()` (`ingest.rs:2314`) and Re-fetch
+        (`ingest.rs:2716`), and what they store are `f95_thread`'s attachment names and
+        `eh_gallery`'s slideshow links — so no case here stores either shape, and any sentence
+        about storing them would be **not measured**. The `page` sentence itself is only measured
+        on the two page adapters the fixture can answer; the other page-shaped hosts
+        (`HOST_SUFFIXES`, `ingest.rs:90-117`) are not re-fetched by any loopback case.
 
         **Scale, measured, both profiles.** The classification takes the global vault
         mutex, the one almost every other command waits on, and its reachable size is
