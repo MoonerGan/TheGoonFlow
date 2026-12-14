@@ -28,10 +28,15 @@
 // its identity instead.
 //
 // It closes GoonFlow before starting its own copy, and that is safe only because it
-// first checks that no instance lives outside its scratch folder: the release artifact
-// and a debug build share an image name, so closing "any GoonFlow" would close a
-// session that is not the probe's - including an artifact under a field round.
-// `--kill-foreign` says out loud that the instance is yours to close.
+// first asks whether any GoonFlow on the box lives outside its scratch folder: the
+// release artifact and a debug build share an image name, so closing "any GoonFlow" would
+// close a session that is not the probe's - including an artifact under a field round.
+// **The probe refuses to run in that case**, naming the pid and path of the instance it
+// did not start; `--kill-foreign` is the operator saying out loud that it is theirs to
+// close. That rule lives in one place, `tools/probe-guard.js`, which #80 wrote into this
+// file inline and #73 lifted out when `tools/bulk-store-probe.js` needed the same
+// protection - two copies of a safety rule drift, and the copy that fires is the one
+// nobody read.
 //
 // House note: the page-side scripts are template literals, so a backtick inside one of
 // their comments is a syntax error, not a comment — `node --check` catches it, and it is
@@ -42,6 +47,15 @@
 //   node tools/filter-ui-probe.js --write-report   # regenerate docs/probes/filter-ui-probe.md
 //   node tools/filter-ui-probe.js --keep       # leave the scratch folder alone
 //   set GOON_PROBE_EXE=target\release\GoonFlow.exe && node tools/filter-ui-probe.js   # measure the artifact
+//
+// Exit codes: 0 every case passed and the tracked report reproduced (`byte for byte`, or
+// `ok-eol-normalised` when the working copy is CRLF where the blob is LF); 1 a case broke;
+// 2 the report evidence cannot be trusted; 3 the probe itself failed; 4 **not measured** -
+// it refused before anything started (a foreign GoonFlow, or a process list
+// `tools/probe-guard.js` could not read). 4 is the house vocabulary of
+// `tools\check-report.ps1` (#80) that `verify-artifact.ps1` reads as NOT MEASURED, and it is
+// the same code `tools/bulk-store-probe.js` exits for the same refusal: a refusal is not an
+// app defect, so it must not arrive as this probe's 1 or 3.
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -49,6 +63,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const { assertNoForeignInstance, EXIT_NOT_MEASURED } = require('./probe-guard');
 
 /** sha256 of a file, hex upper case - the identity of the bytes being measured. */
 function sha256File(file) {
@@ -541,40 +556,12 @@ const PAGE = {
   })()`,
 };
 
-/** The GoonFlow instances this probe must not touch: any process not started from the
- *  scratch folder. The probe closes every GoonFlow by **image name**, which cannot tell
- *  its own leftover from the operator's session - and the release artifact under a field
- *  round has the same image name as a debug build. So the image name is not the
- *  question; the path is. A process whose path cannot be read counts as foreign: an
- *  unknown instance is not one this probe gets to kill. */
-function foreignInstances() {
-  let out = '';
-  try {
-    out = execSync(
-      'powershell -NoProfile -Command "Get-Process GoonFlow -ErrorAction SilentlyContinue | ForEach-Object { \'\' + $_.Id + \',\' + $_.Path }"',
-      { encoding: 'utf8' },
-    );
-  } catch {
-    return [];
-  }
-  const mine = path.join(SCRATCH, 'GoonFlow.exe').toLowerCase();
-  const rows = out
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const foreign = [];
-  for (const row of rows) {
-    const i = row.indexOf(',');
-    const id = i > 0 ? row.slice(0, i) : '?';
-    const p = i > 0 ? row.slice(i + 1).trim() : '';
-    if (!p) {
-      foreign.push(`pid ${id}: path unreadable (treated as not this probe's)`);
-    } else if (p.toLowerCase() !== mine && !p.toLowerCase().startsWith(SCRATCH.toLowerCase() + path.sep)) {
-      foreign.push(`pid ${id}: ${p}`);
-    }
-  }
-  return foreign;
-}
+/** The GoonFlow instances this probe must not touch live in `tools/probe-guard.js`: any
+ *  process not started from this probe's scratch folder is foreign, and a process whose
+ *  path cannot be read counts as foreign too. #80 had that rule inline here; #73 lifted it
+ *  out when the bulk-store probe needed it, and this file calls the shared one. The image
+ *  name is never the question - a debug build, a probe's scratch copy and the release
+ *  artifact under a field round are all `GoonFlow.exe` - the path is. */
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -841,17 +828,12 @@ async function main() {
   console.log(`games fixtures: ${GAME_FIXTURES.length} game folders in ${GAMES_DIR}`);
 
   const port = await freePort();
-  const foreign = foreignInstances();
-  if (foreign.length && !process.argv.includes('--kill-foreign')) {
-    throw new Error(
-      `refusing to run: GoonFlow is already running outside this probe's scratch folder:\n  ${foreign.join(
-        '\n  ',
-      )}\n` +
-        'this probe closes every GoonFlow process by image name, so it would close a session that is not its own - ' +
-        'including a release artifact someone is field-testing. Close that instance, or pass --kill-foreign if it is yours to close.',
-    );
-  }
-  if (foreign.length) console.log(`--kill-foreign: closing ${foreign.length} instance(s) this probe did not start`);
+  // The safety rule, in one place (`tools/probe-guard.js`). This throws before the scratch
+  // folder is cleared, before anything is killed and before a copy is started, naming the
+  // pid and path of every instance this probe did not start. The sweep below only runs once
+  // the guard has established that whatever is alive is inside this probe's scratch folder
+  // - or that the operator typed `--kill-foreign`, which is them saying it is theirs.
+  assertNoForeignInstance(SCRATCH, { killForeign: process.argv.includes('--kill-foreign') });
   try {
     execSync('taskkill /IM GoonFlow.exe /F', { stdio: 'ignore' });
   } catch {
@@ -1458,6 +1440,18 @@ async function main() {
 }
 
 main().catch((e) => {
+  // Two different failures, two different codes. A guard refusal (a foreign GoonFlow, or a
+  // process list this probe could not read) means **nothing was measured**, so it exits
+  // `probe-guard`'s shared `EXIT_NOT_MEASURED` (4) — the house vocabulary of
+  // `tools\check-report.ps1` (#80: 0 passed, 1 failed, 4 not measured) that
+  // `verify-artifact.ps1` reads as NOT MEASURED — instead of the 3 below, which would read
+  // as "this probe is broken". Both probes now agree on 4 for one event.
+  if (e && e.code === 'EFOREIGN') {
+    console.log(e.message);
+    console.log(`not measured: the probe refused before it started (exit ${EXIT_NOT_MEASURED})`);
+    process.exitCode = EXIT_NOT_MEASURED;
+    return;
+  }
   console.log('probe error:', e.message);
   process.exitCode = 3;
 });

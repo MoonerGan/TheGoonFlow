@@ -1167,6 +1167,152 @@ tools/
     `db::tests::the_motion_sweep_is_bounded_and_never_runs_its_cursor_ahead_of_its_writes`,
     `db::tests::the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format`, and
     the two job-level cases named in TESTING item 53.
+41. **A bulk *Store selected* is a classification before it is a loop, and it reuses the
+    per-item store paths instead of inventing one** (#73). "Pull the bytes in for
+    whatever is applicable" is only honest if *whatever* is decided from the vault's own
+    rows before a single byte is asked for: `bulkstore::classify_item` partitions the
+    selection into already-in-the-vault (a `('full','video')` media row — word-for-word
+    the `stored:vault` predicate, so the grid badge and the action can never disagree),
+    fetchable (a video link or local file, a source that is itself an image file, a
+    remembered page candidate), and refused with a named reason (page-not-a-file, local
+    picture, dead source, exhentai without a cookie, entry gone). Zero applicable is its
+    own sentence and starts **no fetch job** — the examination pass that found it *is* a job
+    row and reads as one, finishing with the zero-applicable sentence as its note. A press
+    that looked at every selected row and stored nothing is work the user can see; a run that
+    goes quiet again is the before-the-first-hold gap wearing a smaller hat. Every refusal is
+    counted in the tally and only the per-item detail list is capped. The sentence this used
+    to carry ("zero applicable starts **no job**") predates the examination becoming a job and
+    is the shape the paragraph below now contradicts: the jobless case left is an **empty
+    selection**, refused as `nothing selected`, which opens no row at all. The fetching itself is *the existing paths* —
+    `video::store_video` and `ingest::fetch_one` (the one-thing fetch `ingest::store_picture` is a
+    report over) — so the politeness lanes
+    (#15/#57), the byte ceilings (#72) and the fact rules (invariants 27/38/39) are
+    inherited, not re-implemented; a parallel downloader would silently fork all four.
+    The id set comes from `db::search_item_ids`, the same predicate the grid page and
+    its paired total read, so the "250 selected" the user saw and the 250 rows acted on
+    cannot drift apart (rulings C). A cancelled run keeps what it stored and names its
+    boundary (`reached`/`remaining`), and a Stop mid-fetch leaves no half-written row
+    because the reused paths are all-or-nothing. Two things this action deliberately
+    does *not* do: resolve a booru post page into the file its API names — that is
+    Re-fetch metadata's job (#36), so a bare post page is refused as `page`, not chased
+    over the network mid-batch — and merge anything: a fetched duplicate belongs in
+    *Possible dupes*, which is that panel's purpose, and nothing here calls
+    `db::merge_items`. Pinned by the `bulkstore::tests` cases named in TESTING item 54.
+    Its *busy* state is a **now** reading, not a ledger reading: a job that was cancelled
+    and finished stays in `list_jobs` (the backend keeps `KEEP_FINISHED` rows until some
+    later job prunes them) and the strip shows it for `SHOW_FINISHED_MS`, so deriving
+    "busy" from `jobState("store") === "cancelled"` cost the user the button for the rest
+    of the session while the label read `Storing…` with nothing running — a lockout and a
+    wrong verdict at once. `activity.svelte.ts` therefore answers `jobRunning(kind)` and
+    `jobStopping(kind)` from `!finished`, which is what both views' *Store selected*
+    buttons and their guards read; `jobState` keeps its old contract for its other callers,
+    with a comment saying it can answer for a row that has already finished. The strip's
+    unfinished-only list is the thing being mirrored, and the real protection against two
+    runs at once is the backend's ("already running — see the activity strip", `jobs.rs`),
+    never the disabled attribute. Measured live before, during and after a Stop by
+    `tools\bulk-store-probe.js`. And a run that was stopped **re-arms**: once its row has
+    finished and the view has the answer in hand, the label is `Store selected` and the button
+    is clickable again, measured at that instant (`after-stop`, `after-run`, `after-strip-expiry`
+    and the examination case's `exam-armed`) rather than asserted. A bulk action may hold the
+    vault mutex only for work bounded per item; a whole-library pass is chunked, and **the
+    chunk boundary is where a lock or a nuke can land** — an operator who presses Lock or Nuke
+    while a 100 000-row classification is running is asking a question the pass has to be able
+    to say it was asked. So the boundary is reported, not papered over:
+    `bulkstore::Examination::next_hold` checks the vault-open flag and the cancel flag **inside**
+    every hold, and a pass that loses either reports the selection as **not examined** —
+    `stopped while examining the selection (N of M selected were examined, and that part is not
+    the selection's answer) — nothing was fetched, R not examined` — and carries **no** bucket
+    table, because a part of a selection is not its answer. `stored 0 — nothing to store` is the
+    sentence an examination that never finished must never print, and `zero applicable` stays
+    reserved for a pass that really did look at every row. The examination is also a **job**:
+    `store_selected` opens its strip row and publishes a real `done/total` **before** the first
+    hold, so the seconds between a press and the first byte have a visible pass and a reachable
+    Stop instead of a silent gap; the button reads `Examining…` for that phase off the same note
+    the strip prints (`bulkstore::PHASE_EXAMINING`, mirrored as `STORE_PHASE_EXAMINING`), so a
+    label can only ever say what the strip is already saying. A press while the vault is already
+    locked is refused by name — `vault is locked` — from inside that same loop, instead of being
+    reported as an empty answer. This action learned its number rather than guessing it:
+    one hold over 100 000 ids costs **about two minutes** (118 s debug, 104 s release, the
+    same 100 000-row selection), which stops the whole app because every other command waits
+    on that mutex, so
+    `bulkstore::classify_in_chunks` runs the same per-item predicate in holds of
+    `CLASSIFY_CHUNK` ids — worst hold 125 ms debug / 126 ms release, about a thousand times
+    smaller — and the scale test asserts the **hold**, never the pass total (119 s / 105 s
+    either way: chunking bounds the hold, it does not shrink the library) — a
+    ceiling on the total would be a ceiling on how many rows the action may cover, which is
+    the paging bug rulings C closed. And a host that answers nothing is named for what it
+    is: `http::timeout_note` reads the request error's own `is_timeout()`, because reqwest's
+    `Display` line for a timeout says only `error sending request for url (…)`, which reads
+    exactly like a connection failure; `bulkstore::runtime_code` can then file a stall under
+    `timeout` instead of a generic fetch bucket. What a stall costs is stated with it: the
+    video path runs on a 600 s client timeout and `store_video` checks the cancel flag
+    **between chunks**, and a stalled send produces no chunks, so one hung item can hold the
+    batch for about ten minutes and Stop cannot cut that short. And a refusal **sentence** that
+    names another part of the app is part of the interface, so it may only name a door that
+    delivers the state it promises — and it gets measured as one. The `page` sentence ("Re-fetch
+    metadata names its file, then store that file per item") sent the user to a Re-fetch that kept
+    **nothing**: `apply_meta` writes the tile, the extension tag, the tags and the title,
+    `report.images_found` only *counted* the names the page had listed, and the only production
+    caller of `remember_candidates` was `clip()` — so the case written before the fix measured an
+    empty candidate list and the next press printed the same refusal. Re-fetch now hands its names
+    to `remember_candidates` (`ingest.rs:2719`) beside `apply_meta` as **candidates only**: no
+    byte is fetched there, which keeps #53's one-download-stays-a-deliberate-act rule and the
+    polite lanes (#15/#57) untouched. It is deliberately **not** lifted into `apply_meta`, because
+    a version sweep asks for no images (`fetch_meta_with(..., false)` from `check_updates`,
+    `ingest.rs:2456`) and would otherwise write candidate rows for pages it was told not to read
+    images from; `clip()` keeps its own call, and remembering twice is a no-op because
+    `db::remember_source_images` is `INSERT OR IGNORE` over `UNIQUE (item_id, url)` (`db.rs:2058`).
+    Both doors then fetch through `ingest::fetch_one` (`ingest.rs:1768`), pulled out of
+    `store_picture` with its body unchanged, so the examination and the Sources button cannot
+    disagree about what a candidate is — which is also why an e-hentai `/s/` slideshow candidate
+    reads as **applicable** instead of `page`: that page names its own art and the shared fetch
+    stores it, and a gallery's candidates are its slideshow page links for the same reason
+    (`eh_gallery`, `ingest.rs:1146`, keeps `g.slides` `:1185`). The sentences that failed the
+    audit now name a door that works: `dead` no longer offers a re-fetch, because nothing in this
+    app ever clears `sources.dead` and the Sources door's `db::insert_source` row (`db.rs:1999`) is
+    live; the local-picture sentence says the importer's copy lands **as its own entry**
+    (`importer.rs:443-446`), which is where its bytes actually go; and the two path/folder
+    sentences no longer send the user to *+ Video* / *+ Images* for a file that is not there.
+    A **success** path's sentence is part of that interface too. When the bytes arrive and the
+    tile does not, the store path already says so in one sentence — `ingest::fetch_one` writes
+    one for a picture whose bytes would not decode (`ingest.rs:1842`) and another for a format
+    this build has no decoder for (`ingest.rs:1851`), and `video::store_video` writes its own
+    when Windows returns no first frame (`video.rs:335`). The batch used to throw all three
+    away: its picture and video arms were `Ok(_) => Outcome::Stored`, so a run could print
+    `stored 3` while two of those items had nothing to draw, and the sentence only existed in
+    the single-item Sources report. A bulk run carries them now as `BulkStoreReport::notes`
+    (`StoreNoteRow` — id, title, and the store path's sentence **verbatim**, because a
+    paraphrase of a store path's sentence is a second sentence to keep honest), the strip's
+    one-line summary counts them (`; 2 are in the vault with no tile (see details)`) so the
+    hole is visible with the details list closed, and the view prints them in their own
+    details block. A note is **not** a refusal: those bytes are in the vault, so folding the
+    row into `refused`/`reasons` would report a failure that did not happen and would make the
+    tally lie about why nothing arrived. `note_clause` is written so a run with no notes
+    renders the old sentence byte for byte. TESTING item 54 carries the measurements,
+    including the claim it did **not** measure.
+    And the `page` sentence is now **per shape**, because one sentence was covering two
+    different doors. A page that *lists* files — an f95 thread, an e-hentai gallery — keeps the
+    old words, and both are now compared byte for byte rather than with a `contains`. A
+    danbooru-family **post page** reaches its file only through the site's metadata api
+    (`ingest::classify` answers `Mode::BooruId`, `fetch_meta_with`'s `BooruId` arms,
+    `ingest.rs:601-641`), and for that shape the old promise was a lie: a post names exactly
+    **one** file, `post_from_json` (`ingest.rs:709`) keeps `Meta { tags, ..Default }` and
+    records no candidate (`:726-729`), and what becomes of the bytes is decided by sniffing them
+    (`store_bytes_in`, `ingest.rs:546-578`) — a picture lands in the vault inside that same pass,
+    so the next press answers `already`, while a video yields one sentence
+    (`video (video/webm) — kept as a link, not stored in the vault`, `ingest.rs:563-568`), no
+    media row, and its url kept nowhere: `video_source` (`video.rs:43-46`) reads `sources` and
+    never `source_images`. The post-page sentence therefore states the api door,
+    states what a video means, and names the one door that does store it — the file's own link
+    added under Sources (`add_source`, `src-tauri/src/lib.rs:2326`), measured flipping the same item from
+    `page` to `Applicable(Action::Video)` and fetching it in one request. That is a copy change
+    over a measured split, not page-to-file resolution: **a booru post page whose file is a video
+    cannot be stored by this app as it stands**, and closing that would mean recording the post's
+    own `file_url` as a candidate or resolving the page inside the pass — neither is done here,
+    and both are reported rather than smoothed over. TESTING item 54 carries the two new cases,
+    the fixture limit that forced the measurement to be split in two (the api url is `https` and
+    the loopback `proxy_url` fixture is a plain HTTP proxy, so no route there can answer it), and
+    the real host's own answer (`403` with `cf-mitigated: challenge`, measured 2026-11-14).
 
 ## 5. Testing
 
@@ -1239,6 +1385,16 @@ Set-Location apps\desktop
   name**, it first refuses to run while an instance outside its own scratch folder is up —
   a release artifact and a debug build share that image name, so "kill any GoonFlow" would
   otherwise close a session that is not the probe's, including one under a field round.
+  Since #73 that refusal is **one implementation**, `tools\probe-guard.js`, which the
+  query-box probe and `tools\bulk-store-probe.js` both call: two copies of a safety rule
+  drift, and the copy that fires is the one nobody read. It has two halves, and the second is
+  the one that was missing at first: a foreign path is refused, **and a process list that
+  cannot be read is refused too** — the query prints a sentinel after its rows, and a reply
+  without it is "I could not find out", never "nothing is running". A check that cannot fail
+  reports success, which is the same mistake #80 removed from `verify-artifact.ps1`. Both
+  refusals exit `4` (*not measured*, the house vocabulary of `tools\check-report.ps1`), not
+  `1`, because a probe that declines to run says nothing about the app.
+  `tools\probe-guard-check.js` is the guard's own no-vault self-check.
   It is how the 2026-11-22 Fit / 1:1 report was found: the arithmetic test and the CSS
   contract were both green while the live app printed `0×0 px, shown at ?%` and disabled
   1:1. It asserts the app's own words — contained at Fit, 1:1 drawing the frame's own

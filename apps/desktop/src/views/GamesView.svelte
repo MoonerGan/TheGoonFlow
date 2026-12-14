@@ -35,7 +35,10 @@
     reEnrichItems,
     searchItemIds,
     searchItems,
+    storeSelected,
     type AppStatus,
+    type BulkRefusalRow,
+    type BulkStoreNoteRow,
     type GameImportReport,
     type ItemSummary,
     type MatchSuggestion,
@@ -46,7 +49,15 @@
   } from "../lib/api";
   import { bad, info } from "../lib/toast.svelte";
   import { evictMedia } from "../lib/mediacache.svelte";
-  import { jobState, noteJobStart, onActivityChange } from "../lib/activity.svelte";
+  import {
+    jobPhase,
+    jobRunning,
+    jobState,
+    jobStopping,
+    noteJobStart,
+    onActivityChange,
+    STORE_PHASE_EXAMINING,
+  } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
   import ReportBar from "../components/ReportBar.svelte";
@@ -79,6 +90,16 @@
    *  batch notices Stop, so a second *Measure my files* is not on offer yet. */
   const factsJob = $derived(jobState("facts"));
   const measuring = $derived(factsJob === "running" || factsJob === "cancelled");
+  /** #73 *Store selected*: the button reads whether a store job is **unfinished right
+   *  now** (`jobRunning`/`jobStopping`), not what the last store row says — the backend
+   *  keeps finished rows until an unrelated job prunes them, so reading a finished,
+   *  cancelled run as busy would leave this button disabled and reading "Storing…" with
+   *  nothing running (invariant 24). A stopped run re-arms it. The protection against a
+   *  genuine second run is the backend's own: it refuses the same kind while one runs and
+   *  says "a bulk store is already running — see the activity strip", which is what the
+   *  *Measure my files* button relies on too (it has no `disabled` at all). */
+  const storeRunning = $derived(jobRunning("store"));
+  const storeStopping = $derived(jobStopping("store"));
   /** The last measurement's summary, so the job's numbers are not stranded in the
    *  activity strip that disappears a few seconds later. */
   let factsNote = $state<string | null>(null);
@@ -503,6 +524,61 @@
     }
   }
 
+  // #73 *Store selected*: one cancellable job over the whole match set. For games the
+  // honest answer is mostly refusals — a dlsite/f95 page or a local game folder is not
+  // a single file to pull — so the button states what it can fetch and why the rest is
+  // skipped, rather than pretending. It reaches the whole query because *Select all*
+  // fills `selectedIds` from `searchItemIds` (rulings C), not just the loaded page.
+  let storing = $state(false);
+  // "A store is happening in front of me": my own invoke has not returned, or the strip
+  // still holds an **unfinished** store job. A finished one re-arms this, on purpose.
+  const storeBusy = $derived(storing || storeRunning);
+  /** Which phase the unfinished run is in. The examination is the first phase and the long
+   *  one — tens of seconds over a 100 000-row selection in both profiles (TESTING item
+   *  54) — and it asks for no bytes. A button reading only `storeBusy` would sit on
+   *  `Storing…` through all of it, claiming work that has not started; it names the
+   *  backend's own phase instead, the same words the strip prints. (#73) */
+  const storeExamining = $derived(storeBusy && jobPhase("store") === STORE_PHASE_EXAMINING);
+  let storeRefusals = $state<BulkRefusalRow[]>([]);
+  let storeTruncated = $state(false);
+  let storeRefusalsOpen = $state(false);
+  // The other half of the run's answer, and deliberately its own block: an item whose
+  // bytes reached the vault was not skipped, so its sentence ("stored as image/png;
+  // the picture would not decode into a tile", "stored, but no first-frame thumbnail")
+  // must not join the refusal tally — and a run that stored 20 things with 3 holes
+  // must not read as 20 clean stores either. The wording is the store path's own,
+  // the same sentence the Sources panel prints for one item. (#73)
+  let storeNotes = $state<BulkStoreNoteRow[]>([]);
+  let storeNotesTruncated = $state(false);
+  let storeNotesOpen = $state(false);
+  async function doBatchStore() {
+    const ids = [...selectedIds];
+    if (ids.length === 0 || storeBusy) return;
+    storing = true;
+    storeRefusals = [];
+    storeTruncated = false;
+    storeRefusalsOpen = false;
+    storeNotes = [];
+    storeNotesTruncated = false;
+    storeNotesOpen = false;
+    noteJobStart("store");
+    try {
+      const r = await storeSelected(ids);
+      report = r.summary;
+      storeRefusals = r.details;
+      storeTruncated = r.detailsTruncated;
+      storeRefusalsOpen = r.details.length > 0;
+      storeNotes = r.notes;
+      storeNotesTruncated = r.notesTruncated;
+      storeNotesOpen = r.notes.length > 0;
+      await load();
+    } catch (e) {
+      report = `store failed: ${e}`;
+    } finally {
+      storing = false;
+    }
+  }
+
   async function doBatchDelete() {
     const ids = [...selectedIds];
     confirmBatchDelete = false;
@@ -621,6 +697,13 @@
   {#if selectMode}
     <span class="hint">{selectedIds.size} selected</span>
     <button onclick={() => void selectAllMatches()}>Select all</button>
+    <button
+      disabled={storeBusy || selectedIds.size === 0}
+      onclick={doBatchStore}
+      title="store the bytes for whatever the selection can fetch — a game page or a folder is not a single file, so it reports what it skipped and why; runs as one job you can stop"
+    >
+      {storeStopping ? "stopping…" : storeBusy ? (storeExamining ? "Examining…" : "Storing…") : "Store selected"}
+    </button>
     <button disabled={refetching || selectedIds.size === 0} onclick={doBatchRefetch} title="re-fetch online info for the selection — runs as a job you can stop">
       {refetching ? "Re-fetching…" : "Re-fetch metadata"}
     </button>
@@ -641,7 +724,48 @@
 </div>
 
 {#if report}
-  <ReportBar text={report} onDismiss={() => (report = null)} />
+  <ReportBar
+    text={report}
+    onDismiss={() => {
+      report = null;
+      storeRefusalsOpen = false;
+      storeNotesOpen = false;
+    }}
+  />
+  {#if storeRefusalsOpen && storeRefusals.length > 0}
+    <div class="report">
+      <details class="details" open>
+        <summary>
+          why {storeRefusals.length} item{storeRefusals.length === 1 ? " was" : "s were"} skipped
+          {#if storeTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
+        </summary>
+        <ul>
+          {#each storeRefusals as f (f.id)}
+            <li>
+              <strong>{f.title || f.id}</strong> — {f.reason}
+            </li>
+          {/each}
+        </ul>
+      </details>
+    </div>
+  {/if}
+  {#if storeNotesOpen && storeNotes.length > 0}
+    <div class="report">
+      <details class="details" open>
+        <summary>
+          {storeNotes.length} stored item{storeNotes.length === 1 ? "" : "s"} with nothing to show in the grid
+          {#if storeNotesTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
+        </summary>
+        <ul>
+          {#each storeNotes as n (n.id)}
+            <li>
+              <strong>{n.title || n.id}</strong> — {n.note}
+            </li>
+          {/each}
+        </ul>
+      </details>
+    </div>
+  {/if}
   {#if gameFailures.length > 0}
     <div class="report">
       <details class="details">

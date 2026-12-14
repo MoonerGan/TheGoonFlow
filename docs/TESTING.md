@@ -15,9 +15,11 @@ cmd /c "cargo clippy --workspace --all-targets"
 cd apps\desktop
 cmd /c "npx svelte-check --tsconfig ./tsconfig.json --output human"   # must be 0 errors AND 0 warnings
 cmd /c "npm run build"
-node tools\char-audit.js                                              # encoding guard. No arguments = every tracked text file (measured: "121 file(s) audited"); naming files narrows it. Quote the count it printed, never a bare "CLEAN" - "CLEAN" over zero files read is a pass that was never earned
+node tools\char-audit.js                                              # encoding guard. No arguments = every tracked text file (measured: "121 file(s) audited" when this line was written, "128 file(s) audited / CLEAN" on the merged tree, tools/q6-char.log); naming files narrows it. Quote the count it printed, never a bare "CLEAN" - "CLEAN" over zero files read is a pass that was never earned
 node tools\lost-calls.js apps\desktop\src\components\ItemEditor.svelte <rev before> HEAD
+node tools\probe-guard-check.js                                         # the probe guard's own self-check (no vault, no exe, no window): quote the line it printed, "6/6 guard cases OK", same rule as char-audit - a guard check that ran zero cases is not a pass
 cmd /c "cargo test -p goon-core audit -- --nocapture"        # the privacy guard, with the coverage line it printed
+node tools\plan-refs.js                                              # citation drift (#80): every path:line claim in a markdown file is opened and judged in four counted states - definition-in-range, name-in-range, FAILED, NOT MEASURED - exiting 0/1/4 like tools/check-report.ps1. Quote all four counts, never a verdict. Measured on the merged tree: docs/plan = 17 definition-in-range, 16 name-in-range, 112 FAILED, 209 NOT MEASURED (exit 1), and checked against origin/main exactly 2 of those 112 are this branch's doing, the other 110 were already wrong. Naming the files your branch touched is the run a reviewer can act on: this branch's own text = 49 definition-in-range, 24 name-in-range, 0 FAILED, 111 NOT MEASURED (exit 4 - nothing failed, and every NOT MEASURED one is a citation carrying no symbol claim, or a basename four crates share). A bare :NNNN is not a citation to this tool: it names no file, so there is no claim it could check
 ```
 
 **The formatting gate is rustfmt over the files your change touched, not
@@ -122,7 +124,11 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\panic-hold-test.ps1` | holding 3 s escalates to the crypto-erase path |
 | `tools\panic-stale-test.ps1` | a stale erase marker from an old run does not fire (and the watcher really notices a fresh one) |
 | `tools\window-probe.ps1` | enumerates every window a running instance owns, with styles + pixel proof — how the 16×16 hand-off window was shown to paint nothing |
-| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: chip row *above* the grid, `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the `ext:gif ext:mp4` conflict hint, the *not measured yet* row for an unprobed fact, the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), the games presets writing `-has:tags`, chip clicks editing the box, and a sidebar that is only *Library* / *Keep current* / *Vault*, so a rail that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline |
+| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: chip row *above* the grid, `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the `ext:gif ext:mp4` conflict hint, the *not measured yet* row for an unprobed fact, the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), the games presets writing `-has:tags`, chip clicks editing the box, and a sidebar that is only *Library* / *Keep current* / *Vault*, so a rail that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
+| `tools\bulk-store-probe.js` | the #73 bulk *Store selected* in a live session: a copy of the **debug** exe of the tree it lives in, at `%TEMP%\goon-bulk-store-probe` with its own throwaway vault, real DOM clicks on the button, and a loopback fixture host as the only source. Two cases: a two-row selection read **before / during / after a Stop** (the button's four states, the ledger row's `cancelled`/`finished`, and the 12 s window in which the strip has dropped the row while `list_jobs` still holds it — the case that cost the button for a session under the old rule), and a 4000-row selection whose files were never written, so the **examination** is measured mid-pass with a Stop pressed inside it and the fixture host's own request counter proving nothing was fetched. Compares its run against the tracked `docs\probes\bulk-store-probe.md` in the same three states as the row above (item 54) |
+| `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read, **or whose reply does not carry the `PROBE-GUARD-OK` sentinel that proves the query ran** — makes the caller refuse and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions, and a refusal exits `4` (*not measured*), not `1` (item 54) |
+| `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
+| `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. They still stop GoonFlow on the **image name** with no guard in front of it, which is the rule above un-applied; #73 did not run them and did not edit them, and they need the shared call plus their own live re-run before another result is quoted from them (item 54) |
 
 Safety rules for this group:
 
@@ -1454,6 +1460,705 @@ the board's *In review* column is the current list.
         only learning a format reopens the question, which is what
         `the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format` pins — including
         that a `done:` written by a **newer** reader stays closed.
+
+    54. **A bulk *Store selected* is measured as a classification first, a loop second**
+        (#73). DEVELOPMENT invariant 41 is the rule; this item is the evidence. The default
+        set is 27 cases, `cmd /c "cargo test -p goonflow-desktop --lib bulkstore"`; the two
+        expensive ones are `#[ignore]`d and are quoted below **with their profile**, because
+        a debug figure beside a release run is a different claim.
+
+        ```text
+        bulkstore::tests::classification_partitions_a_mixed_selection_with_named_refusals
+        bulkstore::tests::a_thumb_alone_is_not_the_vault
+        bulkstore::tests::exhentai_without_a_cookie_is_refused_before_a_doomed_fetch
+        bulkstore::tests::a_local_video_file_is_applicable_and_a_missing_one_is_not
+        bulkstore::tests::the_whole_match_set_of_250_is_classified_whole_not_paged
+        bulkstore::tests::the_chunked_classification_answers_the_same_as_one_hold
+        bulkstore::tests::the_refusal_count_never_truncates_only_the_detail_list_does
+        bulkstore::tests::the_examination_reaches_the_strip_before_it_has_examined_anything
+        bulkstore::tests::a_vault_that_closes_between_holds_reports_the_selection_as_not_examined
+        bulkstore::tests::a_stop_during_the_examination_names_the_rows_it_had_examined
+        bulkstore::tests::a_lock_served_during_the_examination_stops_the_run_before_any_fetch
+        bulkstore::tests::a_press_while_the_vault_is_locked_is_refused_by_name
+        bulkstore::tests::zero_applicable_reads_as_nothing_to_store_never_a_success
+        bulkstore::tests::a_cancelled_run_names_the_boundary_it_stopped_at
+        bulkstore::tests::a_host_error_becomes_a_tallied_category_and_keeps_its_sentence
+        bulkstore::tests::a_stored_item_with_no_tile_is_named_in_the_strip_sentence
+        bulkstore::tests::loopback_bytes_are_stored_then_a_rerun_skips_them
+        bulkstore::tests::a_stored_picture_with_no_tile_says_so_in_the_batch_report
+        bulkstore::tests::a_stored_video_with_no_first_frame_says_so_in_the_batch_report
+        bulkstore::tests::dead_hosts_are_refused_and_the_batch_keeps_going
+        bulkstore::tests::stop_keeps_what_it_stored_and_names_the_boundary
+        bulkstore::tests::zero_applicable_fetches_nothing_and_never_reads_as_a_success
+        bulkstore::tests::refetch_names_the_file_the_page_refusal_sends_the_user_to
+        bulkstore::tests::the_page_refusal_sentence_is_honoured_end_to_end_down_to_stored_bytes
+        bulkstore::tests::a_gallery_pages_candidate_stores_because_its_page_names_its_own_art
+        bulkstore::tests::a_second_refetch_neither_grows_the_list_nor_unstores_a_stored_candidate
+        bulkstore::tests::the_dead_refusal_names_the_door_that_lifts_the_mark_because_refetch_does_not
+        ```
+
+        The pure cases decide from rows alone, no network: a 10-id selection partitions
+        1 already / 2 applicable / 7 refused and the three buckets must add up to what
+        was handed in, every refusal carrying its own code and a non-empty reason, and a
+        `thumb` row alone does **not** read as vaulted because the action reads the same
+        `('full','video')` predicate as the `stored:vault` badge. Chunking bounds the mutex
+        hold and must not change the **answer**: 250 ids is more than two holds, and its
+        buckets come back identical to the single-hold pass in content *and* order. The
+        250-id case is rulings C in code — `search_item_ids` hands the batch every row its
+        predicate matches, no page limit, and all 250 come back classified — and 125
+        refusals count 125 while only the detail list caps at 100.
+
+        The loop cases talk only to loopback servers (DEVELOPMENT §4 item 30): the stored
+        pass measures 2 fetched / 2 stored (1 video, 1 picture), and re-running the same
+        selection fetches **zero** further requests and answers `nothing to store`. A press
+        now opens exactly one strip row every time, because the examination itself is the
+        job; what is pinned is that a selection already in the vault asks for no bytes, that
+        no unfinished row survives the press, and that each row carries its own sentence —
+        the finished row keeps the run's summary as its note, the same words the view
+        printed. The dead-host case puts a 404 on both sides of the one good item: three
+        applicable, one stored, two refused with their real sentences, the batch never
+        stalls, and the tally reads `host refused 2`. The Stop case cancels while the second
+        video is mid-fetch: the run keeps the one video it already stored, names the
+        boundary (`stopped after 1 of 2 to store; 1 not attempted`), the stopped item has no
+        half-written row, and the strip row is cancelled *and* finished with that sentence.
+
+        **A stored item with nothing to draw is named in the batch report, in the store path's
+        own words** (the review round's first finding: "where does the store path's sentence
+        go?"). Three sentences that a *success* can carry were being thrown away by the batch.
+        `ingest::fetch_one` writes one when a picture's bytes will not decode into a tile
+        (`ingest.rs:1838-1845`), another when the type has no decoder in this build
+        (`ingest.rs:1847-1855`), and `video::store_video` writes one when Windows returns no
+        first frame (`video.rs:335`); `run_work` matched all three as `Ok(_) => Outcome::Stored`,
+        so a run could print `stored 3` while two of those cards were nameless. The dedup
+        sentence (`ingest.rs:1862`) survived only as the `already` tally, which is why it was
+        never listed. Three cases close it, and the default set is **29 cases, 0 failed, 2
+        `#[ignore]`d**, debug profile, 2026-12-14, `cmd /c "cargo test -p goonflow-desktop --lib
+        bulkstore"` — **30.36 s** warm (`tools/q4-bulkstore.log`) and **81.73 s** cold, re-measured
+        on the merged tree straight after `cargo clean -p goon-core -p goonflow-desktop`
+        (`tools/q6-bulkstore.log`); both numbers are the same 29 cases, and the cold one is the one
+        to quote beside a clippy run cleaned the same way. The two booru post-page cases further
+        down this item are the newest two in it.
+        `a_stored_picture_with_no_tile_says_so_in_the_batch_report` seeds three items — a PNG
+        that sniffs and will not decode, the same store with a tile already in place, and bytes
+        that sniff as HEIF behind a `.png` name (the #46 shape: `storable_picture` sniffs, never
+        the suffix, `ingest.rs:1692-1696`) — stores all three, and asserts the report's two note
+        rows carry both arms' sentences **verbatim** and in selection order:
+        `stored as image/png; the picture would not decode into a tile, so the grid tile stays
+        missing` and `stored as image/heif; this build cannot decode image/heif into a tile, so
+        the grid tile stays missing`. The middle item is the control: `fetch_one` only writes
+        those notes when the item has no tile yet (`ingest.rs:1835`), so a green here is not
+        "everything is a note". `a_stored_video_with_no_first_frame_says_so_in_the_batch_report`
+        pins the video sentence — `stored, but no first-frame thumbnail — Windows has no codec
+        for that format` — against an `ftyp`-only mp4, which is a storable video with no frame.
+        Both assert `refused == 0` with `reasons` empty, and
+        `a_host_error_becomes_a_tallied_category_and_keeps_its_sentence` now asserts the same
+        from the other side: a note never enters the refusal tally, because a note is a hole
+        inside a success and the bytes **are** in the vault (both cases assert the `full` media
+        row exists). `a_stored_item_with_no_tile_is_named_in_the_strip_sentence` pins the
+        the summary builder — the exact string `stored 1, skipped 1: 1 already in vault (3 to
+        store of 4 selected); 1 is in the vault with no tile (see details)`, the
+        `(details capped at 100; the count is the full set)` form past `DETAIL_CAP`
+        (`bulkstore.rs:48`), and that a run with **no** notes renders the old sentence byte for
+        byte, which is what keeps every older case's wording assertion and the probe's recorded
+        strip text true. The plural form comes from a **real** two-note run (the picture case
+        above: `; 2 are in the vault with no tile (see details)`); the 150-note cap wording is
+        `build_summary`'s arithmetic, and no case here seeded a run with more than `DETAIL_CAP`
+        noted items, so **a real run past the note cap is not measured**. What the batch also
+        keeps: a note from an item whose bytes were already in the vault rides in the same list
+        (`Outcome::Already`, `bulkstore.rs:767-778`) while the item is counted in `already`, so
+        the dedup sentence (`ingest.rs:1862`) is no longer only a tally. The over-ceiling
+        sentences needed nothing: an over-`MAX_MEDIA_BYTES` picture (`ingest.rs:1698-1704`) and an
+        over-`STORE_CAP` video (`video.rs:164-168`) come back as errors, so they were already
+        counted refusals with their own sentences.
+
+        **That claim is about the screen, so the probe reads the screen.** `api.ts` carries
+        `notes`/`notesTruncated` and both views render a second details block — "N stored items
+        with nothing to show in the grid" — whose rows are the store path's sentences.
+        `tools/bulk-store-probe.js` does not trust the report field: its new check reads the
+        block out of the DOM, asserts its heading, the row's sentence verbatim, and that the
+        strip's own line counts it, and `docs/probes/bulk-store-probe.md` prints what the DOM
+        said (item titles dropped, since they belong to the machine that ran it). Measured with
+        the real exe on a real WebView2 against a throwaway vault and a loopback fixture: every
+        check `ok`, and a plain run reproduces the tracked report **byte for byte** — 111 lines,
+        9992 bytes — with the stopped run's sentence the only wording that moved
+        (`…; 1 is in the vault with no tile (see details)`). `svelte-check` over 139 files: 0
+        errors, 0 warnings; `npm run build` green.
+
+        **The two states that chunking created are pinned.** Chunking the classification is
+        what makes the pass interruptible, and it also made a Lock or a Nuke able to land
+        *between* holds; and it left a window before the first hold in which a press had
+        produced nothing on screen at all.
+        `the_examination_reaches_the_strip_before_it_has_examined_anything` closes the second
+        one: with the vault held by another thread, the run still opens its row and publishes
+        `done = 0` with `total` equal to the whole selection, label `N selected`, note
+        `examining the selection first`, and the strip's current-item slot deliberately empty
+        (a pass that reads rows has no item in hand, and the strip prints label + note +
+        current as one line, so repeating the note there reads as stutter). That same row
+        finishes with the report as its note.
+        `a_vault_that_closes_between_holds_reports_the_selection_as_not_examined` and
+        `a_stop_during_the_examination_names_the_rows_it_had_examined` close the first: the
+        selection spans twenty holds, the vault is closed (or Stop is pressed) once the pass
+        is inside it, and what comes back is `stopped: true` with `stored 0`, `applicable 0`,
+        **no** bucket table and no reasons or details, `reached + remaining` equal to the
+        selection, and the sentence `stopped while examining the selection (N of M selected
+        were examined, and that part is not the selection's answer) — nothing was fetched,
+        R not examined` — in the vault case with `the vault closed (locked or nuked)` in
+        front of it. It must never read `nothing to store`: that sentence belongs to a pass
+        that really did look at every row, which is the other half of the pair, kept by
+        `zero_applicable_reads_as_nothing_to_store_never_a_success`.
+
+        **Which test answers "a zero-applicable press still shows a finished row, and fetches
+        nothing"** (`zero_applicable_fetches_nothing_and_never_reads_as_a_success`,
+        `bulkstore.rs:2795`): the row exists and is `finished && !cancelled` (`:2828`), so no
+        Stop button outlives it (`:2814-2820` asserts no unfinished `store` row at all), its note is
+        the zero-applicable sentence itself (`:2829`, `row.note == report.summary`), and the
+        refused item has no vault row (`:2833-2836`, `!vaulted(conn, "b-page")`). The **no-requests**
+        half is measured rather than inferred at the loopback host, by the re-run case above: a
+        selection already in the vault asks for zero further bytes and still answers
+        `nothing to store`. The one case that opens no row at all is an **empty** selection
+        (`:2838-2841`: an error, and no unfinished row — `:2842-2848`). DEVELOPMENT invariant 41 used to
+        state this as "zero applicable starts **no job**", written before the examination became
+        a job; it now says **no fetch job**, and that test is what the sentence points at.
+        `a_lock_served_during_the_examination_stops_the_run_before_any_fetch` drives the same
+        thing through `store_selected` itself, with a second task closing the vault and
+        waiting on the strip's own counter rather than a sleep, so the close lands mid-pass by
+        construction; it asserts the mid-pass row exists with `0 < done < total`, that the run
+        fetched nothing and reported no partial buckets, and that its row finishes — no Stop
+        button may outlive a run. It is the slow case in the file (about a minute) because it
+        seeds a twenty-hold selection. `a_press_while_the_vault_is_locked_is_refused_by_name`
+        is the already-closed case, answered the way every other command answers it:
+        `vault is locked` as an error, and the row the press opened finished with that
+        sentence and `done = 0`, so a run that never started does not invite a Stop.
+
+        **A refusal sentence that names another door is an interface, and it gets measured like
+        one** (the #73 review round). Every sentence `classify_item` prints sends the user
+        somewhere, so each one was checked against the code that is supposed to deliver the state
+        it promises. The `page` sentence failed: "Re-fetch metadata names its file, then store that
+        file per item". The case was written **first**, and it failed before any fix —
+        `refetch_names_the_file_the_page_refusal_sends_the_user_to` measured `left: []` where the
+        two attachment files its fixture page named should have been, on an item its own
+        `ingest::reenrich_item` had just read end to end. `apply_meta` keeps the tile, the extension
+        tag, the tags and the title; `report.images_found` only **counted** the names it had read;
+        and the only production caller of `remember_candidates` was `clip()` (`ingest.rs:2317`). So
+        following the instruction left the item exactly as it was, refused `page` a second time. The
+        fix is one `remember_candidates` (`ingest.rs:2719`) beside `apply_meta` inside
+        `reenrich_item` — **candidates only**, no byte fetched, so #53's
+        one-download-stays-a-deliberate-act rule and the polite lanes (#15/#57) are untouched —
+        and it is deliberately **not** lifted into `apply_meta`: `f95_thread` (`ingest.rs:1537`)
+        fills `Meta.images` before it looks at `want_images` (`ingest.rs:1561`, early return
+        `:1562`), and `check_updates` (`ingest.rs:2389`) calls it with `want_images = false`, so
+        a version sweep that was told not to want images would start writing candidate rows.
+        `clip()` keeps its own call, and nothing double-remembers, because
+        `db::remember_source_images` is `INSERT OR IGNORE` over `UNIQUE (item_id, url)`
+        (`db.rs:2058`).
+
+        **The chain, end to end, with every request read off the socket**
+        (`the_page_refusal_sentence_is_honoured_end_to_end_down_to_stored_bytes`): the press refuses
+        `page`; the app's own Re-fetch door (`re_enrich_items`, `src-tauri/src/lib.rs:2252`, the command
+        `ingest::reenrich_item` serves) names both files and leaves them on the item with
+        `stored_at` NULL; the next press calls the item applicable **for the first named file**;
+        `store_selected` then refuses `host` with the host's own `http 403 Forbidden`, because the
+        fixture answers a guest that way — and the case **asserts the Re-fetch's own note** ("f95
+        gates its art behind a login: save your f95 cookie under Sources and re-fetch",
+        `ingest.rs:1609-1613`, carried into `EnrichReport::notes` at `ingest.rs:2725-2727`) names
+        that same state, instead of assuming it. The cookie then goes in through
+        `db::set_site_setting` (`db.rs:2660`), the store every fetch reads back with
+        `db::site_cookie` (`db.rs:2726`); and the press after that stores 1 picture, marks that
+        candidate `stored_at`, and leaves the second named file a candidate. What crossed the socket
+        is asserted as an ordered list — thread page, then the two attachments (the cover attempt
+        `f95_thread` makes), then one request for the press with no cookie, then one for the press
+        that stored it: **five**, and the second named file is never fetched, because one press is
+        one picture (#53).
+        `a_second_refetch_neither_grows_the_list_nor_unstores_a_stored_candidate` pins what writing
+        candidates on every pass has to keep true: a second Re-fetch of the same page adds no rows,
+        does not move a row's `found_at`, does not clear a stored candidate, and the press after it
+        aims at the candidate that is **not** stored.
+
+        **The fixture, because no page adapter is reachable from a loopback url.**
+        `ingest::classify` chooses its adapter from the **host** (`HOST_SUFFIXES`,
+        `ingest.rs:90-117`), and every adapter that reads a page belongs to a real host name, so
+        `http://127.0.0.1:<port>/…` can never reach `Mode::F95` or `Mode::Ehentai` — which is
+        itself a fact about the `page` sentence: on the one host a test can name with an ip literal,
+        no page mode exists to re-fetch. The cases therefore point the
+        vault's own `proxy_url` meta at a loopback listener, the same key the app's proxy setting
+        writes and that `http::build_client` reads for every client this crate makes
+        (`http.rs:94-112`): an HTTP proxy is handed the **whole target url in its request line**, so
+        the real adapter runs while every socket stays on 127.0.0.1 — no DNS, no real host, nothing
+        new built — and that route is already pinned by
+        `http::wiring_tests::vault_proxy_is_applied_to_clients` (`http.rs:302`). The one listener
+        answers an f95 thread page naming two attachments (one via `data-src`, one via `data-url`, so
+        both halves of `parse_f95_post_images`' fallback chain are exercised), `403` from the
+        attachment host without a `Cookie` header and a PNG with it, and an e-hentai gallery grid
+        with two slideshow links and **no cover box**, so a Re-fetch of that gallery stores no bytes
+        and its item cannot quietly read as `already`. Its urls are the placeholder shapes the
+        privacy audit blesses — an id starting with `9`, a one-repeated-digit id, a `1` followed by
+        nothing but zeros, a four-digit year, a barely-varying hash (`id_is_placeholder`,
+        `audit.rs:206-231`), or a host that cannot exist (`reserved_host`, `audit.rs:88-112`) —
+        which is what keeps the fixture from naming a real item, and `cargo test -p goon-core audit`
+        is in the §1 gate list for exactly that reason.
+
+        **That audit passed one of this fixture's urls by accident, and the second review finding
+        is right about it.** `https://attachments.f95zone.to/2026-11-9000015_first.png` — the shape
+        a real f95 attachment has — was not **content-shaped** at all under the old rule, so
+        `placeholders_only` never ran on it: `file_link` needs a `?` after the extension
+        (`audit.rs:124-128`), the `thread` clause (`audit.rs:135-141`) read `png` as the id,
+        `numeric_file` wants an all-digit stem (`audit.rs:158-166`), and the address carries no
+        `/images/` or `/upload/` (`audit.rs:142`). A real attachment url —
+        `/2023-09-4812345_cover.png` — was therefore green, and the gate printed `0 not obviously
+        fake` without ever looking at it. The rule is tightened here rather than excused:
+        `content_shaped` also matches a **digit run inside a file name** (`named_by_number`,
+        `audit.rs:169-173`, split on `. - _`) and a **product-code digit tail** (`product_code` at
+        `audit.rs:175-187` over `digit_tail`, `audit.rs:192-199`); `placeholders_only` judges that
+        tail by the same placeholder rule (`audit.rs:253-261`); and `example_host` became
+        `reserved_host`, which adds `.invalid`, `.localhost`, `localhost`, `127.*`, `[::1]`, `::1`
+        and strips `:port` (`audit.rs:88-112`) — so the house's own synthetic vocabulary (`9…` ids,
+        `.invalid`, `.example`, `127.0.0.1`, `goon-*` scratch paths) still passes while a plausible
+        real resource path is flagged. What is left unfixed is stated in the module header
+        (`audit.rs:14-20`): a file with **no** number in it — a hex-named static asset, a tile
+        sheet — is not content-shaped and cannot be policed by this rule.
+
+        **Re-running the tightened rule over the tracked tree failed, and what it flagged is
+        reported here — in shape, not in number.** The first run after the tightening was
+        `fixture audit: 124 tracked text files, 121 content-shaped urls, 9 not obviously fake`
+        (`tools/audit-tight.log`, debug profile, 2026-12-14), and every one of the nine was a real
+        item number already committed in a doc comment or a fixture. The ids are **not repeated
+        here**: an url that names one real post is exactly what this audit exists to keep out of a
+        public repo, and the audit proved that on this very paragraph — the first draft quoted the
+        nine and `cargo test -p goon-core audit` failed on `docs/TESTING.md` with the same nine
+        lines (`fixture audit: 124 tracked text files, 131 content-shaped urls, 9 not obviously
+        fake`). The exact strings are in `tools/audit-tight.log` on this machine (`tools/*.log` is
+        gitignored, which is the one place a real url may sit). What they were, by shape:
+
+        ```text
+        ingest.rs:839    hath.network   c2/…/<gallery id>-<page>.webp          (a hath gallery file)
+        ingest.rs:1394   f95zone.to     attachments/2026-11-<attach id>_d_<thread id>pr.jpg
+        ingest.rs:1395   f95zone.to     the same attachment url, second line
+        ingest.rs:2860   dlsite.com     work/=/product_id/RJ<8 digits>.html
+        ingest.rs:3395   dlsite.com     RJ<8 digits> (this product, three lines)
+        ingest.rs:3397   dlsite.com     RJ<8 digits> (a second product)
+        ingest.rs:3398   dlsite.com     circle/profile/=/maker_id/RG<5 digits>.html
+        ingest.rs:3592   hath.network   h/<md5>-<post id>-1200-630-jpg/keystamp=<epoch>-0
+        ```
+
+        Each one is now the placeholder vocabulary instead — `…/9000006-0.webp`,
+        `2026-11-9000015_first.jpg`, `RJ9000001`, `RJ9000002`, `RG900001`, `…-1000-630-jpg` — and
+        `media.rs:18`, whose comment quoted the same attachment name, says `…_first.jpg`. After it,
+        the gate line is `fixture audit: 124 tracked text files, 122 content-shaped urls, 0 not
+        obviously fake` (`tools/q1-audit4.log`). Adding this round's booru fixture moved it to
+        `fixture audit: 124 tracked text files, 124 content-shaped urls, 0 not obviously fake`
+        (`tools/q3-audit5.log`, debug profile, 2026-12-14): the two new matches are a post-page url
+        and a file-host url in `bulkstore.rs`, and both are the house's own vocabulary — a
+        `9`-leading id for the post, and the same `9…` id used as the file name — which is exactly
+        what that vocabulary is for. The url count moved from **92** to **122** over the
+        **same 124 files** (`tools/gate-k-audit.log` is the 92 run) because file-name ids and
+        product codes count as content now, not because the tree grew urls; one of the new matches,
+        `ehgt.org/w/02/546/9000009-aaaaaaaaaa.webp`, moved from "a site link nobody would read as an
+        item" to "content-shaped, and a placeholder", which is the honest place for it. Nothing was
+        added to the audit's exemption list to reach 0. Merging `origin/main` added one tracked text
+        file (`tools/plan-refs.js`), and the same gate line on the merged tree is
+        `fixture audit: 125 tracked text files, 124 content-shaped urls, 0 not obviously fake`
+        (`tools/q6-audit.log`, debug profile, 2026-12-14) — **one more file, the same 124 urls,
+        still 0 flagged**, because a citation-checking tool's own text quotes `path:line` claims and
+        not urls. That tool is also why this item's and invariant 41's citations were re-checked:
+        **17 of them could not be checked as written** — the symbol quoted next to the number was
+        not the thing living at that number — and `tools/plan-refs.js` named all 17 together with
+        the line each symbol really lives on. Over its own default scope (`docs/plan`) the
+        same tool counts 17 definition-in-range, 16 name-in-range, **112 FAILED**, 209 NOT MEASURED
+        on this tip against 19 / 16 / 110 / 209 measured at `main` `342dcde`, and checked
+        citation-by-citation against `origin/main` the branch is answerable for exactly **two** of
+        them, both in `docs/plan/76-map.md` (lines 215 and 263) and both into `ingest.rs`:
+        `direct_media` (`ingest.rs:1917`) used to fall inside the cited 1776-1886, and
+        `store_bytes_in` (`ingest.rs:546`) used to fall inside the cited 515-545. The other 110
+        were already wrong on `origin/main`. No plan file is edited here — a plan document records
+        the state it surveyed — so those two are reported with the numbers they should carry.
+
+        **The other shape that sentence had to hold.** An e-hentai Re-fetch remembers slideshow
+        **page** links, not file links (`eh_gallery`, `ingest.rs:1146`, keeps `g.slides` `:1185`,
+        because the art url carries a per-request host and keystamp), and `classify_item`
+        refused those with the same `page` sentence while the single-item Sources button stored
+        exactly such a link through its `eh_is_show` branch. So the candidate step
+        (`bulkstore.rs:249`) accepts a `/s/` candidate, and the fetch it hands it to is
+        `ingest::fetch_one` (`ingest.rs:1768`) — the one-thing fetch pulled out of `store_picture`
+        with its body unchanged, so the examination and the Sources button cannot disagree about what
+        a candidate is; `store_picture` (`ingest.rs:1886`) is now that report's shape over it, so
+        `run_work` (`bulkstore.rs:708`) calls `fetch_one` from its picture branch (`:745`).
+        `a_gallery_pages_candidate_stores_because_its_page_names_its_own_art` measures it: gallery
+        page, slideshow page, the art that page named — three requests, page 2 never asked for, one
+        stored, page 1 marked stored and page 2 still a candidate.
+
+        **A booru post page is the third shape that one `page` sentence was covering, and for
+        that shape the sentence was a lie.** The rule that makes it a shape rather than a detail
+        is #73's own: classification does no network, so `classify_item` cannot know whether a
+        post's file is a picture or a clip — both arrive as `page`, and only the site's api knows.
+        What the new cases measured, in the order the user meets it:
+
+        * the press asks the fixture for **nothing** (`asked` is empty) — the answer comes out of
+          the vault's own rows;
+        * a post page classifies as `Mode::BooruId` (`ingest.rs:274-280` rule34,
+          `ingest.rs:293-299` e621, `ingest.rs:354-362` for the site-pack hosts), and the door it
+          opens is the site's **metadata api** (`booru_dapi`, `ingest.rs:678-692`) — not the
+          "names its file" link path the old sentence pointed at. Nothing reaches `source_images`
+          either: `post_from_json` (`ingest.rs:709`) returns `Meta { tags, ..Default }`
+          (`:726-729`), so `remember_candidates` (`ingest.rs:2719`) is handed an empty list;
+        * what becomes of the bytes the api path fetched is decided by sniffing them
+          (`store_bytes_in`, `ingest.rs:546-578`). A **picture** goes into the vault inside that
+          same pass (`apply_meta` → `media::put_full_image`, `ingest.rs:2529`), so the next press
+          answers `already` — the state the re-run case pins, where an item already in the vault
+          asks for no bytes and the answer is `nothing to store` (`bulkstore.rs:1021`). A
+          **video** yields one sentence, `video (video/webm) — kept as a link, not stored in the
+          vault` (`ingest.rs:563-568`), which names no url: no media row, no candidate row, and
+          `video_source` (`video.rs:43-46`) reads `sources` and never `source_images`. The
+          bytes are fetched and dropped, the link is kept nowhere, and every later press prints
+          the same `page` refusal.
+
+        Both halves are pinned, in the two places they are reachable, and the reason they are
+        split is a fixture limit rather than a choice. `booru_dapi` builds an **https** url, and
+        the `proxy_url` fixture this file uses is a plain HTTP forward proxy: an `https` target
+        becomes a `CONNECT` tunnel that no route in this crate answers.
+        `a_booru_post_pages_refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_gets`
+        measures exactly that, running the press, the app's own Re-fetch door, and the press
+        again: refusal `page` with the new sentence and the exact strip line
+        `nothing to store: of 1 selected, 0 already in vault, 1 refused (page, not a file 1)`;
+        then `sources == 1`, `enriched == 0`, `notes` empty, one failure reading
+        `the rule34 metadata api refused us (fetch failed: error sending request for url
+        (…/public/index.php?page=dapi&s=post&q=index&json=1&id=9000004)) and that link is not a
+        file` (`ingest.rs:626-631`); one `CONNECT rule34.xxx:443` on the socket and **no other
+        request**, before or after; and no media row, no candidate row, and a second summary
+        byte-identical to the first. **No test in this crate has ever read that api offline, and
+        the real hosts are no kinder**: rule34 and e621 answer it `403` with
+        `cf-mitigated: challenge` to both client identities this app has (measured 2026-11-14 and
+        recorded at `ingest.rs:605-610`), so a user's run ends at the same sentence from a
+        different reason. The picture/video split therefore lives beside the writes it belongs to,
+        in
+        `ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`:
+        real bytes (a PNG that sniffs, a webm that sniffs) through `store_bytes_in`, then
+        `apply_meta` (`ingest.rs:2700`) and `remember_candidates` (`ingest.rs:2719`) in the order
+        `reenrich_item` (`ingest.rs:2600`) runs them, then the real `bulkstore::classify_item` —
+        `Already` with one media row for the picture, `Refused { code: "page" }` with none
+        for the video, and `source_images_for` empty for **both** shapes.
+
+        **The sentence is per shape now, and it names only a door that was measured.** A
+        `Mode::BooruId` source gets, byte for byte: `the source is a post page, not a file — this
+        app reaches a post page only through the site's metadata api: Re-fetch metadata stores the
+        picture when that api answers and says so when it does not. A video is never stored from a
+        post page: add the video's own file link under Sources, which this button does store`. The
+        second half is a measurement, not a promise:
+        `the_same_post_page_becomes_storeable_when_a_source_names_the_video_file` puts the file's
+        own link on that same item through the door the Sources section uses — `add_source`
+        (`src-tauri/src/lib.rs:2326`) → `db::insert_source` (`db.rs:1999`) — `classify_item` answers
+        `Applicable(Action::Video)` on the spot, and the press stores 1 video with exactly one
+        request (`asked` is that file url and nothing else), writes the `video` media row, and
+        hands back the one note `stored, but no first-frame thumbnail …` (`video.rs:335`). The f95
+        and e-hentai wording is untouched, and it is now pinned as bytes rather than substrings:
+        `refetch_names_the_file_the_page_refusal_sends_the_user_to` and
+        `a_gallery_pages_candidate_stores_because_its_page_names_its_own_art` each compare the
+        whole sentence, which is what stops a "per shape" change from quietly rewriting the shape
+        that was already true. That takes the default set to the **29 cases** quoted above, plus
+        the one offline case in `ingest::tests`.
+
+        **The capability gap, said once, in the sentence it should be said in: a booru post page
+        whose file is a video cannot be stored by this app as it stands.** The only link this app
+        ever learns from that page is the page's own, and the file's bytes are fetched, described
+        in one sentence and thrown away. Closing it means recording the post's `file_url` as a
+        candidate (`ingest.rs:726-729`) or resolving a page to its file inside the pass — a change
+        of capability, not of wording, and neither belongs to this copy fix. Two neighbouring
+        inaccuracies are reported rather than papered over: a booru host on the site-pack list
+        with **no** wired api (`ingest.rs:636-641`) reaches the same `page` refusal and the same
+        dead end, where the new sentence's "that api" is only as good as the re-fetch's own note
+        (`no metadata API wired for … yet — stored as bare link`); and `ingest.rs:735-739` and
+        `ingest.rs:781-785` carry two fallback note sentences no path can reach, because
+        `store_bytes_in` always writes its own note when it returns `None` — so the live video
+        sentence is `ingest.rs:563-568` and those two are dead code.
+        **Every neighbouring sentence, answered.** `cookie` ("exhentai needs a login cookie — add it
+        under Sources first", `bulkstore.rs:172`) is delivered by the door every fetch reads:
+        `set_site_setting` (`api.ts:474` → `db::set_site_setting`, `db.rs:2660`) is what
+        `db::site_cookie` reads back, and
+        `exhentai_without_a_cookie_is_refused_before_a_doomed_fetch` (`bulkstore.rs:1606-1655`)
+        measures both halves — refused with no cookie, applicable after one. `dead` was half a no-op:
+        it said "Re-fetch metadata **or** replace the link", and nothing in this app ever clears
+        `sources.dead` — `db::insert_source` (`db.rs:1999`) writes the schema's default of 0, no path
+        updates the column, and the only writer of `dead = 1` anywhere in the tree is this module's
+        own `kill_sources` helper — so a Re-fetch over a dead source left the item refused the same
+        way. It now reads "add a working link under Sources; re-fetching metadata does not lift the
+        mark", and `the_dead_refusal_names_the_door_that_lifts_the_mark_because_refetch_does_not`
+        measures the no-op (the real Re-fetch reads the page, `images_found == 2`, the item is still
+        refused `dead`) and the door (`add_source`, `src-tauri/src/lib.rs:2326` → `db::insert_source`, which makes
+        it applicable). `local` promised "+ Images copies it into the vault", which is true of the
+        door it names (`importer::import_image_files`, `importer.rs:429`: `fs::read` then
+        `put_full_image`) but left out where those bytes land — **one new Gallery entry** for the
+        batch (`importer.rs:443-446`), not another frame on this item — so the sentence now says "as
+        its own entry". That door is pinned by its own tests, not by this module:
+        `an_imported_still_answers_motion_without_waiting_for_the_facts_job` (`facts.rs:1874`) and
+        `a_file_import_tags_what_the_file_calls_itself` (`facts.rs:1723`, already cited in item 51)
+        both call `import_image_files` and `import_video_files` and assert on the rows they write;
+        this module only decides the refusal. And no test anywhere asserted any of these sentences'
+        wording (measured with `git grep` over the refusal fragments before they were changed), which
+        is why rewording them broke nothing — and why nothing but a case like the ones above would
+        ever have noticed they pointed nowhere. The two path/folder sentences promised "+ Video" and
+        "+ Images or + Video" for a path that **is not a file**: `import_video_files` skips any path
+        whose name is not a video name (`importer.rs:546`) and otherwise tracks a `file:///` path on a
+        new item without copying bytes (`importer.rs:530`), and `import_image_files` counts a
+        directory as failed because `fs::read` on a folder fails (`importer.rs:474`). Both now name
+        what those doors actually take — the files inside the folder; where a moved file is now —
+        rather than promising a fix neither performs. `nosrc` (`bulkstore.rs:200` and `:380`)
+        promises nothing, so it stands as written. One door with the same hole as the `page` sentence
+        is **reported and not fixed here**: bookmark-enrich calls `ingest::apply_meta`
+        (`bookmarks.rs:336-337`) without remembering what the page named, so an enriched bookmark
+        keeps its tile and tags and gains no candidates. That is #11's door, not #73's.
+
+        **What this round did not measure.** This module prints sentences; it never calls either
+        importer, so the two doors it names are decided here and measured somewhere else.
+        *+ Video* is measured live by `tools/bulk-store-probe.js`, which seeds its rows through the
+        command (`tools/bulk-store-probe.js:317`, `:398`) with paths that are **never written to
+        disk** — an imported video is tracked as a path, not copied in (D13) — and then reports
+        those same rows as refused, so "if the file moved, + Video tracks where it is now" and
+        "add the files inside it with + Images or + Video" are backed by that run and by
+        `a_file_import_tags_what_the_file_calls_itself` (`facts.rs:1723`), not by anything in
+        `bulkstore.rs`. Two candidate shapes are claimed **nowhere**: nothing in this tree ever
+        makes a `/g/` gallery link or a bare f95 thread page a candidate row — the only production
+        writers of candidate rows are `clip()` (`ingest.rs:2317`) and Re-fetch
+        (`ingest.rs:2719`), and what they store are `f95_thread`'s attachment names and
+        `eh_gallery`'s slideshow links — so no case here stores either shape, and any sentence
+        about storing them would be **not measured**. The `page` sentence is measured on the two
+        page adapters the fixture can answer, and on a booru post page's **refusal** and the door
+        that works there; the other page-shaped hosts (`HOST_SUFFIXES`, `ingest.rs:90-117`) are not
+        re-fetched by any loopback case, and **no case anywhere reads a booru metadata api's
+        answer over a socket** — that half is pinned offline, beside the writes it produces
+        (`ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`),
+        because the api url is `https` and the fixture proxy is plain HTTP.
+
+        **Scale, measured, both profiles.** The classification takes the global vault
+        mutex, the one almost every other command waits on, and its reachable size is
+        *Select all* on a query that matches the whole library — so the action asks for a
+        number rather than an estimate. The two `#[ignore]`d cases are
+        `bulkstore::tests::the_classification_of_100_000_rows_holds_the_vault_mutex_for_a_measured_time`
+        and `bulkstore::tests::a_stalled_host_is_named_a_timeout_not_a_refusal`, and they run
+        like this; the profile each prints is part of the figure:
+
+        ```powershell
+        . tools\dev-env.ps1
+        cmd /c "cargo test -p goonflow-desktop --lib -- --ignored --nocapture --test-threads=1 bulkstore > tools\bulk-ignored-debug2.log 2>&1"
+        cmd /c "cargo test --release -p goonflow-desktop --lib -- --ignored --nocapture --test-threads=1 bulkstore > tools\bulk-ignored-rel2.log 2>&1"
+        ```
+
+        ```text
+        100 000 ids, vault SQLCipher, mix 60 % page link / 20 % video link / 10 % picture
+        link / 10 % already in the vault
+
+                              profile debug  profile release
+        one hold, whole     cold 118 280 ms  cold 104 077 ms
+        selection           warm 119 738 ms  warm 105 175 ms
+                            1.18 ms per row  1.04 ms per row
+        chunked at 100      1000 holds,      1000 holds,
+        ids per hold        119 229 ms total 105 369 ms total
+        worst hold             125 ms           126 ms
+        seed (setup)          19 279 ms        15 085 ms
+        id set                  765 ms           668 ms
+        buckets             10 000 already / 30 000 applicable / 60 000 refused, both
+        ipc payload         1 300 001 B (13 B/id)
+        per-row statements  4 (get_item 2 + vaulted 1 + source_images_for 1) ≈ 400 000
+        ```
+
+        The answer in one line: **one hold over 100 000 rows costs about two minutes**
+        (118 s debug, 104 s release) — a stop-the-world window for the whole app, since
+        every other command waits on that mutex. So the command runs the same predicate in
+        holds of `CLASSIFY_CHUNK` = 100 ids, and the worst hold the vault mutex now sees is
+        **125 ms debug / 126 ms release**: about a thousand times smaller. Chunking does not
+        make the pass faster (119 s / 105 s either way), and the pass total is *stated*,
+        never asserted — a ceiling on the total would be a ceiling on how many rows the
+        action may cover, which is exactly the paging bug rulings C closed. What the hold
+        buys is that the rest of the app stays answerable through a two-minute pass and that
+        Stop lands inside it, which is the same reason the examination has a strip row. Warm
+        was never better than cold in these runs, and both are printed rather than the
+        flattering one. The figures move between runs on this box (an earlier run of the same
+        test measured 67 331 ms cold / 100 390 ms warm, debug) while the hold that matters
+        moved far less (153 ms then, 125 ms now) — so a quoted figure always names the run
+        and its profile. `per-row statements` is a **read of the code**, not a measurement:
+        rusqlite's statement trace is off in this app, so there is no counter to print. The
+        `sqlcipher_mlock: VirtualLock() returned 0 LastError=1453` lines in those logs are
+        the scratch vault's own mlock refusal, printed by every test that opens one — noise,
+        not a result. The logs are `tools/*.log`: gitignored, never committed.
+
+        **A host that answers nothing is a timeout, and it is allowed to say so.**
+        `bulkstore::tests::a_stalled_host_is_named_a_timeout_not_a_refusal` (same invocation
+        as above) waits out the reused picture path's own 25 s client timeout against a
+        loopback route that sends headers and no body, and both profiles answered alike:
+        refused 1, tally `[("host did not answer", 1)]` — a stall is **not** filed with the
+        hosts that refused — waited **25 012 ms** debug / **25 010 ms** release, per-item
+        sentence `download timed out: error sending request for url
+        (http://127.0.0.1:<port>/stall.png)`, nothing stored so nothing to undo.
+        `http::timeout_note` is what puts the word there: reqwest's `Display` line for a
+        timeout names only the url, so without it a stall reads exactly like a connection
+        failure. The honest limit goes in the same place: the **video** path runs on a 600 s
+        client timeout and `store_video` notices cancellation **between chunks**, and a
+        stalled *send* produces no chunks — so one hung video item can hold its batch for
+        about ten minutes and Stop cannot cut that short. That is a fact about the reused
+        path, not damage this action did, and it is why the action names a boundary instead
+        of pretending a Stop is instant.
+
+        **Measured live, because none of the busy-state rules are visible to a Rust test.**
+        `node tools\bulk-store-probe.js` (real exe, real WebView2, throwaway vault, DOM
+        clicks, loopback fixture host only) compares its run against the tracked
+        `docs/probes/bulk-store-probe.md` and exits non-zero with a printed diff if anything
+        renders otherwise; `--write-report` regenerates it. Measured on this branch:
+        `report reproduces docs/probes/bulk-store-probe.md byte for byte (104 lines,
+        9026 bytes)` and `VERDICT: all cases OK; evidence: byte-for-byte`. That comparison
+        has the same three states as `filter-ui-probe.js` — `byte-for-byte`,
+        `ok-eol-normalised`, mismatch — because `* text=auto eol=lf` is a property of this
+        repo (#80), and a CRLF working copy is never quietly called a reproduction. Case 1:
+        `Store selected`/enabled before the press; `Storing…`/disabled with an unfinished
+        ledger row and a live strip row during it; `stopping…`/disabled after Stop while the
+        cancelled job is still unfinished; `Store selected`/enabled once its row finished and
+        the view has its answer; still enabled 12 s later, after its row left the strip while
+        `list_jobs` still holds the cancelled-and-finished row — and the old derivation,
+        evaluated live on that same held row, still calls it busy. Case 2 is the examination:
+        4000 video paths whose files were never written (a clip whose file moved away is the
+        operator's own shape, and none of those rows is fetchable, so the case measures the
+        pass and never a pull), *Select all* reading `4002 selected`; during the pass the
+        strip held `examining the selection first` with a real `done/total` and a live Stop
+        while the button read `Examining…`, and the Stop pressed inside it produced
+        `stopped while examining the selection (800 of 4002 selected were examined, and that
+        part is not the selection's answer) — nothing was fetched, 3202 not examined`, with
+        the fixture host's own request counter unmoved across the whole case (2 at the press,
+        2 after) — so "nothing was fetched" is measured on the socket rather than read out of
+        the sentence that says it.
+
+        **A probe may not close a session it did not open.** `tools/probe-guard.js` holds
+        that rule once — `assertNoForeignInstance(scratch, { killForeign })` — and both live
+        JS probes call it with their own scratch folder. The image name `GoonFlow.exe` is
+        shared by a debug build, a probe's scratch copy and the release artifact under a field
+        round, so `taskkill /IM GoonFlow.exe` cannot tell them apart; the path can, and a
+        process whose path cannot be read counts as foreign.
+
+        **Reading the list is part of the rule, not a detail of it.** The first version of
+        this file caught the process query's own failure and answered "nothing foreign", which
+        hands the caller straight to `taskkill /IM GoonFlow.exe /F` — a guard that reports a
+        clean pass on the one run where it could not see anything, which is the bug #80 removed
+        from `verify-artifact.ps1` in `1d95a06` (a step that could not measure reported PASS),
+        and it contradicted this file's own sentence about an unreadable path. So the query has
+        to prove it ran: PowerShell prints `PROBE-GUARD-OK` after the rows, and a reply without
+        that marker — or a query that threw — is a **refusal**, in the words it measured:
+        `refusing to run: probe-guard could not read the process list (exit 1), so it cannot
+        prove that every GoonFlow on this box belongs to this probe`. The number in that
+        sentence is whatever the query actually returned — here `1`, because the failure was
+        cmd reporting `'powershell' is not recognized as an internal or external command`;
+        `tools\probe-guard-check.js` forces the same branch with a stub that reports `9009`,
+        which is the classic "command not found" code and a different host's number, so do not
+        read either one as the only shape. An unknown process list is not an empty one. The
+        exit code cannot carry that proof, because `Get-Process -ErrorAction SilentlyContinue`
+        with no matches exits non-zero on some hosts, so the marker decides and the exit code
+        is only detail in the message.
+
+        **What the exit codes mean, for both probes.** The vocabulary is #80's, from
+        `tools\check-report.ps1`: **0 passed, 1 failed, 4 not measured**, and
+        `verify-artifact.ps1` reads a child's `4` as NOT MEASURED. A guard refusal — foreign
+        instance, or unreadable process list — is *not measured*: nothing ran, and what stopped
+        it is what is on the operator's screen, not the app. Both refusals therefore throw
+        `err.code === 'EFOREIGN'` and both probes exit `probe-guard`'s `EXIT_NOT_MEASURED` (4);
+        their own codes are unchanged (`filter-ui-probe.js` 0 ok / 1 cases broken / 2 evidence
+        untrustworthy / 3 probe error, `bulk-store-probe.js` 0 ok / 1 probe error). Before this
+        the two probes gave different codes for one event — filter 3, bulk 1 — and a refusal
+        arriving as `1` invites someone to file an app bug about an operator's open window.
+
+        `tools\probe-guard-check.js` is the guard's own self-check: no vault, no exe, no window,
+        no network, the process query stubbed so the four answers are forced rather than
+        arranged. `node tools\probe-guard-check.js` measured `6/6 guard cases OK` and exit 0 on
+        this branch: only-own-instances is not a refusal, a foreign path is refused naming its
+        pid and path, a query that throws is refused, a reply without the sentinel is refused, a
+        proven-empty list is *not* a refusal (or the guard would block every ordinary run), and
+        `EXIT_NOT_MEASURED` is 4.
+
+        #80 wrote this rule inline in
+        `tools\filter-ui-probe.js`; when this branch merged #80 it **deleted** that inline copy
+        rather than keeping a second implementation, and left that file's `GOON_PROBE_EXE`
+        identity print (sha256 + size, freshness guard off) and its three report outcomes
+        (`byte-for-byte`, `ok-eol-normalised`, mismatch) exactly as #80 shipped them. Both
+        probes now refuse with the same words because it is literally the same function.
+
+        Measured, not asserted, and measured on **both** probes. With one GoonFlow started
+        from `target\debug` (no `flow.cfg` beside it, so it attaches no library), pid 13904:
+
+        ```text
+        node tools\bulk-store-probe.js   -> exit 4
+          refusing to run: GoonFlow is already running outside this probe's scratch folder:
+            pid 13904: C:\...\feature-73-bulk\target\debug\GoonFlow.exe
+          this probe closes every GoonFlow process by image name, so it would close a session
+          that is not its own - including a release artifact someone is field-testing. Close
+          that instance, or pass --kill-foreign if it is yours to close.
+          not measured: the probe refused before it started (exit 4)
+        node tools\filter-ui-probe.js    -> exit 4
+          ... the same words, the same pid, the same exit 4. It is literally the same function,
+          which is the point: it cannot say anything else.
+        Get-Process -Id 13904            -> ALIVE after both refusals
+        taskkill /PID 13904 /F           -> exit 0; GoonFlow count afterwards: 0
+        ```
+
+        **One event, one code.** Before this fix the same refusal exited **1** from
+        `bulk-store-probe.js` and **3** from `filter-ui-probe.js` — two probes disagreeing
+        about what one event means, `1` inviting a board report to log an app bug about an
+        operator's open window, and `3` not being in the vocabulary at all. Both are **4**
+        now, `EXIT_NOT_MEASURED`, which is what `verify-artifact.ps1` reads as NOT MEASURED.
+
+        Neither probe closed it — the instance was still running after each refusal, and the
+        only thing that ended it was `taskkill /PID 13904 /F`, typed by the operator against a
+        pid, which is the only way this rule can be honoured: the image name is exactly what
+        cannot be used. `--kill-foreign` exists for an operator to say out loud that an
+        instance is theirs to close; it was not used to turn any line in this item green. The
+        measurement needs the debug exe **present**: `filter-ui-probe.js` checks its exe before
+        it asks the guard, so a missing exe is reported as its own error (`no exe at …`, exit 3)
+        rather than as a refusal, and `bulk-store-probe.js` is the other way round. Then, with
+        nothing alive, both probes ran clean **from the merged tip**, which is the part that
+        matters for the rewire: `filter-ui-probe.js` printed `report reproduces
+        docs/probes/filter-ui-probe.md byte for byte (706 lines, 34257 chars)` and
+        `VERDICT: all cases OK; evidence: ok` (exit 0) against #80's comparison code, with its
+        tracked report left untouched — no `--write-report` was used anywhere in this item;
+        `bulk-store-probe.js` printed `report reproduces docs/probes/bulk-store-probe.md byte
+        for byte (104 lines, 9026 bytes)` and `VERDICT: all cases OK; evidence: byte-for-byte`
+        (exit 0).
+        The branch's own copy of `filter-ui-probe.js` had **no** guard before that merge, which
+        is how one run made from it closed every GoonFlow on the box by image name; whether
+        anything was alive at that moment is not knowable after the fact, and that is exactly
+        why the rule is one function both probes must call instead of a paragraph each file
+        remembers to carry.
+
+        **The unreadable-list refusal, measured end to end and not only stubbed.** The
+        self-check forces that branch with a stubbed query, which proves the code but not the
+        wiring. The honest version is a probe that genuinely cannot find PowerShell: neither
+        probe starts an external process before `assertNoForeignInstance` (the only thing they
+        import from `child_process` at that point is the pair of functions), so running one with
+        its own `PATH` pointing at a directory that does not exist makes the guard's
+        `Get-Process` query the first thing that fails. Both refused, and both exited 4:
+
+        ```text
+        node tools\bulk-store-probe.js   (PATH = C:\goon-no-such-dir)  -> exit 4
+          'powershell' is not recognized as an internal or external command,
+          refusing to run: probe-guard could not read the process list (exit 1), so it cannot
+          prove that every GoonFlow on this box belongs to this probe. An unknown process list
+          is not an empty one: this probe stops GoonFlow by image name, so running without that
+          proof could close a session that is not its own - including a release artifact someone
+          is field-testing.
+          not measured: the probe refused before it started (exit 4)
+        node tools\filter-ui-probe.js    (PATH = C:\goon-no-such-dir)  -> exit 4, same refusal
+        ```
+
+        Nothing was killed and nothing was started in those runs: with the old swallow-everything
+        `catch` they were the runs that would have printed nothing and gone on to sweep the box
+        by image name. The driver for this is a scratch harness under the temp dir, not a tool;
+        the tracked pin of that branch is `tools\probe-guard-check.js`, which forces the same
+        four answers without needing a broken environment, and it is in the §1 gate list so it
+        runs on every increment rather than whenever someone remembers.
+
+        What the sweepers in the tree are, named rather than left to grep: each probe still
+        runs `taskkill /IM GoonFlow.exe /F` at startup and `/F /T` at teardown, because the
+        single-instance plugin would otherwise hand off — both now sit **behind** the guard, so
+        they only ever run once every live instance is inside that probe's scratch folder or
+        the operator passed `--kill-foreign`. `viewer-layout-probe.js` and
+        `viewer-real-media-probe.js` (#76's tools) still sweep on the image name with no guard:
+        this branch does not run them, and they need the same call plus their own live re-run —
+        recorded here rather than edited under another issue's commits. The #80 PowerShell tools
+        (`smoke-release.ps1`, `close-exit-test.ps1`, `panic-tap-test.ps1`) carry the same rule
+        in their own form: they exit `4` (not measured) while an instance they did not start is
+        running, which this branch does not change and does not quote as green.
 
 ## 4. House rules that prevent whole classes of damage
 

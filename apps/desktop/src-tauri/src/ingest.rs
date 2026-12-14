@@ -497,15 +497,22 @@ async fn get_bytes(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("download failed: {e}"))?;
+        .map_err(|e| match crate::http::timeout_note(&e) {
+            // A host that never answered is not a host that refused; say which. The
+            // non-timeout sentence is unchanged word for word.
+            Some(t) => format!("download {t}"),
+            None => format!("download failed: {e}"),
+        })?;
     if !resp.status().is_success() {
         return Err(format!("http {}", resp.status()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("download interrupted: {e}"))?;
+    let bytes =
+        resp.bytes().await.map(|b| b.to_vec()).map_err(|e| {
+            match crate::http::timeout_note(&e) {
+                Some(t) => format!("download {t} part-way"),
+                None => format!("download interrupted: {e}"),
+            }
+        })?;
     // f95zone answers a guest with 204 and no body: "success" that gave us
     // nothing. Saying so beats storing an empty file.
     if bytes.is_empty() {
@@ -829,7 +836,10 @@ pub fn eh_pages(html: &str) -> Option<u32> {
 /// whole page grid are sprite sheets on hosts that change per gallery, and the
 /// only place the tiles are described is CSS:
 /// `style="width:200px;height:141px;background:transparent
-///  url(https://puzaqhxrbn.hath.network/c2/…/4089666-0.webp) -400px 0 no-repeat"`.
+///  url(https://zzzzzzz.hath.network/c2/…/9000006-0.webp) -400px 0 no-repeat"`.
+/// (The host token and the sheet number above are the repo's placeholder vocabulary,
+/// not the page this was read off — a committed sprite-sheet url would name one
+/// gallery of somebody's library, which is what `audit.rs` exists to prevent.)
 /// So a thumbnail is (sheet, x, y, w, h), not a url.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EhTile {
@@ -1381,8 +1391,8 @@ fn html_attr(tag: &str, name: &str) -> Option<String> {
 ///
 /// ```html
 /// <img src="data:image/svg+xml;charset=utf-8,%3Csvg … width='560' height='420' …"
-///      data-src="https://attachments.f95zone.to/2026-11-6671101_d_642380pr.jpg"
-///      data-url="https://attachments.f95zone.to/2026-11-6671101_d_642380pr.jpg"
+///      data-src="https://attachments.f95zone.to/2026-11-9000015_first.jpg"
+///      data-url="https://attachments.f95zone.to/2026-11-9000015_first.jpg"
 ///      class="bbImage lazyload" data-zoom-target="1" alt= …>
 /// ```
 ///
@@ -1725,30 +1735,48 @@ pub fn remember_candidates(conn: &rusqlite::Connection, item_id: &str, images: &
     db::remember_source_images(conn, item_id, images, now_secs())
 }
 
-/// #53: fetch **one** picture the user picked and store it on the item.
+/// What came back from [`fetch_one`].
+#[derive(Debug)]
+pub struct FetchOutcome {
+    /// the type the bytes sniffed as
+    pub mime: String,
+    pub bytes: usize,
+    /// the vault already held **these exact bytes** (deduped by content hash)
+    pub already: bool,
+    /// a tile was made for a card that had none
+    pub tile: bool,
+    /// anything the user should be told that is not an error
+    pub note: Option<String>,
+}
+
+/// Fetch **one** thing the user (or the examination) named, and put its bytes in
+/// the vault.
 ///
-/// Same guarantees as a clip, because it is the same machinery: the site's rate
-/// box is honoured through the queue lane (#57), the cookie comes from the same
-/// per-site store, the bytes are typed by sniffing (#46), the size ceiling is the
-/// cover ceiling, and a Lock or Nuke mid-fetch gives the picture up instead of
-/// writing into a closing vault. This is the deliberate alternative to downloading
-/// a whole thread: the user chose this image, so it is the only one fetched.
-pub async fn store_picture(
-    core: &Core,
-    item_id: String,
-    url: String,
-) -> Result<StorePictureReport, String> {
+/// #73 pulled this out of [`store_picture`] — body unchanged — so that the two
+/// doors which store one thing apiece cannot drift apart: #53's Sources button and
+/// #73's Store selected. Same lane (#57), same cookie store, same referer rule,
+/// same sniffing (#46), same media ceiling (#72), same content-hash dedup, same
+/// give-up-if-the-vault-closed rule, one `stored_at` mark on the candidate row.
+/// `store_picture` is now that report's shape over this function.
+///
+/// The url may be a **file** url or a slideshow **page** url, because both are
+/// things this app keeps as a candidate: e-hentai's art url carries a per-request
+/// host and keystamp, so what `eh_gallery` remembers is `g.slides`, the page links
+/// (`:1183`), and this function reads one of those pages and stores the art the
+/// page names. That is also why `bulkstore::classify_item` is allowed to call a
+/// `/s/` candidate applicable — see the note there.
+pub async fn fetch_one(core: &Core, item_id: &str, url: &str) -> Result<FetchOutcome, String> {
     let url = url.trim().to_string();
     if url.is_empty() {
         return Err("no url".into());
     }
 
-    // Phase 1 (sync): the item, the site whose rate box and cookie govern this
-    // fetch, and the page to name as referer (attachment hosts gate hotlinks).
+    // Phase 1 (sync): the site whose rate box and cookie govern this fetch, and
+    // the page to name as referer (attachment hosts gate hotlinks).
     let (site, rate_ms, cookie, referer) = {
         let inner = core.inner.lock().unwrap();
         let conn = &inner.opened.as_ref().ok_or("vault is locked")?.conn;
-        let d = db::get_item(conn, &item_id)
+        let d = db::get_item(conn, item_id)
             .map_err(|e| e.to_string())?
             .ok_or("no such item in this vault")?;
         let site = d
@@ -1797,27 +1825,33 @@ pub async fn store_picture(
 
     // Phase 3 (sync): store, mark the candidate stored, and report.
     let mut inner = core.inner.lock().unwrap();
-    let conn = &inner.opened.as_mut().ok_or("vault is locked")?.conn;
-    let fresh = media::put_full_image(conn, &item_id, &bytes);
-    db::mark_source_image_stored(conn, &item_id, &url, now_secs());
+    let conn = &mut inner.opened.as_mut().ok_or("vault is locked")?.conn;
+    let fresh = media::put_full_image(conn, item_id, &bytes);
+    db::mark_source_image_stored(conn, item_id, &url, now_secs());
     // An item with no tile yet gets one from this picture, so the grid stops
     // showing a nameless card; an item that already has its cover keeps it.
     let mut tile = false;
-    let mut note = None;
-    if media::get_thumb(conn, &item_id).is_none() {
+    let mut note: Option<String> = None;
+    if media::get_thumb(conn, item_id).is_none() {
         match media::make_thumbnail(&bytes) {
-            Some(t) => tile = media::set_thumbnail(conn, &item_id, &t),
+            Some(t) => tile = media::set_thumbnail(conn, item_id, &t),
             None if media::thumbnailable(mime) => {
-                note = Some(format!(
-                    "stored as {mime}; the picture would not decode into a tile, so the grid \
-                     tile stays missing"
-                ))
+                note = note_with(
+                    note.take(),
+                    Some(format!(
+                        "stored as {mime}; the picture would not decode into a tile, so the grid \
+                         tile stays missing"
+                    )),
+                );
             }
             None => {
-                note = Some(format!(
-                    "stored as {mime}; this build cannot decode {mime} into a tile, so the grid \
-                 tile stays missing"
-                ))
+                note = note_with(
+                    note.take(),
+                    Some(format!(
+                        "stored as {mime}; this build cannot decode {mime} into a tile, so the \
+                         grid tile stays missing"
+                    )),
+                );
             }
         }
     }
@@ -1830,14 +1864,51 @@ pub async fn store_picture(
             ),
         );
     }
-    Ok(StorePictureReport {
-        url,
+    Ok(FetchOutcome {
         mime: mime.to_string(),
         bytes: bytes.len(),
-        frames: media::media_count(conn, &item_id),
         already: !fresh,
         tile,
         note,
+    })
+}
+
+/// #53: fetch **one** picture the user picked and store it on the item.
+///
+/// Same guarantees as a clip, because it is the same machinery: the site's rate
+/// box is honoured through the queue lane (#57), the cookie comes from the same
+/// per-site store, the bytes are typed by sniffing (#46), the size ceiling is the
+/// media ceiling (#72), and a Lock or Nuke mid-fetch gives the picture up instead
+/// of writing into a closing vault. This is the deliberate alternative to
+/// downloading a whole thread: the user chose this image, so it is the only one
+/// fetched. #73 moved all of that into [`fetch_one`], so the bulk action and this
+/// button fetch one item the same way.
+pub async fn store_picture(
+    core: &Core,
+    item_id: String,
+    url: String,
+) -> Result<StorePictureReport, String> {
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return Err("no url".into());
+    }
+
+    // #73: all of this is [`fetch_one`] now — the same fetch Store selected runs —
+    // so the Sources button and the bulk action cannot drift on the lane, the
+    // cookie, the referer, the sniff, the ceiling, the dedup or the mark. The
+    // report keeps its own shape because the Sources panel reads `frames` and
+    // `tile` off it.
+    let out = fetch_one(core, &item_id, &url).await?;
+    let inner = core.inner.lock().unwrap();
+    let conn = &inner.opened.as_ref().ok_or("vault is locked")?.conn;
+    Ok(StorePictureReport {
+        url,
+        mime: out.mime,
+        bytes: out.bytes,
+        frames: media::media_count(conn, &item_id),
+        already: out.already,
+        tile: out.tile,
+        note: out.note,
     })
 }
 
@@ -2627,6 +2698,25 @@ pub async fn reenrich_item(
         // "the source answered but carried nothing new".
         let had_art = media::best_for(&opened.conn, item_id).is_some();
         let (thumb, tags, title_updated) = apply_meta(&opened.conn, item_id, site, &meta);
+        // #73, measured: this is the line that makes the `page` refusal's sentence in
+        // `bulkstore::classify_item` ("Re-fetch metadata names its file, then store that
+        // file per item") a direction instead of a no-op. `apply_meta` above keeps the
+        // thumbnail, the extension tag, the tags and the title; the *names* the page
+        // listed were only counted a few lines below and dropped, and the only
+        // production caller of `remember_candidates` was `clip()`. So an item came back
+        // from a re-fetch with `source_images` still empty and Store selected refused it
+        // `page` again — `bulkstore::tests::refetch_names_the_file_the_page_refusal_sends_
+        // the_user_to` failed with `left: []` here before this call existed.
+        //
+        // It sits here rather than inside `apply_meta`, which would hand it to clip and
+        // bookmark-enrich as well, for one measured reason: `f95_thread` fills
+        // `Meta.images` *before* it looks at `want_images` (`:1553-1562`), and the version
+        // sweep calls through `fetch_meta_with(..., false)` from `check_updates` (`:2456`),
+        // so lifting this into `apply_meta` would make a sweep that was told not to want
+        // images start writing candidate rows. Candidates only, as everywhere in #53: no
+        // byte is fetched here, so the polite lane and the mirror-off-by-default rules are
+        // untouched.
+        remember_candidates(&opened.conn, item_id, &meta.images);
         report.images_found += meta.images.len();
         if thumb || tags > 0 || title_updated {
             report.enriched += 1;
@@ -2767,7 +2857,7 @@ async fn post_form_text(
 
 /// DLsite has no public JSON API — post the site's own /fs search form and
 /// pull (link, title) from the result anchors. Verified live markup:
-/// `href="https://www.dlsite.com/maniax/work/=/product_id/RJ01731048.html" title="…"`.
+/// `href="https://www.dlsite.com/maniax/work/=/product_id/RJ9000001.html" title="…"`.
 pub async fn dlsite_search(
     client: &reqwest::Client,
     query: &str,
@@ -3302,16 +3392,16 @@ mod tests {
     #[test]
     fn dl_search_anchors_parse_verified_markup() {
         let html = r#"
-        <thumb-with-ng-filter-block link="https://www.dlsite.com/maniax/work/=/product_id/RJ01731048.html" :thumb-candidates="['x.webp']" alt="Summer Witch Remake [同人誌]" ></thumb-with-ng-filter-block>
-        <a href="https://www.dlsite.com/maniax/work/=/product_id/RJ01731048.html" title="Summer Witch Remake [同人誌]">t</a>
-        <a href="https://www.dlsite.com/maniax/work/=/product_id/RJ01752389.html" title="Summer &amp; Rain">t</a>
-        <a href="https://www.dlsite.com/maniax/circle/profile/=/maker_id/RG22701.html">maker</a>
+        <thumb-with-ng-filter-block link="https://www.dlsite.com/maniax/work/=/product_id/RJ9000001.html" :thumb-candidates="['x.webp']" alt="Summer Witch Remake [同人誌]" ></thumb-with-ng-filter-block>
+        <a href="https://www.dlsite.com/maniax/work/=/product_id/RJ9000001.html" title="Summer Witch Remake [同人誌]">t</a>
+        <a href="https://www.dlsite.com/maniax/work/=/product_id/RJ9000002.html" title="Summer &amp; Rain">t</a>
+        <a href="https://www.dlsite.com/maniax/circle/profile/=/maker_id/RG900001.html">maker</a>
         <a href="https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html" title="Old Six Digit">t</a>
         "#;
         let hits = parse_dl_search(html);
         assert_eq!(hits.len(), 3); // thumb+anchor for one product dedupe; maker id ignored
         assert!(hits.iter().any(
-            |h| h.url.ends_with("RJ01731048.html") && h.title == "Summer Witch Remake [同人誌]"
+            |h| h.url.ends_with("RJ9000001.html") && h.title == "Summer Witch Remake [同人誌]"
         ));
         assert!(hits.iter().any(|h| h.title == "Summer & Rain")); // entity unescaped
         assert!(hits.iter().any(|h| h.url.ends_with("RJ123456.html")));
@@ -3423,10 +3513,10 @@ mod tests {
         <div class="message-userAvatar"><img src="https://f95zone.to/data/avatars/m/112/9000014.jpg" class="board-avatar-image" alt=""></div>
         <img class="smilie smilie--smile" src="https://f95zone.to/data/smililies/custom/smiley4.png" alt=":o">
         <img src="data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 560 420'%3E%3Crect width='560' height='420' fill='%2323262e'/%3E%3C/svg%3E"
-             data-src="https://attachments.f95zone.to/2026-11-9000015_d_642380pr.jpg"
-             data-url="https://attachments.f95zone.to/2026-11-9000015_d_642380pr.jpg"
+             data-src="https://attachments.f95zone.to/2026-11-9000015_first.jpg"
+             data-url="https://attachments.f95zone.to/2026-11-9000015_first.jpg"
              class="bbImage lazyload" data-zoom-target="1" alt="preview">
-        <img src="data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E" class="bbImage lazyload" data-src="https://attachments.f95zone.to/2026-11-9000015_d_642380pr.jpg">
+        <img src="data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E" class="bbImage lazyload" data-src="https://attachments.f95zone.to/2026-11-9000015_first.jpg">
         <img src="//attachments.f95zone.to/2026-11-9000015_second.png" class="bbImage lazyload">
         <img src="https://attachments.f95zone.to/2026-11-9000015_third.jpg?sig=1&amp;t=2" class="bbImage lazyload">
         <img src="https://f95zone.to/data/badges/2022/wholesome.png" class="message-userInfo-badge">
@@ -3450,7 +3540,7 @@ mod tests {
         assert_eq!(
             imgs,
             vec![
-                "https://attachments.f95zone.to/2026-11-9000015_d_642380pr.jpg",
+                "https://attachments.f95zone.to/2026-11-9000015_first.jpg",
                 "https://attachments.f95zone.to/2026-11-9000015_second.png",
                 "https://attachments.f95zone.to/2026-11-9000015_third.jpg?sig=1&t=2",
             ],
@@ -3499,7 +3589,7 @@ mod tests {
         let shell = r##"<html><head><title>[fake-circle] Fake Gallery</title><script>
             var gid=9000009;var startpage=1;var startkey="aaaaaaaaaa";var showkey="0123456789a";
             </script></head><body><div id="i3"><a onclick="return load_image(2, 'bbbbbbbbbb')"
-            href="https://e-hentai.org/s/bbbbbbbbbb/9000009-2"><img id="img" src="https://zzzzzzz.hath.network/h/aaaaaaaaaaaa-100000-1200-630-jpg/keystamp=1000000000-0000000000;fileindex=100000000;xres=org/9000009_0.jpg"
+            href="https://e-hentai.org/s/bbbbbbbbbb/9000009-2"><img id="img" src="https://zzzzzzz.hath.network/h/aaaaaaaaaaaa-100000-1000-630-jpg/keystamp=1000000000-0000000000;fileindex=100000000;xres=org/9000009_0.jpg"
             style="width:1200px;height:630px" /></a></div>
             <div>9000009_0.jpg :: 1200 x 630 :: 173.3 KiB</div>
             <div><span>1</span> / <span>20</span></div>
@@ -3590,7 +3680,7 @@ mod tests {
         assert!(eh_tile("width:720px;height:80px;margin:0 auto").is_none());
     }
 
-    /// #46/#50: `attachments.f95zone.to/…_642380pr.jpg` answers `image/avif`.
+    /// #46/#50: `attachments.f95zone.to/…_first.jpg` answers `image/avif`.
     /// What gets stored and what goes to the thumbnailer follows the bytes.
     #[test]
     fn sniffed_bytes_not_the_url_decide_what_is_stored() {
@@ -4542,5 +4632,153 @@ mod tests {
             "exhentai answers 200 with an empty page to every cookie from this client, \
              so it must not be reported as working"
         );
+    }
+
+    /// #73's booru finding, offline, where the decision actually lives. A
+    /// danbooru-family post json names **one** file, and `post_from_json` decides what
+    /// becomes of it by sniffing the bytes it fetched (`ingest.rs:725-734`): a picture
+    /// goes into `Meta.store_bytes`, and `apply_meta` → `media::put_full_image`
+    /// (`ingest.rs:2529`) puts it in the vault in that same pass. A video gets a note and
+    /// nothing else (`ingest.rs:563-568`).
+    ///
+    /// Why this half sits offline while the rest of #73 runs on a loopback host: the api
+    /// read itself is not reachable from a fixture. `booru_dapi` builds an **https** url
+    /// (`ingest.rs:689-691`) and the app's `proxy_url` fixture is a plain HTTP proxy, so
+    /// an `https` target becomes a `CONNECT` tunnel no loopback route in this crate
+    /// answers — measured by
+    /// `bulkstore::tests::a_booru_post_pages_refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_gets`.
+    /// So the two answers the store button gives **after** a re-fetch are pinned here,
+    /// with the same two writes `reenrich_item` makes in its own order (`apply_meta` at
+    /// `ingest.rs:2700`, `remember_candidates` at `ingest.rs:2719`) and the real
+    /// `bulkstore::classify_item`:
+    ///
+    /// * the post whose file is a picture ends **`already`** — a second press has nothing
+    ///   left to do, and no candidate row behind it, because the file is in the vault;
+    /// * the post whose file is a video ends **`page`**, exactly as it did before the
+    ///   re-fetch: no media row, no candidate row, and the file's own url recorded
+    ///   nowhere, so no press can ever reach it. That is the capability gap, in two
+    ///   assertions.
+    #[test]
+    fn a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page() {
+        let (core, tmp) = crate::scratch_core("post-bytes", true);
+        // A post's file, as the api's `file_url` reaches this code: bytes, and the tags
+        // beside them (`ingest.rs:714-723`). No `Meta.images` — a post names one file,
+        // not a list, which is exactly why no candidate row exists afterwards.
+        let mut art = Meta {
+            tags: vec!["placeholder_tag".into()],
+            ..Default::default()
+        };
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&1u32.to_be_bytes());
+        png.extend_from_slice(&1u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&[7u8; 4]);
+        png.extend_from_slice(b"never decoded");
+        assert_eq!(
+            store_bytes_in(&mut art, png, media::MAX_MEDIA_BYTES),
+            Some("image/png"),
+            "a post's own file is the artwork, measured against the media ceiling (#72)"
+        );
+        assert!(art.note.is_none(), "storing a picture owes no apology");
+        assert!(art.store_bytes.is_some() && art.thumb_bytes.is_some());
+
+        let mut clip = Meta {
+            tags: vec!["placeholder_tag".into()],
+            ..Default::default()
+        };
+        let mut webm = b"\x1a\x45\xdf\xa3".to_vec();
+        webm.extend_from_slice(b"webm");
+        webm.extend_from_slice(&[0u8; 24]);
+        assert_eq!(
+            store_bytes_in(&mut clip, webm, media::MAX_MEDIA_BYTES),
+            None,
+            "a sniffed video is never stored, whatever the post's `file_url` ended with"
+        );
+        assert_eq!(
+            clip.note.as_deref(),
+            Some("video (video/webm) — kept as a link, not stored in the vault"),
+            "the only sentence a video post ever produces, verbatim — and it names no url"
+        );
+        assert!(clip.store_bytes.is_none() && clip.thumb_bytes.is_none());
+
+        let inner = core.inner.lock().unwrap();
+        let conn = &inner.opened.as_ref().expect("unlocked vault").conn;
+        for (id, meta, post_id) in [
+            ("post-pic", &art, "9000008"),
+            ("post-vid", &clip, "9000009"),
+        ] {
+            let now = now_epoch();
+            db::insert_item(
+                conn,
+                &Item {
+                    id: id.into(),
+                    kind: ItemKind::Post,
+                    title: id.into(),
+                    original_title: None,
+                    circle: None,
+                    status: Status::Seen,
+                    dnf: false,
+                    rating: None,
+                    notes: String::new(),
+                    version: None,
+                    created_at: now.clone(),
+                    updated_at: now,
+                },
+            )
+            .unwrap();
+            // One page link each — a source url is unique across the vault, so two
+            // items cannot share one post page (reusing a string here would leave the
+            // second item sourceless, which reads `nosrc` rather than `page`).
+            db::insert_source(
+                conn,
+                id,
+                "rule34",
+                &format!("https://rule34.xxx/index.php?page=post&s=view&id={post_id}"),
+                None,
+                None,
+            )
+            .unwrap();
+            apply_meta(conn, id, "rule34", meta);
+            remember_candidates(conn, id, &meta.images);
+        }
+        let media_rows = |id: &str| -> i64 {
+            conn.query_row(
+                "SELECT count(*) FROM media WHERE item_id = ?1",
+                rusqlite::params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            media_rows("post-pic"),
+            1,
+            "a picture post is in the vault from the re-fetch alone"
+        );
+        assert_eq!(
+            media_rows("post-vid"),
+            0,
+            "a video post leaves no media row at all — the bytes were fetched and dropped"
+        );
+        assert!(
+            db::source_images_for(conn, "post-pic").is_empty()
+                && db::source_images_for(conn, "post-vid").is_empty(),
+            "`remember_candidates` had nothing to write for either shape"
+        );
+        assert_eq!(
+            crate::bulkstore::classify_item(conn, "post-pic").1,
+            crate::bulkstore::Decision::Already,
+            "the press after a picture post's re-fetch answers `already`, not `applicable`"
+        );
+        assert!(crate::bulkstore::vaulted(conn, "post-pic"));
+        let (_t, d) = crate::bulkstore::classify_item(conn, "post-vid");
+        assert!(
+            matches!(&d, crate::bulkstore::Decision::Refused { code, .. } if *code == "page"),
+            "and the video post is refused `page` again, forever: {d:?}"
+        );
+        assert!(!crate::bulkstore::vaulted(conn, "post-vid"));
+        drop(inner);
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }

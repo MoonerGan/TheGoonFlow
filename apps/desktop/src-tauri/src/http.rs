@@ -71,6 +71,20 @@ pub fn probe_client_for(state: &Core, timeout_secs: u64) -> Result<reqwest::Clie
     )
 }
 
+/// #73: is this transport error a **timeout** — a host that never answered, or one that
+/// stopped answering part-way through a body? That has to be *asked* of `reqwest::Error`,
+/// because it cannot be read off its `Display`: for a timeout the plain `{e}` sentence is
+/// `error sending request for url (…)`, and the `operation timed out` marker lives only in
+/// the error's **source** chain (the `TimedOut` marker `is_timeout` walks the chain for).
+/// So formatting the error alone prints a stalled source in exactly the words a refused
+/// connection uses, and a bulk action that groups refusals by what actually happened would
+/// report "host refused" about a host that never said anything. Both store paths phrase
+/// their failures through here so the two cannot drift apart (same reasoning as
+/// `video::local_path` being shared with the bulk classifier).
+pub fn timeout_note(e: &reqwest::Error) -> Option<String> {
+    e.is_timeout().then(|| format!("timed out: {e}"))
+}
+
 fn build_client(
     state: &Core,
     timeout_secs: u64,
