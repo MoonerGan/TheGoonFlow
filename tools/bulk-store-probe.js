@@ -79,13 +79,21 @@
 //   node tools/bulk-store-probe.js --exam-rows=2000   # how many rows the examination case
 //                                                     # seeds (>= 100, one hold is 100 rows);
 //                                                     # the report prints the number it used
+//
+// Exit codes: 0 every case passed and the tracked report reproduced; 1 a case broke, the
+// report did not reproduce, or the probe itself failed; 4 **not measured** - it refused
+// before anything started (a foreign GoonFlow, or a process list `tools/probe-guard.js`
+// could not read). 4 is the house vocabulary of `tools\check-report.ps1` (#80: 0 passed,
+// 1 failed, 4 not measured) that `verify-artifact.ps1` reads as NOT MEASURED, and it is the
+// same code `tools/filter-ui-probe.js` exits for the same refusal: a refusal says nothing
+// about the app, so it must not arrive as this probe's 1.
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const { assertNoForeignInstance } = require('./probe-guard');
+const { assertNoForeignInstance, EXIT_NOT_MEASURED } = require('./probe-guard');
 
 const REPO = path.resolve(__dirname, '..');
 const EXE = path.join(REPO, 'target/debug/GoonFlow.exe');
@@ -1253,6 +1261,18 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(`probe error: ${e && e.message ? e.message : e}`);
+  const msg = e && e.message ? e.message : String(e);
+  // A guard refusal is not a verdict about the app: nothing ran, and what stopped it is
+  // what is on the operator's screen. It exits the house `not measured` code
+  // (`tools\check-report.ps1`: 0 passed, 1 failed, 4 not measured), which
+  // `verify-artifact.ps1` reads as NOT MEASURED — never this probe's own 1, which would
+  // arrive in a board report looking like a broken store.
+  if (e && e.code === 'EFOREIGN') {
+    console.error(msg);
+    console.error(`not measured: the probe refused before it started (exit ${EXIT_NOT_MEASURED})`);
+    process.exitCode = EXIT_NOT_MEASURED;
+    return;
+  }
+  console.error(`probe error: ${msg}`);
   process.exitCode = 1;
 });

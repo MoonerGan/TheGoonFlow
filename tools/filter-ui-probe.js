@@ -47,6 +47,15 @@
 //   node tools/filter-ui-probe.js --write-report   # regenerate docs/probes/filter-ui-probe.md
 //   node tools/filter-ui-probe.js --keep       # leave the scratch folder alone
 //   set GOON_PROBE_EXE=target\release\GoonFlow.exe && node tools/filter-ui-probe.js   # measure the artifact
+//
+// Exit codes: 0 every case passed and the tracked report reproduced (`byte for byte`, or
+// `ok-eol-normalised` when the working copy is CRLF where the blob is LF); 1 a case broke;
+// 2 the report evidence cannot be trusted; 3 the probe itself failed; 4 **not measured** -
+// it refused before anything started (a foreign GoonFlow, or a process list
+// `tools/probe-guard.js` could not read). 4 is the house vocabulary of
+// `tools\check-report.ps1` (#80) that `verify-artifact.ps1` reads as NOT MEASURED, and it is
+// the same code `tools/bulk-store-probe.js` exits for the same refusal: a refusal is not an
+// app defect, so it must not arrive as this probe's 1 or 3.
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -54,7 +63,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
-const { assertNoForeignInstance } = require('./probe-guard');
+const { assertNoForeignInstance, EXIT_NOT_MEASURED } = require('./probe-guard');
 
 /** sha256 of a file, hex upper case - the identity of the bytes being measured. */
 function sha256File(file) {
@@ -1431,6 +1440,18 @@ async function main() {
 }
 
 main().catch((e) => {
+  // Two different failures, two different codes. A guard refusal (a foreign GoonFlow, or a
+  // process list this probe could not read) means **nothing was measured**, so it exits
+  // `probe-guard`'s shared `EXIT_NOT_MEASURED` (4) — the house vocabulary of
+  // `tools\check-report.ps1` (#80: 0 passed, 1 failed, 4 not measured) that
+  // `verify-artifact.ps1` reads as NOT MEASURED — instead of the 3 below, which would read
+  // as "this probe is broken". Both probes now agree on 4 for one event.
+  if (e && e.code === 'EFOREIGN') {
+    console.log(e.message);
+    console.log(`not measured: the probe refused before it started (exit ${EXIT_NOT_MEASURED})`);
+    process.exitCode = EXIT_NOT_MEASURED;
+    return;
+  }
   console.log('probe error:', e.message);
   process.exitCode = 3;
 });

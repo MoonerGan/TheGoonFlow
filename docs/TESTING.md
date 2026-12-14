@@ -17,6 +17,7 @@ cmd /c "npx svelte-check --tsconfig ./tsconfig.json --output human"   # must be 
 cmd /c "npm run build"
 node tools\char-audit.js                                              # encoding guard. No arguments = every tracked text file (measured: "121 file(s) audited"); naming files narrows it. Quote the count it printed, never a bare "CLEAN" - "CLEAN" over zero files read is a pass that was never earned
 node tools\lost-calls.js apps\desktop\src\components\ItemEditor.svelte <rev before> HEAD
+node tools\probe-guard-check.js                                         # the probe guard's own self-check (no vault, no exe, no window): quote the line it printed, "6/6 guard cases OK", same rule as char-audit - a guard check that ran zero cases is not a pass
 cmd /c "cargo test -p goon-core audit -- --nocapture"        # the privacy guard, with the coverage line it printed
 ```
 
@@ -124,7 +125,9 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\window-probe.ps1` | enumerates every window a running instance owns, with styles + pixel proof — how the 16×16 hand-off window was shown to paint nothing |
 | `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: chip row *above* the grid, `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the `ext:gif ext:mp4` conflict hint, the *not measured yet* row for an unprobed fact, the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), the games presets writing `-has:tags`, chip clicks editing the box, and a sidebar that is only *Library* / *Keep current* / *Vault*, so a rail that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
 | `tools\bulk-store-probe.js` | the #73 bulk *Store selected* in a live session: a copy of the **debug** exe of the tree it lives in, at `%TEMP%\goon-bulk-store-probe` with its own throwaway vault, real DOM clicks on the button, and a loopback fixture host as the only source. Two cases: a two-row selection read **before / during / after a Stop** (the button's four states, the ledger row's `cancelled`/`finished`, and the 12 s window in which the strip has dropped the row while `list_jobs` still holds it — the case that cost the button for a session under the old rule), and a 4000-row selection whose files were never written, so the **examination** is measured mid-pass with a Stop pressed inside it and the fixture host's own request counter proving nothing was fetched. Compares its run against the tracked `docs\probes\bulk-store-probe.md` in the same three states as the row above (item 54) |
-| `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read — makes the caller refuse, naming pid and path, exit non-zero and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions (item 54) |
+| `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read, **or whose reply does not carry the `PROBE-GUARD-OK` sentinel that proves the query ran** — makes the caller refuse and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions, and a refusal exits `4` (*not measured*), not `1` (item 54) |
+| `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
+| `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. They still stop GoonFlow on the **image name** with no guard in front of it, which is the rule above un-applied; #73 did not run them and did not edit them, and they need the shared call plus their own live re-run before another result is quoted from them (item 54) |
 
 Safety rules for this group:
 
@@ -1532,6 +1535,19 @@ the board's *In review* column is the current list.
         front of it. It must never read `nothing to store`: that sentence belongs to a pass
         that really did look at every row, which is the other half of the pair, kept by
         `zero_applicable_reads_as_nothing_to_store_never_a_success`.
+
+        **Which test answers "a zero-applicable press still shows a finished row, and fetches
+        nothing"** (`zero_applicable_fetches_nothing_and_never_reads_as_a_success`,
+        `bulkstore.rs:2139`): the row exists and is `finished && !cancelled` (`:2172`), so no
+        Stop button outlives it (`:2158` asserts no unfinished `store` row at all), its note is
+        the zero-applicable sentence itself (`:2173`, `row.note == report.summary`), and the
+        refused item has no vault row (`:2178`, `!vaulted(conn, "b-page")`). The **no-requests**
+        half is measured rather than inferred at the loopback host, by the re-run case above: a
+        selection already in the vault asks for zero further bytes and still answers
+        `nothing to store`. The one case that opens no row at all is an **empty** selection
+        (`:2182`: an error, and no unfinished row — `:2186`). DEVELOPMENT invariant 41 used to
+        state this as "zero applicable starts **no job**", written before the examination became
+        a job; it now says **no fetch job**, and that test is what the sentence points at.
         `a_lock_served_during_the_examination_stops_the_run_before_any_fetch` drives the same
         thing through `store_selected` itself, with a second task closing the vault and
         waiting on the strip's own counter rather than a sleep, so the close lands mid-pass by
@@ -1644,7 +1660,42 @@ the board's *In review* column is the current list.
         JS probes call it with their own scratch folder. The image name `GoonFlow.exe` is
         shared by a debug build, a probe's scratch copy and the release artifact under a field
         round, so `taskkill /IM GoonFlow.exe` cannot tell them apart; the path can, and a
-        process whose path cannot be read counts as foreign. #80 wrote this rule inline in
+        process whose path cannot be read counts as foreign.
+
+        **Reading the list is part of the rule, not a detail of it.** The first version of
+        this file caught the process query's own failure and answered "nothing foreign", which
+        hands the caller straight to `taskkill /IM GoonFlow.exe /F` — a guard that reports a
+        clean pass on the one run where it could not see anything, which is the bug #80 removed
+        from `verify-artifact.ps1` in `1d95a06` (a step that could not measure reported PASS),
+        and it contradicted this file's own sentence about an unreadable path. So the query has
+        to prove it ran: PowerShell prints `PROBE-GUARD-OK` after the rows, and a reply without
+        that marker — or a query that threw — is a **refusal**:
+        `refusing to run: probe-guard could not read the process list (exit 9009), so it cannot
+        prove that every GoonFlow on this box belongs to this probe`. An unknown process list is
+        not an empty one. The exit code cannot carry that proof, because
+        `Get-Process -ErrorAction SilentlyContinue` with no matches exits non-zero on some hosts,
+        so the marker decides and the exit code is only detail in the message.
+
+        **What the exit codes mean, for both probes.** The vocabulary is #80's, from
+        `tools\check-report.ps1`: **0 passed, 1 failed, 4 not measured**, and
+        `verify-artifact.ps1` reads a child's `4` as NOT MEASURED. A guard refusal — foreign
+        instance, or unreadable process list — is *not measured*: nothing ran, and what stopped
+        it is what is on the operator's screen, not the app. Both refusals therefore throw
+        `err.code === 'EFOREIGN'` and both probes exit `probe-guard`'s `EXIT_NOT_MEASURED` (4);
+        their own codes are unchanged (`filter-ui-probe.js` 0 ok / 1 cases broken / 2 evidence
+        untrustworthy / 3 probe error, `bulk-store-probe.js` 0 ok / 1 probe error). Before this
+        the two probes gave different codes for one event — filter 3, bulk 1 — and a refusal
+        arriving as `1` invites someone to file an app bug about an operator's open window.
+
+        `tools\probe-guard-check.js` is the guard's own self-check: no vault, no exe, no window,
+        no network, the process query stubbed so the four answers are forced rather than
+        arranged. `node tools\probe-guard-check.js` measured `6/6 guard cases OK` and exit 0 on
+        this branch: only-own-instances is not a refusal, a foreign path is refused naming its
+        pid and path, a query that throws is refused, a reply without the sentinel is refused, a
+        proven-empty list is *not* a refusal (or the guard would block every ordinary run), and
+        `EXIT_NOT_MEASURED` is 4.
+
+        #80 wrote this rule inline in
         `tools\filter-ui-probe.js`; when this branch merged #80 it **deleted** that inline copy
         rather than keeping a second implementation, and left that file's `GOON_PROBE_EXE`
         identity print (sha256 + size, freshness guard off) and its three report outcomes
@@ -1652,35 +1703,77 @@ the board's *In review* column is the current list.
         probes now refuse with the same words because it is literally the same function.
 
         Measured, not asserted, and measured on **both** probes. With one GoonFlow started
-        from `target\debug` (no `flow.cfg` beside it, so it attaches no library):
+        from `target\debug` (no `flow.cfg` beside it, so it attaches no library), pid 13904:
 
         ```text
-        stray pid 9888: C:\...\feature-73-bulk\target\debug\GoonFlow.exe
-        node tools\bulk-store-probe.js   -> exit 1
-          probe error: refusing to run: GoonFlow is already running outside this probe's
-          scratch folder: pid 9888: C:\...\target\debug\GoonFlow.exe
-        node tools\filter-ui-probe.js    -> exit 3
-          probe error: refusing to run: GoonFlow is already running outside this probe's
-          scratch folder: pid 9888: C:\...\target\debug\GoonFlow.exe
-        Get-Process -Id 9888             -> still there after both runs
+        node tools\bulk-store-probe.js   -> exit 4
+          refusing to run: GoonFlow is already running outside this probe's scratch folder:
+            pid 13904: C:\...\feature-73-bulk\target\debug\GoonFlow.exe
+          this probe closes every GoonFlow process by image name, so it would close a session
+          that is not its own - including a release artifact someone is field-testing. Close
+          that instance, or pass --kill-foreign if it is yours to close.
+          not measured: the probe refused before it started (exit 4)
+        node tools\filter-ui-probe.js    -> exit 4
+          ... the same words, the same pid, the same exit 4. It is literally the same function,
+          which is the point: it cannot say anything else.
+        Get-Process -Id 13904            -> ALIVE after both refusals
+        taskkill /PID 13904 /F           -> exit 0; GoonFlow count afterwards: 0
         ```
 
+        **One event, one code.** Before this fix the same refusal exited **1** from
+        `bulk-store-probe.js` and **3** from `filter-ui-probe.js` — two probes disagreeing
+        about what one event means, `1` inviting a board report to log an app bug about an
+        operator's open window, and `3` not being in the vocabulary at all. Both are **4**
+        now, `EXIT_NOT_MEASURED`, which is what `verify-artifact.ps1` reads as NOT MEASURED.
+
         Neither probe closed it — the instance was still running after each refusal, and the
-        only thing that ended it was `taskkill /PID 9888 /F`, typed by the operator against a
-        pid. `--kill-foreign` exists for an operator to say out loud that an instance is theirs
-        to close; it was not used to turn any line in this item green. Then, with nothing
-        alive, both probes ran clean **from the merged tip**, which is the part that matters
-        for the rewire: `filter-ui-probe.js` printed `report reproduces
+        only thing that ended it was `taskkill /PID 13904 /F`, typed by the operator against a
+        pid, which is the only way this rule can be honoured: the image name is exactly what
+        cannot be used. `--kill-foreign` exists for an operator to say out loud that an
+        instance is theirs to close; it was not used to turn any line in this item green. The
+        measurement needs the debug exe **present**: `filter-ui-probe.js` checks its exe before
+        it asks the guard, so a missing exe is reported as its own error (`no exe at …`, exit 3)
+        rather than as a refusal, and `bulk-store-probe.js` is the other way round. Then, with
+        nothing alive, both probes ran clean **from the merged tip**, which is the part that
+        matters for the rewire: `filter-ui-probe.js` printed `report reproduces
         docs/probes/filter-ui-probe.md byte for byte (706 lines, 34257 chars)` and
         `VERDICT: all cases OK; evidence: ok` (exit 0) against #80's comparison code, with its
         tracked report left untouched — no `--write-report` was used anywhere in this item;
         `bulk-store-probe.js` printed `report reproduces docs/probes/bulk-store-probe.md byte
-        for byte (104 lines, 9026 bytes)` and `VERDICT: all cases OK; evidence: byte-for-byte`.
+        for byte (104 lines, 9026 bytes)` and `VERDICT: all cases OK; evidence: byte-for-byte`
+        (exit 0).
         The branch's own copy of `filter-ui-probe.js` had **no** guard before that merge, which
         is how one run made from it closed every GoonFlow on the box by image name; whether
         anything was alive at that moment is not knowable after the fact, and that is exactly
         why the rule is one function both probes must call instead of a paragraph each file
         remembers to carry.
+
+        **The unreadable-list refusal, measured end to end and not only stubbed.** The
+        self-check forces that branch with a stubbed query, which proves the code but not the
+        wiring. The honest version is a probe that genuinely cannot find PowerShell: neither
+        probe starts an external process before `assertNoForeignInstance` (the only thing they
+        import from `child_process` at that point is the pair of functions), so running one with
+        its own `PATH` pointing at a directory that does not exist makes the guard's
+        `Get-Process` query the first thing that fails. Both refused, and both exited 4:
+
+        ```text
+        node tools\bulk-store-probe.js   (PATH = C:\goon-no-such-dir)  -> exit 4
+          'powershell' is not recognized as an internal or external command,
+          refusing to run: probe-guard could not read the process list (exit 1), so it cannot
+          prove that every GoonFlow on this box belongs to this probe. An unknown process list
+          is not an empty one: this probe stops GoonFlow by image name, so running without that
+          proof could close a session that is not its own - including a release artifact someone
+          is field-testing.
+          not measured: the probe refused before it started (exit 4)
+        node tools\filter-ui-probe.js    (PATH = C:\goon-no-such-dir)  -> exit 4, same refusal
+        ```
+
+        Nothing was killed and nothing was started in those runs: with the old swallow-everything
+        `catch` they were the runs that would have printed nothing and gone on to sweep the box
+        by image name. The driver for this is a scratch harness under the temp dir, not a tool;
+        the tracked pin of that branch is `tools\probe-guard-check.js`, which forces the same
+        four answers without needing a broken environment, and it is in the §1 gate list so it
+        runs on every increment rather than whenever someone remembers.
 
         What the sweepers in the tree are, named rather than left to grep: each probe still
         runs `taskkill /IM GoonFlow.exe /F` at startup and `/F /T` at teardown, because the

@@ -1150,8 +1150,14 @@ tools/
     fetchable (a video link or local file, a source that is itself an image file, a
     remembered page candidate), and refused with a named reason (page-not-a-file, local
     picture, dead source, exhentai without a cookie, entry gone). Zero applicable is its
-    own sentence and starts **no job**; every refusal is counted in the tally and only
-    the per-item detail list is capped. The fetching itself is *the existing paths* —
+    own sentence and starts **no fetch job** — the examination pass that found it *is* a job
+    row and reads as one, finishing with the zero-applicable sentence as its note. A press
+    that looked at every selected row and stored nothing is work the user can see; a run that
+    goes quiet again is the before-the-first-hold gap wearing a smaller hat. Every refusal is
+    counted in the tally and only the per-item detail list is capped. The sentence this used
+    to carry ("zero applicable starts **no job**") predates the examination becoming a job and
+    is the shape the paragraph below now contradicts: the jobless case left is an **empty
+    selection**, refused as `nothing selected`, which opens no row at all. The fetching itself is *the existing paths* —
     `video::store_video` and `ingest::store_picture` — so the politeness lanes
     (#15/#57), the byte ceilings (#72) and the fact rules (invariants 27/38/39) are
     inherited, not re-implemented; a parallel downloader would silently fork all four.
@@ -1289,7 +1295,14 @@ Set-Location apps\desktop
   otherwise close a session that is not the probe's, including one under a field round.
   Since #73 that refusal is **one implementation**, `tools\probe-guard.js`, which the
   query-box probe and `tools\bulk-store-probe.js` both call: two copies of a safety rule
-  drift, and the copy that fires is the one nobody read.
+  drift, and the copy that fires is the one nobody read. It has two halves, and the second is
+  the one that was missing at first: a foreign path is refused, **and a process list that
+  cannot be read is refused too** — the query prints a sentinel after its rows, and a reply
+  without it is "I could not find out", never "nothing is running". A check that cannot fail
+  reports success, which is the same mistake #80 removed from `verify-artifact.ps1`. Both
+  refusals exit `4` (*not measured*, the house vocabulary of `tools\check-report.ps1`), not
+  `1`, because a probe that declines to run says nothing about the app.
+  `tools\probe-guard-check.js` is the guard's own no-vault self-check.
   It is how the 2026-11-22 Fit / 1:1 report was found: the arithmetic test and the CSS
   contract were both green while the live app printed `0×0 px, shown at ?%` and disabled
   1:1. It asserts the app's own words — contained at Fit, 1:1 drawing the frame's own

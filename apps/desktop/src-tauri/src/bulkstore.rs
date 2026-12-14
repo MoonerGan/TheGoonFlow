@@ -1492,8 +1492,8 @@ mod tests {
                         .jobs
                         .snapshot()
                         .into_iter()
-                        .filter(|j| j.kind == "store" && !j.finished)
-                        .last();
+                        .rev()
+                        .find(|j| j.kind == "store" && !j.finished);
                     if let Some(j) = row {
                         if j.done > 0 {
                             seen = Some((j.done, j.total, j.label, j.note));
@@ -1538,8 +1538,8 @@ mod tests {
             .jobs
             .snapshot()
             .into_iter()
-            .filter(|j| j.kind == "store")
-            .last()
+            .rev()
+            .find(|j| j.kind == "store")
             .expect("the run had a strip row");
         assert!(row.finished, "no Stop button may outlive the run");
         assert_eq!(
@@ -1551,7 +1551,7 @@ mod tests {
 
     /// The 77-second window before the job existed, closed: the row is on the strip
     /// **before** the first hold takes the mutex, so a run the user cannot reach a Stop
-    /// button for no longer exists. The proof is the mutex itself — the test thread holds
+    /// button for no longer exists. The proof is the mutex itself — a holder thread holds
     /// it, so the examination cannot have looked at a single row, and the strip already
     /// carries the run with the selection as its denominator.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1572,8 +1572,28 @@ mod tests {
         }
 
         // Take the vault mutex *before* the run starts. `next_hold` needs it, so the
-        // examination cannot pass its first hold until this guard drops.
-        let guard = core.inner.lock().unwrap();
+        // examination cannot pass its first hold until this releases. It is held on its own
+        // thread, not across the awaits below: a std `MutexGuard` carried over an `await` is
+        // what `await_holding_lock` warns about, and nothing here needs the guard — only that
+        // somebody else owns the mutex while the strip is read.
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let inner = Arc::clone(&core.inner);
+            std::thread::spawn(move || {
+                let guard = inner.lock().unwrap();
+                held_tx.send(()).ok();
+                // Parked here with the mutex still held; the guard drops when the test drops
+                // the sender below (or when the thread unwinds on a panic).
+                let _ = release_rx.recv();
+                drop(guard);
+            })
+        };
+        // The holder has to own the mutex *before* the run is spawned, or the examination
+        // slips past its first hold and the reading below means nothing. Ask it; do not sleep.
+        held_rx
+            .recv()
+            .expect("the vault mutex holder died before taking the lock");
         let run = {
             let core2 = core.clone();
             tokio::spawn(async move { store_selected(&core2, ids).await })
@@ -1602,7 +1622,10 @@ mod tests {
         assert_eq!(row.label, format!("{want} selected"), "{row:?}");
         assert_eq!(row.note, PHASE_EXAMINING, "{row:?}");
         assert_eq!(row.current, "", "{row:?}");
-        drop(guard);
+        // Let the pass through, and wait for the holder to finish so the mutex is genuinely
+        // free before the run's own report is checked.
+        drop(release_tx);
+        holder.join().ok();
 
         let report = run.await.unwrap().unwrap();
         assert_eq!(report.applicable, 0);
@@ -1620,8 +1643,8 @@ mod tests {
             .jobs
             .snapshot()
             .into_iter()
-            .filter(|j| j.kind == "store")
-            .last()
+            .rev()
+            .find(|j| j.kind == "store")
             .unwrap();
         assert!(row.finished, "the row the examination started is finished");
         assert_eq!(row.note, report.summary);
@@ -1656,8 +1679,8 @@ mod tests {
             .jobs
             .snapshot()
             .into_iter()
-            .filter(|j| j.kind == "store")
-            .last()
+            .rev()
+            .find(|j| j.kind == "store")
             .expect("the press had a row to say it in");
         assert!(row.finished, "no Stop button for a run that never started");
         assert_eq!(row.note, "vault is locked", "{row:?}");
@@ -1673,11 +1696,13 @@ mod tests {
     #[test]
     fn the_chunked_classification_answers_the_same_as_one_hold() {
         let (core, tmp) = crate::scratch_core("bulk-chunk", true);
+        let ids: Vec<String> = (0..250).map(|i| format!("bchk-{i:03}")).collect();
+        // Read on the fixture rather than on literals: the case only means anything if it
+        // spans more than one hold, and the number that decides that is the id list.
         assert!(
-            250 > CLASSIFY_CHUNK * 2,
+            ids.len() > CLASSIFY_CHUNK * 2,
             "this fixture has to span more than two holds to mean anything"
         );
-        let ids: Vec<String> = (0..250).map(|i| format!("bchk-{i:03}")).collect();
         {
             let inner = core.inner.lock().unwrap();
             let conn = &inner.opened.as_ref().unwrap().conn;
@@ -1736,7 +1761,7 @@ mod tests {
         );
         assert_eq!(one_shot.requested, 250);
         assert!(
-            one_shot.already > 0 && one_shot.work.len() > 0 && one_shot.refusals.len() > 0,
+            one_shot.already > 0 && !one_shot.work.is_empty() && !one_shot.refusals.is_empty(),
             "the fixture must exercise all three buckets, got {:?} already / {:?} work / {:?} refused",
             one_shot.already,
             one_shot.work.len(),
@@ -2141,8 +2166,8 @@ mod tests {
             .jobs
             .snapshot()
             .into_iter()
-            .filter(|j| j.kind == "store")
-            .last()
+            .rev()
+            .find(|j| j.kind == "store")
             .expect("the examination is on the strip");
         assert!(row.finished && !row.cancelled);
         assert_eq!(row.note, report.summary);
