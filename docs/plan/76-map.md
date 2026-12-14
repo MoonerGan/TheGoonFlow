@@ -1,6 +1,21 @@
 # Filter overhaul — code-path map (inventory + seams)
 
 Repo: `C:\Source\TheGoonFlow`. Read-only survey, 2026-11-25. All paths repo-relative.
+
+> **Read this as the *before* state, not as a way to navigate the tree.**
+> #76/#77/#78 rebuilt what this survey describes, and #73 changed more after
+> that. Measured 2026-12-14 at `main` `342dcde` with
+> `node tools/plan-refs.js docs/plan/76-map.md`: of this file's **288**
+> `file:line` citations, **17** still have the cited symbol's definition inside
+> the cited range, **14** mention it inside the range, **86** point at code that
+> has moved or gone, and **171** could not be checked at all (SQL fragments,
+> prose anchors, ambiguous bare file names). The removed ones are not typos —
+> `db::list_items`, `db::ListQuery`, `db::source_stats`, `db::top_tags` and
+> `db::counts_by_status` have **no definition anywhere** in the current tree,
+> because the filter overhaul replaced row selection with `db::search_items` /
+> `db::page_items`, `db::SearchPage` and `db::PageCursor`, and #76's grammar
+> lives in the new `crates/goon-core/src/query.rs`. Search by **symbol name**,
+> never by line number, and re-run the check for current figures.
 Companion design doc: `board/plan-filter-overhaul.md` (not duplicated here).
 
 Terminology note: **there is no `crates/goon-core/src/tags.rs`.** Tag storage/normalization

@@ -66,6 +66,25 @@ warning lines, and a clippy number is only trustworthy after
 `cargo clean -p goon-core -p goonflow-desktop`. Grep test runs with e.g.
 `Select-String -Pattern 'test result|error'` instead of reading raw tails.
 
+A plan document ages by line number. `docs/plan/*.md` cite code as
+`file.rs:1200–1219`, and any merge that inserts lines turns those into claims
+that are quietly wrong, so the drift is measured rather than guessed at:
+`node tools/plan-refs.js [file…]` reads every `path:line[-line]` citation in a
+markdown file, resolves the file, opens the cited range, and reports each
+citation in four **counted** states — definition in range, name in range only,
+**FAILED** (the file and range are real but the symbol is not there, and where
+it really lives is printed), and NOT MEASURED (file unresolvable or ambiguous,
+range past the end of the file, or no symbol claim attached to the citation) —
+exiting `0`/`1`/`4` on the same convention as `tools/check-report.ps1`.
+Measured at `main` `342dcde`: **354 citations across `docs/plan` — 19
+definition-in-range, 16 name-in-range, 110 FAILED, 209 NOT MEASURED**; the
+FAILED ones are mostly the pre-#76 filter world (`db::list_items`,
+`db::ListQuery`, `db::source_stats`, `db::top_tags`, `db::counts_by_status`
+have no definition anywhere in the tree). A plan document records the state it
+surveyed, so the honest fix is to say **which** state that was rather than
+repaint the numbers onto the current tree — see the banner on
+`docs/plan/76-map.md`.
+
 ### dav1d, the AVIF decoder (#52)
 
 `crates/goon-core/Cargo.toml` turns on `image`'s `avif-native` feature, so an
