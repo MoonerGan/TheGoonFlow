@@ -1287,6 +1287,9 @@ Set-Location apps\desktop
   name**, it first refuses to run while an instance outside its own scratch folder is up —
   a release artifact and a debug build share that image name, so "kill any GoonFlow" would
   otherwise close a session that is not the probe's, including one under a field round.
+  Since #73 that refusal is **one implementation**, `tools\probe-guard.js`, which the
+  query-box probe and `tools\bulk-store-probe.js` both call: two copies of a safety rule
+  drift, and the copy that fires is the one nobody read.
   It is how the 2026-11-22 Fit / 1:1 report was found: the arithmetic test and the CSS
   contract were both green while the live app printed `0×0 px, shown at ?%` and disabled
   1:1. It asserts the app's own words — contained at Fit, 1:1 drawing the frame's own

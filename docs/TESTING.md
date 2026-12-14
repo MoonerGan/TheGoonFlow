@@ -122,7 +122,9 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\panic-hold-test.ps1` | holding 3 s escalates to the crypto-erase path |
 | `tools\panic-stale-test.ps1` | a stale erase marker from an old run does not fire (and the watcher really notices a fresh one) |
 | `tools\window-probe.ps1` | enumerates every window a running instance owns, with styles + pixel proof — how the 16×16 hand-off window was shown to paint nothing |
-| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: chip row *above* the grid, `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the `ext:gif ext:mp4` conflict hint, the *not measured yet* row for an unprobed fact, the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), the games presets writing `-has:tags`, chip clicks editing the box, and a sidebar that is only *Library* / *Keep current* / *Vault*, so a rail that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline |
+| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: chip row *above* the grid, `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the `ext:gif ext:mp4` conflict hint, the *not measured yet* row for an unprobed fact, the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), the games presets writing `-has:tags`, chip clicks editing the box, and a sidebar that is only *Library* / *Keep current* / *Vault*, so a rail that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
+| `tools\bulk-store-probe.js` | the #73 bulk *Store selected* in a live session: a copy of the **debug** exe of the tree it lives in, at `%TEMP%\goon-bulk-store-probe` with its own throwaway vault, real DOM clicks on the button, and a loopback fixture host as the only source. Two cases: a two-row selection read **before / during / after a Stop** (the button's four states, the ledger row's `cancelled`/`finished`, and the 12 s window in which the strip has dropped the row while `list_jobs` still holds it — the case that cost the button for a session under the old rule), and a 4000-row selection whose files were never written, so the **examination** is measured mid-pass with a Stop pressed inside it and the fixture host's own request counter proving nothing was fetched. Compares its run against the tracked `docs\probes\bulk-store-probe.md` in the same three states as the row above (item 54) |
+| `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read — makes the caller refuse, naming pid and path, exit non-zero and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions (item 54) |
 
 Safety rules for this group:
 
@@ -1557,15 +1559,15 @@ the board's *In review* column is the current list.
         100 000 ids, vault SQLCipher, mix 60 % page link / 20 % video link / 10 % picture
         link / 10 % already in the vault
 
-                              profile debug    profile release
-        one hold, whole     cold 118 280 ms    cold 104 077 ms
-        selection           warm 119 738 ms    warm 105 175 ms
-        per row               1.18 ms/row        1.04 ms/row
-        chunked at 100      1000 holds,        1000 holds,
-        ids/hold            119 229 ms total   105 369 ms total
-        worst single hold      125 ms             126 ms
-        seed (setup)          19 279 ms          15 085 ms
-        id set                  765 ms             668 ms
+                              profile debug  profile release
+        one hold, whole     cold 118 280 ms  cold 104 077 ms
+        selection           warm 119 738 ms  warm 105 175 ms
+                            1.18 ms per row  1.04 ms per row
+        chunked at 100      1000 holds,      1000 holds,
+        ids per hold        119 229 ms total 105 369 ms total
+        worst hold             125 ms           126 ms
+        seed (setup)          19 279 ms        15 085 ms
+        id set                  765 ms           668 ms
         buckets             10 000 already / 30 000 applicable / 60 000 refused, both
         ipc payload         1 300 001 B (13 B/id)
         per-row statements  4 (get_item 2 + vaulted 1 + source_images_for 1) ≈ 400 000
@@ -1636,20 +1638,59 @@ the board's *In review* column is the current list.
         the sentence that says it.
 
         **A probe may not close a session it did not open.** `tools/probe-guard.js` holds
-        that rule once: the image name `GoonFlow.exe` is shared by a debug build, a probe's
-        scratch copy and the release artifact, so `taskkill /IM GoonFlow.exe` cannot tell them
-        apart; the path can, and a process whose path cannot be read counts as foreign.
-        Measured, not asserted: with one GoonFlow started from `target\debug` (no `flow.cfg`
-        beside it, so it attaches no library), `bulk-store-probe.js` refused by name with that
-        pid and path, exited non-zero, and left the instance **alive**; closing it by pid, the
-        probe then ran clean. `tools\filter-ui-probe.js` still carries its own inline copy of
-        the rule in this tree (it came from #80, which this branch has not merged yet); it is
-        switched to the shared module in the merge commit, and its refusal is measured there.
-        `--kill-foreign` exists for an operator to say out loud that an instance is theirs to
-        close; it was not used to turn any line in this item green. Two image-name sweepers
-        remain in the tree (`viewer-layout-probe.js`, `viewer-real-media-probe.js`): they are
-        #76's tools, this branch does not run them, and they need the same guard plus their own
-        live re-run — named here rather than edited under another issue's commits.
+        that rule once — `assertNoForeignInstance(scratch, { killForeign })` — and both live
+        JS probes call it with their own scratch folder. The image name `GoonFlow.exe` is
+        shared by a debug build, a probe's scratch copy and the release artifact under a field
+        round, so `taskkill /IM GoonFlow.exe` cannot tell them apart; the path can, and a
+        process whose path cannot be read counts as foreign. #80 wrote this rule inline in
+        `tools\filter-ui-probe.js`; when this branch merged #80 it **deleted** that inline copy
+        rather than keeping a second implementation, and left that file's `GOON_PROBE_EXE`
+        identity print (sha256 + size, freshness guard off) and its three report outcomes
+        (`byte-for-byte`, `ok-eol-normalised`, mismatch) exactly as #80 shipped them. Both
+        probes now refuse with the same words because it is literally the same function.
+
+        Measured, not asserted, and measured on **both** probes. With one GoonFlow started
+        from `target\debug` (no `flow.cfg` beside it, so it attaches no library):
+
+        ```text
+        stray pid 9888: C:\...\feature-73-bulk\target\debug\GoonFlow.exe
+        node tools\bulk-store-probe.js   -> exit 1
+          probe error: refusing to run: GoonFlow is already running outside this probe's
+          scratch folder: pid 9888: C:\...\target\debug\GoonFlow.exe
+        node tools\filter-ui-probe.js    -> exit 3
+          probe error: refusing to run: GoonFlow is already running outside this probe's
+          scratch folder: pid 9888: C:\...\target\debug\GoonFlow.exe
+        Get-Process -Id 9888             -> still there after both runs
+        ```
+
+        Neither probe closed it — the instance was still running after each refusal, and the
+        only thing that ended it was `taskkill /PID 9888 /F`, typed by the operator against a
+        pid. `--kill-foreign` exists for an operator to say out loud that an instance is theirs
+        to close; it was not used to turn any line in this item green. Then, with nothing
+        alive, both probes ran clean **from the merged tip**, which is the part that matters
+        for the rewire: `filter-ui-probe.js` printed `report reproduces
+        docs/probes/filter-ui-probe.md byte for byte (706 lines, 34257 chars)` and
+        `VERDICT: all cases OK; evidence: ok` (exit 0) against #80's comparison code, with its
+        tracked report left untouched — no `--write-report` was used anywhere in this item;
+        `bulk-store-probe.js` printed `report reproduces docs/probes/bulk-store-probe.md byte
+        for byte (104 lines, 9026 bytes)` and `VERDICT: all cases OK; evidence: byte-for-byte`.
+        The branch's own copy of `filter-ui-probe.js` had **no** guard before that merge, which
+        is how one run made from it closed every GoonFlow on the box by image name; whether
+        anything was alive at that moment is not knowable after the fact, and that is exactly
+        why the rule is one function both probes must call instead of a paragraph each file
+        remembers to carry.
+
+        What the sweepers in the tree are, named rather than left to grep: each probe still
+        runs `taskkill /IM GoonFlow.exe /F` at startup and `/F /T` at teardown, because the
+        single-instance plugin would otherwise hand off — both now sit **behind** the guard, so
+        they only ever run once every live instance is inside that probe's scratch folder or
+        the operator passed `--kill-foreign`. `viewer-layout-probe.js` and
+        `viewer-real-media-probe.js` (#76's tools) still sweep on the image name with no guard:
+        this branch does not run them, and they need the same call plus their own live re-run —
+        recorded here rather than edited under another issue's commits. The #80 PowerShell tools
+        (`smoke-release.ps1`, `close-exit-test.ps1`, `panic-tap-test.ps1`) carry the same rule
+        in their own form: they exit `4` (not measured) while an instance they did not start is
+        running, which this branch does not change and does not quote as green.
 
 ## 4. House rules that prevent whole classes of damage
 
