@@ -1669,12 +1669,17 @@ the board's *In review* column is the current list.
         from `verify-artifact.ps1` in `1d95a06` (a step that could not measure reported PASS),
         and it contradicted this file's own sentence about an unreadable path. So the query has
         to prove it ran: PowerShell prints `PROBE-GUARD-OK` after the rows, and a reply without
-        that marker — or a query that threw — is a **refusal**:
-        `refusing to run: probe-guard could not read the process list (exit 9009), so it cannot
-        prove that every GoonFlow on this box belongs to this probe`. An unknown process list is
-        not an empty one. The exit code cannot carry that proof, because
-        `Get-Process -ErrorAction SilentlyContinue` with no matches exits non-zero on some hosts,
-        so the marker decides and the exit code is only detail in the message.
+        that marker — or a query that threw — is a **refusal**, in the words it measured:
+        `refusing to run: probe-guard could not read the process list (exit 1), so it cannot
+        prove that every GoonFlow on this box belongs to this probe`. The number in that
+        sentence is whatever the query actually returned — here `1`, because the failure was
+        cmd reporting `'powershell' is not recognized as an internal or external command`;
+        `tools\probe-guard-check.js` forces the same branch with a stub that reports `9009`,
+        which is the classic "command not found" code and a different host's number, so do not
+        read either one as the only shape. An unknown process list is not an empty one. The
+        exit code cannot carry that proof, because `Get-Process -ErrorAction SilentlyContinue`
+        with no matches exits non-zero on some hosts, so the marker decides and the exit code
+        is only detail in the message.
 
         **What the exit codes mean, for both probes.** The vocabulary is #80's, from
         `tools\check-report.ps1`: **0 passed, 1 failed, 4 not measured**, and
