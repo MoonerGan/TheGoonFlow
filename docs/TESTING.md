@@ -1546,8 +1546,10 @@ the board's *In review* column is the current list.
         **Scale, measured, both profiles.** The classification takes the global vault
         mutex, the one almost every other command waits on, and its reachable size is
         *Select all* on a query that matches the whole library — so the action asks for a
-        number rather than an estimate. The two `#[ignore]`d cases run like this, and the
-        profile each prints is part of the figure:
+        number rather than an estimate. The two `#[ignore]`d cases are
+        `bulkstore::tests::the_classification_of_100_000_rows_holds_the_vault_mutex_for_a_measured_time`
+        and `bulkstore::tests::a_stalled_host_is_named_a_timeout_not_a_refusal`, and they run
+        like this; the profile each prints is part of the figure:
 
         ```powershell
         . tools\dev-env.ps1
