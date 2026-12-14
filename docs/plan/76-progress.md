@@ -855,6 +855,14 @@ dense-tag-sort number rather than on a title-scan guess, and this card cannot be
 Done against the §6 budget as written — the board should either restate the budget as
 "narrow predicates under 50 ms, dense tags measured and paginated" or buy the index
 that removes the sort.
+ **2026-12-14: the board chose the restatement, and it is written into plan §6 as four
+ clauses** — every positive predicate shape under 50 ms at 100 k items; a negated
+ *measured* fact stated at its measured ~250 ms instead of folded into the number; the
+ count never paid per keystroke; and every one of these figures marked as a
+ plaintext-SQLite floor rather than an app latency. The index that removes the dense-tag
+ sort was **not** bought (S4 measured it taking its reachable plan 3 ms → 2 ms while
+ leaving `big_breasts` at 196 ms). Posted on #76 as `#issuecomment-7683766893`, and
+ `76-plan.md`'s Decision-13 close no longer claims a shape that S7 measured at 247 ms.
 
 ## 2026-11-26 — S3/S4 follow-up: what a page costs, measured four ways
 
