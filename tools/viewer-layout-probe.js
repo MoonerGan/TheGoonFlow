@@ -12,18 +12,30 @@
 //
 // Safety: the exe runs as a copy in %TEMP%\goon-viewer-probe with its own vault
 // folder and a throwaway passphrase, so no real vault is ever attached and none of
-// the user's data is read. Like the other live tools it stops running instances
-// first: the single-instance plugin would otherwise hand the copy off instead of
-// opening its own window.
+// the user's data is read. It has to stop the single-instance hand-off before its copy
+// can open its own window, so it first asks `tools/probe-guard.js` whether any
+// GoonFlow on the box lives outside this scratch folder - and **refuses** if one does.
+// A sweep by image name would otherwise close a session that is not this probe's,
+// including one in the middle of a field round. Nothing is cleared and nothing is
+// killed before that answer arrives.
 //
-//   node tools/viewer-layout-probe.js            # all cases
-//   node tools/viewer-layout-probe.js --keep     # leave the scratch folder alone
+//   node tools/viewer-layout-probe.js                 # all cases
+//   node tools/viewer-layout-probe.js --keep          # leave the scratch folder alone
+//   node tools/viewer-layout-probe.js --kill-foreign  # the operator says the other
+//                                                     # instance is theirs to close
+//
+// Exit codes: 0 every case passed; 1 a case broke; 3 the probe itself failed; 4 **not
+// measured** - it refused before anything started (a foreign GoonFlow, or a process list
+// the guard could not read). 4 is the vocabulary `tools\check-report.ps1` and
+// `tools\verify-artifact.ps1` already use: a probe that never ran is neither a pass nor a
+// failure.
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const { assertNoForeignInstance, EXIT_NOT_MEASURED } = require('./probe-guard');
 
 // The checkout that owns this probe (was a hard-coded C:/Source/TheGoonFlow, which
 const REPO = path.resolve(__dirname, '..');
@@ -251,6 +263,12 @@ function report(label, s) {
 async function main() {
   const dumps = [];
   if (!fs.existsSync(EXE)) throw new Error(`no release exe at ${EXE} (run tools\\run-release.ps1 first)`);
+  // The safety rule, in one place (`tools/probe-guard.js`): this throws before the scratch
+  // folder is cleared, before anything is killed and before a copy is started, naming the
+  // pid and path of every GoonFlow this probe did not start. The sweep below only runs once
+  // the guard has established that whatever is alive is inside this probe's own scratch
+  // folder - or that the operator passed --kill-foreign, which is them saying it is theirs.
+  assertNoForeignInstance(SCRATCH, { killForeign: process.argv.includes('--kill-foreign') });
   // fresh scratch every run: a stale vault or stale items would change the answer
   fs.rmSync(SCRATCH, { recursive: true, force: true });
   fs.mkdirSync(MEDIA, { recursive: true });
@@ -430,6 +448,10 @@ async function main() {
     } catch {
       /* gone */
     }
+    // Teardown kills by image name too, and it is no safer than the startup sweep was. It is
+    // only ever reached after that sweep's guard answered that the box held no foreign
+    // instance, so anything running by now is this probe's own copy; a GoonFlow that appears
+    // **during** a run is either that copy or the operator choosing to start one.
     try {
       execSync('taskkill /IM GoonFlow.exe /F /T', { stdio: 'ignore' });
     } catch {
@@ -448,6 +470,16 @@ async function main() {
 }
 
 main().catch((e) => {
+  // A guard refusal is not a broken probe and not a broken app: nothing was measured. It
+  // exits probe-guard's shared EXIT_NOT_MEASURED (4), which is what tools\check-report.ps1
+  // and tools\verify-artifact.ps1 read as NOT MEASURED, rather than the 3 below, which
+  // would arrive in a report as "this probe is broken".
+  if (e && e.code === 'EFOREIGN') {
+    console.log(e.message);
+    console.log(`not measured: the probe refused before it started (exit ${EXIT_NOT_MEASURED})`);
+    process.exitCode = EXIT_NOT_MEASURED;
+    return;
+  }
   console.log('probe error:', e.message);
   process.exitCode = 3;
 });

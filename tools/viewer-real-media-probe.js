@@ -15,14 +15,31 @@
 // gitignored: they come out of someone's actual library and this repository is
 // public. `tools/viewer-real-media-cases.example.json` is the shape.
 //
+// It also refuses to run beside someone else's session. The copy has to stop the
+// single-instance hand-off before it can open its own window, so `tools/probe-guard.js`
+// is asked whether any GoonFlow on the box lives outside this scratch folder, and a
+// foreign one makes the probe **refuse** before anything is fetched, cleared or killed:
+// a sweep by image name would close a session that is not this probe's, including one
+// in the middle of a field round.
+//
 //   node tools/viewer-real-media-probe.js            # fetch + measure
 //   node tools/viewer-real-media-probe.js --reuse    # re-measure a filled vault
 //   node tools/viewer-real-media-probe.js --keep     # keep the scratch folder
+//   node tools/viewer-real-media-probe.js --kill-foreign   # the operator says the other
+//                                                        # instance is theirs to close
+//
+// Exit codes: 0 every case passed; 1 a case broke; 2 the material could not be prepared
+// (no cases file, nothing to measure); 3 the probe itself failed; 4 **not measured** - it
+// refused before anything started, because a foreign GoonFlow is running or the process
+// list could not be read. 4 is the vocabulary `tools\check-report.ps1` and
+// `tools\verify-artifact.ps1` already use: a probe that never ran is neither a pass nor a
+// failure.
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { assertNoForeignInstance, EXIT_NOT_MEASURED } = require('./probe-guard');
 
 // The checkout that owns this probe (was a hard-coded C:/Source/TheGoonFlow plus its
 const REPO = path.resolve(__dirname, '..');
@@ -302,6 +319,12 @@ async function main() {
   const dumps = [];
   const reuse = process.argv.includes('--reuse');
   if (!fs.existsSync(EXE)) throw new Error(`no release exe at ${EXE} (run tools\\run-release.ps1 first)`);
+  // The safety rule, in one place (`tools/probe-guard.js`), and first: this answers before a
+  // case list is read, before anything is fetched into the scratch folder, before the folder
+  // is cleared and before anything is killed. A refusal names the pid and path of every
+  // GoonFlow this probe did not start, and exits 4 (not measured) rather than pretending a
+  // measurement happened.
+  assertNoForeignInstance(SCRATCH, { killForeign: process.argv.includes('--kill-foreign') });
   const cases = loadCases();
   if (!cases) {
     process.exitCode = 2;
@@ -573,6 +596,9 @@ async function main() {
     } catch {
       /* gone */
     }
+    // Teardown kills by image name too, and it is no safer than the startup sweep was. It is
+    // only ever reached after that sweep's guard answered that the box held no foreign
+    // instance, so anything running by now is this probe's own copy.
     try {
       execSync('taskkill /IM GoonFlow.exe /F /T', { stdio: 'ignore' });
     } catch {
@@ -591,6 +617,21 @@ async function main() {
 }
 
 main().catch((e) => {
+  // A guard refusal is not a broken probe and not a broken app: nothing was measured. It exits
+  // probe-guard's shared EXIT_NOT_MEASURED (4), the vocabulary tools\check-report.ps1 and
+  // tools\verify-artifact.ps1 already read as NOT MEASURED, instead of the 3 below, which
+  // would arrive in a report as "this probe is broken".
+  //
+  // 4 and this probe's 2 are different refusals and must stay different: 4 says another
+  // GoonFlow is running that this probe did not start, 2 says there is no material to measure
+  // (no cases file, or an empty one). Neither is a pass, and folding one into the other would
+  // hide which of the two the operator has to fix.
+  if (e && e.code === 'EFOREIGN') {
+    console.log(e.message);
+    console.log(`not measured: the probe refused before it started (exit ${EXIT_NOT_MEASURED})`);
+    process.exitCode = EXIT_NOT_MEASURED;
+    return;
+  }
   console.log('probe error:', e.message);
   process.exitCode = 3;
 });

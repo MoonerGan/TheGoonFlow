@@ -128,7 +128,7 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\bulk-store-probe.js` | the #73 bulk *Store selected* in a live session: a copy of the **debug** exe of the tree it lives in, at `%TEMP%\goon-bulk-store-probe` with its own throwaway vault, real DOM clicks on the button, and a loopback fixture host as the only source. Two cases: a two-row selection read **before / during / after a Stop** (the button's four states, the ledger row's `cancelled`/`finished`, and the 12 s window in which the strip has dropped the row while `list_jobs` still holds it — the case that cost the button for a session under the old rule), and a 4000-row selection whose files were never written, so the **examination** is measured mid-pass with a Stop pressed inside it and the fixture host's own request counter proving nothing was fetched. Compares its run against the tracked `docs\probes\bulk-store-probe.md` in the same three states as the row above (item 54) |
 | `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read, **or whose reply does not carry the `PROBE-GUARD-OK` sentinel that proves the query ran** — makes the caller refuse and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions, and a refusal exits `4` (*not measured*), not `1` (item 54) |
 | `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
-| `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. They still stop GoonFlow on the **image name** with no guard in front of it, which is the rule above un-applied; #73 did not run them and did not edit them, and they need the shared call plus their own live re-run before another result is quoted from them (item 54) |
+| `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. Both call the shared guard above before they clear, fetch or kill anything, and both exit `4` when an instance they did not start is up: measured against `DBEE20A60273…E072` with a foreign scratch copy running, each printed `not measured: the probe refused before it started (exit 4)`, named that pid, and left it alive. The layout probe has since been re-run live on that same artifact — `VERDICT: all cases OK`, 3 cases, exit 0, 0 instances left. The real-material probe has **not** been re-run: it needs the gitignored link list plus two login cookies this machine does not have, so no result is quoted from it this round (item 54) |
 
 Safety rules for this group:
 
@@ -2152,13 +2152,22 @@ the board's *In review* column is the current list.
         runs `taskkill /IM GoonFlow.exe /F` at startup and `/F /T` at teardown, because the
         single-instance plugin would otherwise hand off — both now sit **behind** the guard, so
         they only ever run once every live instance is inside that probe's scratch folder or
-        the operator passed `--kill-foreign`. `viewer-layout-probe.js` and
-        `viewer-real-media-probe.js` (#76's tools) still sweep on the image name with no guard:
-        this branch does not run them, and they need the same call plus their own live re-run —
-        recorded here rather than edited under another issue's commits. The #80 PowerShell tools
-        (`smoke-release.ps1`, `close-exit-test.ps1`, `panic-tap-test.ps1`) carry the same rule
-        in their own form: they exit `4` (not measured) while an instance they did not start is
-        running, which this branch does not change and does not quote as green.
+        the operator passed `--kill-foreign`. When this was written the two viewer probes
+        (`viewer-layout-probe.js`, `viewer-real-media-probe.js`) were the exception: they swept
+        on the image name with nothing in front of it, and this branch neither ran nor edited
+        them. They now call the same guard, which is what makes the sentence above cover every
+        sweeper in `tools/`. Measured after that change against the artifact this round ships
+        (`DBEE20A60273…E072`), with a foreign scratch copy running: both printed
+        `not measured: the probe refused before it started (exit 4)`, named the pid and path of
+        the instance they would not close, and left it alive. The layout probe was then re-run
+        with nothing else running and passed on that artifact — `VERDICT: all cases OK`, 3 cases,
+        exit 0, 0 instances left. The real-material probe has still **not** been re-run: its links
+        live in a gitignored file and two of its cases need login cookies, and this machine has
+        neither, so no result of its own is quoted this round. The #80 PowerShell tools
+        (`smoke-release.ps1`, `close-exit-test.ps1`, `panic-tap-test.ps1`,
+        `webview-embedded-test.ps1`) carry the same rule in their own form: they refuse and exit
+        `4` (not measured) while an instance they did not start is running, and
+        `verify-artifact.ps1` stops only the processes it started, by pid.
 
 ## 4. House rules that prevent whole classes of damage
 

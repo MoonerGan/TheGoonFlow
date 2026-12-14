@@ -1386,7 +1386,8 @@ Set-Location apps\desktop
   a release artifact and a debug build share that image name, so "kill any GoonFlow" would
   otherwise close a session that is not the probe's, including one under a field round.
   Since #73 that refusal is **one implementation**, `tools\probe-guard.js`, which the
-  query-box probe and `tools\bulk-store-probe.js` both call: two copies of a safety rule
+  query-box probe, `tools\bulk-store-probe.js`, `tools\viewer-layout-probe.js` and
+  `tools\viewer-real-media-probe.js` all call: two copies of a safety rule
   drift, and the copy that fires is the one nobody read. It has two halves, and the second is
   the one that was missing at first: a foreign path is refused, **and a process list that
   cannot be read is refused too** — the query prints a sentinel after its rows, and a reply
