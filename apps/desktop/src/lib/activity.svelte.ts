@@ -117,8 +117,9 @@ export function jobState(kind: string): "running" | "cancelled" | "finished" | "
  * What the activity strip prints for a job. Every kind the backend starts is
  * listed here: `bookmarks`, `games`, `images`, `videos`, `enrich`, `updates`
  * (lib.rs), plus `clip` (both clip doors: lib.rs `clip_url` and the companion API),
- * `matches`, `video`, `extract`, `image` (lib.rs; #53's one-picture store) and
- * `facts` (#76 stage S7: *Measure my files*).
+ * `matches`, `video`, `extract`, `image` (lib.rs; #53's one-picture store),
+ * `store` (#73's *Store selected* bulk action, one job over the whole match set)
+ * and `facts` (#76 stage S7: *Measure my files*).
  *
  * An unknown kind falls back to its own name, never to a label that belongs to a
  * different job - that is what made an extension clip read as `updates: clipped …`.
@@ -135,6 +136,7 @@ const JOB_LABELS: Record<string, string> = {
   video: "video store",
   extract: "extract",
   image: "picture store",
+  store: "bulk store",
   facts: "measuring",
 };
 

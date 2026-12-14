@@ -1133,6 +1133,30 @@ tools/
     `db::tests::the_motion_sweep_is_bounded_and_never_runs_its_cursor_ahead_of_its_writes`,
     `db::tests::the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format`, and
     the two job-level cases named in TESTING item 53.
+41. **A bulk *Store selected* is a classification before it is a loop, and it reuses the
+    per-item store paths instead of inventing one** (#73). "Pull the bytes in for
+    whatever is applicable" is only honest if *whatever* is decided from the vault's own
+    rows before a single byte is asked for: `bulkstore::classify_item` partitions the
+    selection into already-in-the-vault (a `('full','video')` media row — word-for-word
+    the `stored:vault` predicate, so the grid badge and the action can never disagree),
+    fetchable (a video link or local file, a source that is itself an image file, a
+    remembered page candidate), and refused with a named reason (page-not-a-file, local
+    picture, dead source, exhentai without a cookie, entry gone). Zero applicable is its
+    own sentence and starts **no job**; every refusal is counted in the tally and only
+    the per-item detail list is capped. The fetching itself is *the existing paths* —
+    `video::store_video` and `ingest::store_picture` — so the politeness lanes
+    (#15/#57), the byte ceilings (#72) and the fact rules (invariants 27/38/39) are
+    inherited, not re-implemented; a parallel downloader would silently fork all four.
+    The id set comes from `db::search_item_ids`, the same predicate the grid page and
+    its paired total read, so the "250 selected" the user saw and the 250 rows acted on
+    cannot drift apart (rulings C). A cancelled run keeps what it stored and names its
+    boundary (`reached`/`remaining`), and a Stop mid-fetch leaves no half-written row
+    because the reused paths are all-or-nothing. Two things this action deliberately
+    does *not* do: resolve a booru post page into the file its API names — that is
+    Re-fetch metadata's job (#36), so a bare post page is refused as `page`, not chased
+    over the network mid-batch — and merge anything: a fetched duplicate belongs in
+    *Possible dupes*, which is that panel's purpose, and nothing here calls
+    `db::merge_items`. Pinned by the `bulkstore::tests` cases named in TESTING item 54.
 
 ## 5. Testing
 

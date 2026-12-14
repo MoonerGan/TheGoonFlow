@@ -24,7 +24,9 @@
     reEnrichItems,
     searchItemIds,
     searchItems,
+    storeSelected,
     type AppStatus,
+    type BulkRefusalRow,
     type FailureDetail,
     type ItemSummary,
     type PairSuggestion,
@@ -71,6 +73,10 @@
   const imagesJob = $derived(jobState("images"));
   const videosJob = $derived(jobState("videos"));
   const bookmarksJob = $derived(jobState("bookmarks"));
+  /** #73 *Store selected*: a cancelled store still holds a lane slot until its last
+   *  in-flight item gives up, so offer Stop (and block a second run) while it reads
+   *  `cancelled` too, exactly like the facts sweep below. */
+  const storeJob = $derived(jobState("store"));
   /** `cancelled` counts as running: the sweep is still reading files until its last
    *  batch notices Stop, and a button that offered "Measure my files" then would
    *  start a second one. */
@@ -516,6 +522,41 @@
       refetching = false;
     }
   }
+
+  // #73 *Store selected*: one cancellable job over the whole match set. It acts on
+  // `selectedIds`, which *Select all* fills from `searchItemIds`, so it reaches every
+  // row the query matches (rulings C) — not just the loaded page. The refusal list is
+  // shown beneath the report so no "skipped" is left unexplained.
+  let storing = $state(false);
+  const storeBusy = $derived(storing || storeJob === "running" || storeJob === "cancelled");
+  let storeRefusals = $state<BulkRefusalRow[]>([]);
+  let storeTruncated = $state(false);
+  // Ties the refusal-details block to the store run that produced it, so it cannot
+  // sit under a later action's report (invariants 24: a stale verdict is a wrong one).
+  let storeRefusalsOpen = $state(false);
+  async function doBatchStore() {
+    const ids = [...selectedIds];
+    if (ids.length === 0 || storeBusy) return;
+    storing = true;
+    storeRefusals = [];
+    storeTruncated = false;
+    storeRefusalsOpen = false;
+    // Ask the strip to look now, so a store that starts and finishes inside one idle
+    // poll still shows its Stop control while it runs (noteJobStart, activity.svelte).
+    noteJobStart("store");
+    try {
+      const r = await storeSelected(ids);
+      report = r.summary;
+      storeRefusals = r.details;
+      storeTruncated = r.detailsTruncated;
+      storeRefusalsOpen = r.details.length > 0;
+      await load();
+    } catch (e) {
+      report = `store failed: ${e}`;
+    } finally {
+      storing = false;
+    }
+  }
 </script>
 
 <div class="view-toolbar">
@@ -561,6 +602,13 @@
   {#if selectMode}
     <span class="hint">{selectedIds.size} selected</span>
     <button onclick={() => void selectAllMatches()}>Select all</button>
+    <button
+      disabled={storeBusy || selectedIds.size === 0}
+      onclick={doBatchStore}
+      title="store the bytes for whatever the selection can fetch — already-in-vault and unfetchable items are reported with a reason, not guessed; runs as one job you can stop"
+    >
+      {storeBusy ? "Storing…" : "Store selected"}
+    </button>
     <button disabled={refetching || selectedIds.size === 0} onclick={doBatchRefetch} title="re-fetch art/tags/online info for the selection — runs as a job you can stop">
       {refetching ? "Re-fetching…" : "Re-fetch metadata"}
     </button>
@@ -578,7 +626,30 @@
 </div>
 
 {#if report}
-  <ReportBar text={report} onDismiss={() => (report = null)} />
+  <ReportBar
+    text={report}
+    onDismiss={() => {
+      report = null;
+      storeRefusalsOpen = false;
+    }}
+  />
+  {#if storeRefusalsOpen && storeRefusals.length > 0}
+    <div class="report">
+      <details class="details" open>
+        <summary>
+          why {storeRefusals.length} item{storeRefusals.length === 1 ? " was" : "s were"} skipped
+          {#if storeTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
+        </summary>
+        <ul>
+          {#each storeRefusals as f (f.id)}
+            <li>
+              <strong>{f.title || f.id}</strong> — {f.reason}
+            </li>
+          {/each}
+        </ul>
+      </details>
+    </div>
+  {/if}
   {#if bmFailures.length > 0 || bmUnrecognized.length > 0}
     <div class="report">
       <details class="details">

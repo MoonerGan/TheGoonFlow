@@ -1455,6 +1455,45 @@ the board's *In review* column is the current list.
         `the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format` pins — including
         that a `done:` written by a **newer** reader stays closed.
 
+    54. **A bulk *Store selected* is measured as a classification first, a loop second**
+        (#73). DEVELOPMENT invariant 41 is the rule; this item is the evidence.
+
+        ```text
+        bulkstore::tests::classification_partitions_a_mixed_selection_with_named_refusals
+        bulkstore::tests::a_thumb_alone_is_not_the_vault
+        bulkstore::tests::exhentai_without_a_cookie_is_refused_before_a_doomed_fetch
+        bulkstore::tests::a_local_video_file_is_applicable_and_a_missing_one_is_not
+        bulkstore::tests::the_whole_match_set_of_250_is_classified_whole_not_paged
+        bulkstore::tests::the_refusal_count_never_truncates_only_the_detail_list_does
+        bulkstore::tests::zero_applicable_reads_as_nothing_to_store_never_a_success
+        bulkstore::tests::a_cancelled_run_names_the_boundary_it_stopped_at
+        bulkstore::tests::a_host_error_becomes_a_tallied_category_and_keeps_its_sentence
+        bulkstore::tests::loopback_bytes_are_stored_then_a_rerun_skips_them
+        bulkstore::tests::dead_hosts_are_refused_and_the_batch_keeps_going
+        bulkstore::tests::stop_keeps_what_it_stored_and_names_the_boundary
+        bulkstore::tests::zero_applicable_starts_no_job_and_an_empty_selection_is_an_error
+        ```
+
+        The pure cases decide from rows alone, no network: a 10-id selection partitions
+        1 already / 2 applicable / 7 refused and the three buckets must add up to what
+        was handed in, every refusal carrying its own code and a non-empty reason, and a
+        `thumb` row alone does **not** read as vaulted because the action reads the same
+        `('full','video')` predicate as the `stored:vault` badge. The loop cases talk
+        only to loopback servers (DEVELOPMENT §4 item 30): the stored pass measures
+        2 fetched / 2 stored (1 video, 1 picture), and re-running the same selection
+        fetches **zero** further requests, answers `nothing to store`, and starts **no
+        second job** — the finished strip row keeps the first run's summary as its note,
+        the same sentence the view printed. The dead-host case puts a 404 on both sides
+        of the one good item: three applicable, one stored, two refused with their real
+        sentences, the batch never stalls, and the tally reads `host refused 2`. The
+        Stop case cancels while the second video is mid-fetch: the run keeps the one
+        video it already stored, names the boundary (`stopped after 1 of 2 to store;
+        1 not attempted`), the stopped item has no half-written row, and the strip row
+        is cancelled *and* finished with that same sentence. The 250-id case proves
+        rulings C in code — `search_item_ids` hands the batch every row its predicate
+        matches, no page limit, and all 250 come back classified — and 125 refusals
+        count 125 while only the detail list caps at 100.
+
 ## 4. House rules that prevent whole classes of damage
 
 - **Never edit non-ASCII docs/UI text through PowerShell.** This machine's ANSI

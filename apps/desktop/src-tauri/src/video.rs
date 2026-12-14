@@ -47,7 +47,11 @@ pub fn video_source(sources: &[goon_core::db::SourceRow]) -> Option<(String, Str
         .map(|s| (s.site.clone(), s.url.clone()))
 }
 
-fn local_path(url: &str) -> Option<PathBuf> {
+/// The filesystem path behind a `file:///` url, if it is one. `pub(crate)` because
+/// #73's bulk store classifies a video's `file:///` source *with this exact rule*
+/// — the classification and the copy-in must resolve a path the same way or the
+/// batch would promise to store a path the store path cannot open.
+pub(crate) fn local_path(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file:///")?;
     Some(PathBuf::from(rest))
 }

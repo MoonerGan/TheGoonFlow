@@ -506,6 +506,38 @@ export type RefetchSummary = {
 };
 export const reEnrichItems = (itemIds: string[]) =>
   invoke<RefetchSummary>("re_enrich_items", { itemIds });
+
+// #73: *Store selected* — a bulk action over the whole match set. The ids come from
+// `searchItemIds`, so the whole query is in scope, not the loaded page. Every number
+// here is real and comes from the backend (D15): `applicable` is what it could fetch,
+// `stored`/`already`/`refused` partition the set, `reasons` counts every refusal, and
+// `stopped`/`reached`/`remaining` name the boundary when it was cancelled.
+export type BulkRefusalRow = {
+  id: string;
+  title: string;
+  code: string;
+  reason: string;
+};
+export type BulkStoreReport = {
+  requested: number;
+  applicable: number;
+  stored: number;
+  already: number;
+  refused: number;
+  videoStored: number;
+  pictureStored: number;
+  stopped: boolean;
+  reached: number;
+  remaining: number;
+  /** reason category -> count, over every refusal; the tally is never truncated */
+  reasons: [string, number][];
+  /** a capped per-item detail sample; `refused` already counts them all */
+  details: BulkRefusalRow[];
+  detailsTruncated: boolean;
+  summary: string;
+};
+export const storeSelected = (itemIds: string[]) =>
+  invoke<BulkStoreReport>("store_selected", { itemIds });
 export const addSource = (itemId: string, url: string) =>
   invoke<string>("add_source", { itemId, url });
 export const removeSource = (itemId: string, sourceId: number) =>

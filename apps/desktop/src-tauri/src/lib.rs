@@ -1,4 +1,5 @@
 mod bookmarks;
+mod bulkstore;
 mod companion;
 mod cookies;
 mod extract;
@@ -2306,6 +2307,21 @@ async fn re_enrich_items(
     Ok(sum)
 }
 
+/// #73: **Store selected** — pull the bytes in for whatever of the selection is
+/// applicable, and report what it skipped and why. The ids come from `search_item_ids`
+/// (the same predicate the grid reads), so the whole match set is in scope, not the
+/// loaded page; the classification, the polite per-site lanes and the byte ceilings
+/// all live in [`bulkstore`], which reuses the per-item store paths rather than a
+/// parallel downloader. Zero-applicable is reported as zero-applicable, never as a
+/// success. One cancellable job (kind `store`) carries the real numbers in the strip.
+#[tauri::command]
+async fn store_selected(
+    state: tauri::State<'_, AppState>,
+    item_ids: Vec<String>,
+) -> Result<bulkstore::BulkStoreReport, String> {
+    bulkstore::store_selected(&state, item_ids).await
+}
+
 #[tauri::command]
 fn add_source(
     state: tauri::State<'_, AppState>,
@@ -2505,6 +2521,7 @@ pub fn run() {
             measure_files,
             re_enrich_item,
             re_enrich_items,
+            store_selected,
             add_source,
             remove_source,
             delete_items,

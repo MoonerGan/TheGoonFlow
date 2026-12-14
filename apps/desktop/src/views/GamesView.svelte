@@ -35,7 +35,9 @@
     reEnrichItems,
     searchItemIds,
     searchItems,
+    storeSelected,
     type AppStatus,
+    type BulkRefusalRow,
     type GameImportReport,
     type ItemSummary,
     type MatchSuggestion,
@@ -79,6 +81,9 @@
    *  batch notices Stop, so a second *Measure my files* is not on offer yet. */
   const factsJob = $derived(jobState("facts"));
   const measuring = $derived(factsJob === "running" || factsJob === "cancelled");
+  /** #73 *Store selected*: a cancelled store still holds a lane until its in-flight
+   *  item gives up, so keep Stop up and a second run off while it reads cancelled. */
+  const storeJob = $derived(jobState("store"));
   /** The last measurement's summary, so the job's numbers are not stranded in the
    *  activity strip that disappears a few seconds later. */
   let factsNote = $state<string | null>(null);
@@ -503,6 +508,38 @@
     }
   }
 
+  // #73 *Store selected*: one cancellable job over the whole match set. For games the
+  // honest answer is mostly refusals — a dlsite/f95 page or a local game folder is not
+  // a single file to pull — so the button states what it can fetch and why the rest is
+  // skipped, rather than pretending. It reaches the whole query because *Select all*
+  // fills `selectedIds` from `searchItemIds` (rulings C), not just the loaded page.
+  let storing = $state(false);
+  const storeBusy = $derived(storing || storeJob === "running" || storeJob === "cancelled");
+  let storeRefusals = $state<BulkRefusalRow[]>([]);
+  let storeTruncated = $state(false);
+  let storeRefusalsOpen = $state(false);
+  async function doBatchStore() {
+    const ids = [...selectedIds];
+    if (ids.length === 0 || storeBusy) return;
+    storing = true;
+    storeRefusals = [];
+    storeTruncated = false;
+    storeRefusalsOpen = false;
+    noteJobStart("store");
+    try {
+      const r = await storeSelected(ids);
+      report = r.summary;
+      storeRefusals = r.details;
+      storeTruncated = r.detailsTruncated;
+      storeRefusalsOpen = r.details.length > 0;
+      await load();
+    } catch (e) {
+      report = `store failed: ${e}`;
+    } finally {
+      storing = false;
+    }
+  }
+
   async function doBatchDelete() {
     const ids = [...selectedIds];
     confirmBatchDelete = false;
@@ -621,6 +658,13 @@
   {#if selectMode}
     <span class="hint">{selectedIds.size} selected</span>
     <button onclick={() => void selectAllMatches()}>Select all</button>
+    <button
+      disabled={storeBusy || selectedIds.size === 0}
+      onclick={doBatchStore}
+      title="store the bytes for whatever the selection can fetch — a game page or a folder is not a single file, so it reports what it skipped and why; runs as one job you can stop"
+    >
+      {storeBusy ? "Storing…" : "Store selected"}
+    </button>
     <button disabled={refetching || selectedIds.size === 0} onclick={doBatchRefetch} title="re-fetch online info for the selection — runs as a job you can stop">
       {refetching ? "Re-fetching…" : "Re-fetch metadata"}
     </button>
@@ -641,7 +685,30 @@
 </div>
 
 {#if report}
-  <ReportBar text={report} onDismiss={() => (report = null)} />
+  <ReportBar
+    text={report}
+    onDismiss={() => {
+      report = null;
+      storeRefusalsOpen = false;
+    }}
+  />
+  {#if storeRefusalsOpen && storeRefusals.length > 0}
+    <div class="report">
+      <details class="details" open>
+        <summary>
+          why {storeRefusals.length} item{storeRefusals.length === 1 ? " was" : "s were"} skipped
+          {#if storeTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
+        </summary>
+        <ul>
+          {#each storeRefusals as f (f.id)}
+            <li>
+              <strong>{f.title || f.id}</strong> — {f.reason}
+            </li>
+          {/each}
+        </ul>
+      </details>
+    </div>
+  {/if}
   {#if gameFailures.length > 0}
     <div class="report">
       <details class="details">
