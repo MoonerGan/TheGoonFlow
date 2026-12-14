@@ -235,12 +235,20 @@ tools/
   dev-env.ps1       MSVC/toolchain env import (+ the static dav1d vars for #52)
   run-test.ps1      dev-env + cargo test --workspace, log + summary file
   run-clippy.ps1    dev-env + cargo clippy --workspace --all-targets
-  run-release.ps1   dev-env + release build, writes size/sha256 evidence
-  verify-artifact.ps1  runs the live checks against the built exe as a set
-  smoke-release.ps1 launches target\release\GoonFlow.exe, checks the companion
-                    handshake, closes it (run after every tauri build)
+  run-release.ps1   dev-env + release build, writes size/sha256 evidence, plus a
+                    sha256 per embedded frontend asset (tools\last-build-assets.txt,
+                    `path bytes sha256`, LF) and an aggregate digest, so an artifact's
+                    UI is named by digest and not only by bundle filename (#80)
+  verify-artifact.ps1  runs the live checks against the built exe as a set, reporting
+                    every check PASS / FAIL / NOT MEASURED and counting the three
+                    separately - a check that did not run is never a green line
+  smoke-release.ps1 launches the exe (-Exe to choose it), checks the companion
+                    handshake, closes it (run after every tauri build); fails unless
+                    the handshake names the app and reports the vault locked, and will
+                    not run beside a GoonFlow instance it did not start
   close-exit-test.ps1 live check for #41: close exits, panic tap hides, a second
-                    launch hands off to the running instance (sandboxed exe copy)
+                    launch hands off to the running instance (sandboxed exe copy);
+                    per-question verdicts, and it will not run beside a foreign instance
   window-probe.ps1  every top-level window of a running instance with size +
                     WS_EX styles — for "is there a phantom/hidden window?" bugs
   make-icon.ps1     regenerates src-tauri/icons
@@ -1272,6 +1280,13 @@ Set-Location apps\desktop
   name `C:/Source/TheGoonFlow` and its **release** build outright, which measures a binary with
   no particular relation to the tree whose view is under review; the real-material probe takes
   its gitignored link list from `GOON_PROBE_CASES` for the same reason.
+  `GOON_PROBE_EXE` on the query-box probe (#76) is how the **shipped artifact** gets measured by
+  the same 37 cases instead of a hand-copied exe over `target/debug/GoonFlow.exe`: mtime cannot
+  judge a binary built elsewhere, so an override turns that guard off and the run prints the
+  build's sha256 and size as its identity. And because the probe closes GoonFlow **by image
+  name**, it first refuses to run while an instance outside its own scratch folder is up —
+  a release artifact and a debug build share that image name, so "kill any GoonFlow" would
+  otherwise close a session that is not the probe's, including one under a field round.
   It is how the 2026-11-22 Fit / 1:1 report was found: the arithmetic test and the CSS
   contract were both green while the live app printed `0×0 px, shown at ?%` and disabled
   1:1. It asserts the app's own words — contained at Fit, 1:1 drawing the frame's own

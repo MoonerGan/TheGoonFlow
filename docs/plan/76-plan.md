@@ -426,6 +426,38 @@ CREATE INDEX media_item_kind_idx  ON media(item_id, kind);        -- has:/stored
 - Measurement, not assumption: a generated 100k-item fixture vault and a timing
   probe (§8) must show the worked-example set under ~50 ms end-to-end before the
   card is Done.
+- **That number was missed, so the budget is restated here rather than quietly
+  re-read** (2026-12-14, #76 `#issuecomment-7683766893`; the miss is recorded in
+  `76-progress.md` §S3, the S7 figures in `TESTING.md:1358-1362`). Four clauses,
+  and which shape each one covers is the whole point of restating it:
+  1. **Every positive predicate shape: under 50 ms at 100 k items.** Met by the
+     per-token shape choice (Decision 13, invariant 34) — dense tag 148 ms → 15 ms,
+     `dense AND dense` 149 → 17, `dense AND -dense` 164 → 17 — with **no new index
+     and no FTS5**, both measured as not worth buying (S4: the composite index takes
+     its reachable plan 3 ms → 2 ms and leaves `big_breasts` at 196 ms; the row-value
+     cursor won nothing, 89/94 ms against the shipping cursor's 90/91, and is wrong
+     for a mixed-direction order; `PRAGMA analyze` gave identical plans at identical
+     speeds while costing 366-405 ms a run). That stays written down so nobody buys
+     the same thing twice.
+  2. **A negated *measured* fact is honest rather than fast — ~250 ms at 100 k.**
+     `-ext:gif` measures **247 ms p50 / 251 ms p95** over 55 728 matches against
+     `ext:gif`'s 40/40: a 6× gap that is invariant 39's self-negation rule, since it
+     must walk every item carrying *any* extension tag before it can honestly say
+     "no". This shape is **not** folded into the 50 ms clause — folding it in would
+     be weakening the rule the operator asked for. Anyone who wants it under 50 ms
+     buys a partial index over the items carrying that fact, which is a new decision
+     with a new measurement, not a re-reading of this one.
+  3. **The count is never paid per keystroke.** `withCount:false` while typing,
+     `… matches` when the total is null, the full count paid on Enter. This is part
+     of the budget, not UI polish: the count alone runs 12-171 ms, and on
+     `size>100mb type:image` it is the expensive half of the call — page 3 ms against
+     count 151 ms.
+  4. **Every figure above is a floor, and none of them is an app latency.** The scale
+     probe runs on plaintext SQLite; an encrypted vault pays the codec for every page
+     it walks. The only real-vault numbers on this card are the 903-row probe
+     (`size<10` answering 900, `-ext:gif` answering 903 after the sweep) and the facts
+     job's `9.9 s`. A 100 k-item **encrypted** vault has never been measured, so no
+     one should quote 50 ms as end-to-end latency in the app.
 
 **Measured again for S7 (2026-11-28), because this stage changed a predicate.** The
 extension half of `ext:`/`type:video` used to be a term the grammar could not express, and
@@ -635,8 +667,8 @@ New checks this card needs:
      | 64 092 | **196 ms** | **1 ms** |
 
      The curves cross at roughly a fifth of the library, and the decision itself —
-     count the token's postings — costs 0-1 ms. So §6's ~50 ms is reachable for every
-     query shape with no new index and no FTS5, by choosing the shape per token: that
+     count the token's postings — costs 0-1 ms. So §6's ~50 ms is reachable for every positive
+     shape this choice can reach, with no new index and no FTS5, by picking the shape per token: that
      is open decision 13.
 10. **Pagination** — **closed 2026-11-26 by measurement, not by preference.** The
     grid pages by cursor (`after = { updatedAt, id }`, the sort key of the last row on
@@ -703,8 +735,8 @@ New checks this card needs:
 
      What it buys on the shipping path (`query::parse` → `Query::plan_with` →
      `db::page_items`): the dense tag's page 148 ms → 15 ms, `dense AND dense` 149 → 17,
-     `dense AND -dense` 164 → 17, and §6's ~50 ms is met by every shape measured, with no
-     new index and no FTS5. `db::VaultStats`, `query::PROBE_MIN_RATIO`, DEVELOPMENT
+     `dense AND -dense` 164 → 17, and §6's ~50 ms is met by every **positive** shape measured here, with no
+     new index and no FTS5. It is **not** met by a negated measured fact: S7 re-ran the probe and put `-ext:gif` at 247 ms p50 / 251 ms p95 (`TESTING.md:1358-1362`), which §6 now carries as its own clause instead of folding it into this sentence. `db::VaultStats`, `query::PROBE_MIN_RATIO`, DEVELOPMENT
      invariant 34, TESTING item 48.
 
 ---

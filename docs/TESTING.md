@@ -15,7 +15,7 @@ cmd /c "cargo clippy --workspace --all-targets"
 cd apps\desktop
 cmd /c "npx svelte-check --tsconfig ./tsconfig.json --output human"   # must be 0 errors AND 0 warnings
 cmd /c "npm run build"
-node tools\char-audit.js <every file you touched>                     # encoding guard; file arguments are mandatory — with none it reads nothing and prints CLEAN
+node tools\char-audit.js                                              # encoding guard. No arguments = every tracked text file (measured: "121 file(s) audited"); naming files narrows it. Quote the count it printed, never a bare "CLEAN" - "CLEAN" over zero files read is a pass that was never earned
 node tools\lost-calls.js apps\desktop\src\components\ItemEditor.svelte <rev before> HEAD
 cmd /c "cargo test -p goon-core audit -- --nocapture"        # the privacy guard, with the coverage line it printed
 ```
@@ -115,10 +115,10 @@ single-instance behaviour are the two things unit tests cannot cover.
 | script | what it proves |
 |---|---|
 | `tools\webview-embedded-test.ps1` | the window shows the UI **inside the exe**: it opens a WebView2 DevTools port and reads the page it really loaded, so `url = http://tauri.localhost/` + the app's title pass and `http://localhost:<port>` (a vite dev server, `ERR_CONNECTION_REFUSED` on screen) fails the artifact; it also insists the hashed asset names in `dist\index.html` are inside the binary, so yesterday's UI cannot ship as today's |
-| `tools\smoke-release.ps1` | release exe starts, companion answers on `127.0.0.1`, `/v1/status` handshake, window is findable |
-| `tools\verify-artifact.ps1` | the sha256 of the exe + the git tip it came from, then step 0 (the row above) and the smoke and the checks below, so an artifact can be re-verified as a unit |
-| `tools\close-exit-test.ps1` | closing the window really exits; panic-tap hides and leaves the process alive; a second launch hands off to the running instance and reveals its window, leaving one process (D19) |
-| `tools\panic-tap-test.ps1` | tap hides the window, tap again brings it back, jobs stop |
+| `tools\smoke-release.ps1` | release exe starts, companion answers on `127.0.0.1`, `/v1/status` handshake, window is findable; exits non-zero when the handshake fails, and refuses to call itself OK unless the handshake reports the vault **locked** (a smoke run must not be able to read library content). `-Exe` chooses the build; it exits `4` (not measured) while a GoonFlow instance it did not start is running, because it stops its process by image name |
+| `tools\verify-artifact.ps1` | the sha256 of the exe + the git tip it came from, then step 0 (the row above) and the smoke and the checks below, so an artifact can be re-verified as a unit. Reports **one line per check in three states** - `PASS`, `FAIL`, `NOT MEASURED` - and ends `checks: N passed, M failed, K not measured`; exit 0 all passed, 1 something failed, 4 nothing failed but something was not measured. A skipped half is a result, not a green section (step 3 used to print "no flow.cfg - skipping the API part" and go green). Step 4 compares the exe against `tools\last-exe-sha.txt` and re-derives the per-asset digests in `tools\last-build-assets.txt` (it does **not** open the exe, so it says what the tree hashes to, not what is inside the binary), and step 4c refuses to call a sha re-derivable while any tracked working copy disagrees with its blob (#80) |
+| `tools\close-exit-test.ps1` | closing the window really exits; panic-tap hides and leaves the process alive; a second launch hands off to the running instance and reveals its window, leaving one process (D19). Each question gets `pass` / `fail` / `not measured` and the script's exit code carries it; it will not run while a GoonFlow instance it did not start is up, because it stops every instance at the end |
+| `tools\panic-tap-test.ps1` | tap hides the window, tap again brings it back, jobs stop. `-Exe` picks the artifact under test (verify-artifact points it at the scratch copy, which is what its step-3 heading always claimed); no titled window is `not measured`, not a pass, and it refuses to tap the global panic key into a session it did not open |
 | `tools\panic-hold-test.ps1` | holding 3 s escalates to the crypto-erase path |
 | `tools\panic-stale-test.ps1` | a stale erase marker from an old run does not fire (and the watcher really notices a fresh one) |
 | `tools\window-probe.ps1` | enumerates every window a running instance owns, with styles + pixel proof — how the 16×16 hand-off window was shown to paint nothing |
