@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     /// Not automated — needs a real video file. Run by hand against any mp4:
-    /// `GOON_FF_PATH=D:\some.mp4 cargo test -p goonflow-desktop --lib -- --ignored --nocapture ff_live`
+    /// `GOON_FF_PATH=D:\example\clip.mp4 cargo test -p goonflow-desktop --lib -- --ignored --nocapture ff_live`
     ///
     /// Missing input here means **skip**, not fail: unlike the f95 probes (where a
     /// silent skip is exactly how #46 hid for a release), nothing is being claimed

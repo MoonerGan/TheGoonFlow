@@ -422,7 +422,7 @@ mod tests {
             dead: false,
         };
         let list = [
-            src("local", "file:///D:/media/clip.mp4"),
+            src("local", "file:///D:/example/media/clip.mp4"),
             src(
                 "rule34",
                 "https://rule34.xxx/index.php?page=post&s=view&id=1",

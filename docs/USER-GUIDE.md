@@ -143,7 +143,7 @@ Paste a single link and it is identified, stored, and decorated where possible:
 |---|---|
 | a booru post page (gelbooru, rule34, e621) | post tracked, image + tags pulled in |
 | a direct file link (`…/6ce01.gif?9000001`) | file grabbed for images; **videos stay a link** |
-| `file:///D:/Media/clip.mp4` or `.png` | resolves as media: images are stored + thumbnailed, videos tracked by path |
+| `file:///D:/example/Media/clip.mp4` or `.png` | resolves as media: images are stored + thumbnailed, videos tracked by path |
 | e-hentai / exhentai gallery | title + cover (if the page isn't the IP-login gate) |
 | DLsite product, f95 thread | title, version, cover/engine tags |
 | a repack mirror (kimochi, otomi, ryuugames…) | tracked as a DLsite mirror — **off by default**, switch it on under *Sources* |
@@ -217,7 +217,7 @@ e-hentai, exhentai, DLsite, f95zone, the five repack mirrors and 4chan. A separa
 table folds mirror and CDN names into those rows (e926→e621, 4cdn/4channel→4chan) and
 also recognises `booru.allthefallen.moe`, which has no row to toggle yet.
 **Direct image/video file URLs** and **`file:///` links to media already on this machine**
-are media items, not errors - a bookmark to `file:///D:/Videos/clip.mp4` imports.
+are media items, not errors - a bookmark to `file:///D:/example/Videos/clip.mp4` imports.
 Being recognised is not being understood: only **gelbooru, rule34 and e621** have a
 metadata API wired, and any other booru is stored as a bare link with the reason in the
 report. Anything unrecognised is listed in the report rather than imported.

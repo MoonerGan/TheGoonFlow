@@ -953,17 +953,47 @@ tools/
       `fix one`, folder names like `ExampleGroup`, or the word "sample" in any script. That is
       the whole exemption, and it is a declared one: `FAKE_MARKERS` in the audit stays short so
       that a fixture has to *say* it is fake;
-    - a path the app genuinely uses (its own data dir, a probe's scratch folder) is exempt by
-      name, with the reason beside it, not by loosening the rule;
+    - a path the app genuinely uses (its own data dir, a probe's scratch folder, this checkout's
+      own tree, the release build output) is exempt by root, with the reason beside it — not by
+      loosening the rule. That list (`declared_root`) is kept as short as `FAKE_MARKERS` for the
+      same reason: an exemption list that grows is a rule quietly stopping;
+    - **the check does not stop at a username** (widened 2026-12-14, the day after the fix above,
+      on the same reasoning). A media file on a second drive — which is where a media library
+      actually lives — names the drive layout and the item with no username anywhere in it, and
+      before this the rule never even *collected* such a path: only a path containing a `Users`
+      folder was looked at, so the bracket test and the percent test could not run on it. A path
+      is now collected when it carries any tell-tale — a `Users` folder, a media file extension,
+      a `%XX` run, or a bracketed group tag. The scheme-less scan also requires the drive letter
+      to **stand alone** before its colon: read the last letter of `https` followed by `:/` as a
+      drive root and every CDN link in the repository comes back reported as a local path, and a
+      rule with that many false positives gets switched off rather than obeyed;
+    - one exemption was **removed rather than added**. The marker word `placeholder` was matching
+      the HTML attribute `placeholder=` on the clip box's own example line, so that line passed
+      the rule by accident and not because the fixture declared itself. Deleting the word left
+      the tree green with nothing flagged, which is the measurement that says the exemption was
+      never load-bearing; the example path now declares itself in the path instead;
+    - **a known hole, written down instead of smoothed over**: the fake-name exemption is
+      line-scoped, so a line carrying one declared fixture exempts every path on that line. One
+      run of the plant test put nine paths on one line and reported nine collected, none refused;
+      the same nine paths one per line refuse eight of them. So fixture files carry one path per
+      line, and a real path sharing a line with a declared fixture is a path this rule cannot
+      see — a limitation of a check that is not allowed to guess, not a strength to restate;
     - `fixture_urls_in_the_repo_are_never_real` prints **two** coverage lines for the two
       halves — `fixture audit: … content-shaped urls, … not obviously fake` and
       `local-path audit: … local path mentions, … not obviously fake` — and
       `the_audit_refuses_a_real_shaped_local_path` proves the second half can fail, built the
       same way as the url half: the real-shaped strings are assembled at run time, so this
-      check cannot itself carry the thing it is looking for. Measured 2026-12-14: 126 tracked
-      text files, 124 content-shaped urls, 0 not obviously fake; 81 local path mentions, 0 not
-      obviously fake; planting the five removed fixtures back into a tracked file takes the
-      second number to 9 and fails the test, and removing it returns it to 0.
+      check cannot itself carry the thing it is looking for. Measured 2026-12-14 with the
+      widening in: 126 tracked text files, 124 content-shaped urls, 0 not obviously fake; **70
+      local path mentions**, 0 not obviously fake. The first line is byte-for-byte the number
+      quoted before the widening; the second went *down* from 81 only because a `file:///` path
+      used to be collected twice — once by its scheme, once again as a bare drive path — while the
+      coverage grew to media files on any drive. Planting the removed fixtures back into a tracked
+      file, one path per line, fails the test (exit 101) with **8 refused of 9**: the ninth is a
+      media file on another drive under a folder called `example`, which passes because it declares
+      itself, and **3** of the 8 are no-username paths on a second, third and fourth drive — the
+      class this widening exists for, and the class the pushed rule never collected at all.
+      Removing the plant returns it to 70 mentions, 0 refused, exit 0.
 
     A real url belongs in an **untracked** file on the machine that uses it. A real local path
     belongs there too, and so does a real bookmark export.

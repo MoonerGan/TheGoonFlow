@@ -399,7 +399,6 @@ const FAKE_MARKERS: &[&str] = &[
     "some item",
     "test media",
     "dummy",
-    "placeholder",
     "path/to",
     "c:/path",
     "/tmp/",
@@ -439,13 +438,27 @@ fn local_paths_in(line: &str) -> Vec<String> {
         }
         rest = &from[path.len().max(1)..];
     }
-    // A bare drive-letter path with no scheme - a Windows root, then a `Users` folder - is the
-    // same disclosure wearing different clothes: it is what a real export looks like once the
-    // scheme is stripped, and it is how a doc or a note quotes one.
+    // A bare drive-letter path with no scheme - `X:\…` - is the same disclosure wearing
+    // different clothes: it is what a real export looks like once the scheme is stripped,
+    // and it is how a doc or a note quotes one. It is collected when it carries a
+    // tell-tale, which includes **any path under a `Users` folder, and any media file on
+    // any drive**: a library is not obliged to sit under a `Users` folder on the system
+    // drive, and a clip filed on a second drive names the drive layout and the item just as
+    // directly. That is why this half cannot stop at a username.
+    // The letter has to stand **alone** in front of the colon. Without that test the scan
+    // reads the end of a url scheme as a drive letter - the last letter of `https`, then
+    // `:/`, then the url's path - so every CDN link in the repository would come back
+    // reported as a local path, and a rule with that many false positives gets switched off
+    // rather than obeyed. The same test also keeps a `file:///` path out of this half: it is
+    // already collected once by its scheme, so it is not counted twice.
     let bytes = line.as_bytes();
     let mut i = 0usize;
     while i + 2 < bytes.len() {
-        let drive = (bytes[i] as char).is_ascii_alphabetic()
+        let standalone = i == 0
+            || (!(bytes[i - 1] as char).is_ascii_alphanumeric()
+                && !matches!(bytes[i - 1], b'/' | b'\\' | b'.' | b'%' | b'-' | b':'));
+        let drive = standalone
+            && (bytes[i] as char).is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && matches!(bytes[i + 2], b'\\' | b'/');
         if !drive {
@@ -459,7 +472,12 @@ fn local_paths_in(line: &str) -> Vec<String> {
             j += 1;
         }
         let path = &line[i..j];
-        if path.to_ascii_lowercase().contains("users") {
+        let flat = path.to_ascii_lowercase().replace('\\', "/");
+        if flat.contains("users")
+            || media_extension(&flat)
+            || flat.contains('[')
+            || percent_coded(&flat)
+        {
             out.push(path.to_string());
         }
         i = j;
@@ -467,47 +485,88 @@ fn local_paths_in(line: &str) -> Vec<String> {
     out
 }
 
+/// One of the extensions a media library is made of, at the end of the path.
+fn media_extension(flat: &str) -> bool {
+    [
+        ".mp4", ".mkv", ".webm", ".avi", ".mov", ".wmv", ".flv", ".png", ".jpg", ".jpeg", ".gif",
+        ".webp", ".avif",
+    ]
+    .iter()
+    .any(|e| flat.ends_with(e))
+}
+
+/// Any `%XX` run, which is what a real folder name looks like once something has to
+/// quote it. `substr` semantics on purpose: `t[..2]` is ASCII hex here by construction.
+fn percent_coded(flat: &str) -> bool {
+    flat.split('%')
+        .skip(1)
+        .any(|t| t.len() >= 2 && t[..2].bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Paths that declare themselves not somebody's library: build output, the repository's
+/// own checkout, the OS temp folder this application's probes write into, and the
+/// placeholder roots the test suite uses (`C:/no-such-dir/…`, `C:/dir/…`). Kept short for
+/// the same reason as `FAKE_MARKERS` - the burden is on the path to be obviously not a
+/// person's, and a long list here would be the rule quietly giving up.
+fn declared_root(flat: &str) -> bool {
+    [
+        "no-such-dir",
+        "does-not-exist",
+        "nonexistent",
+        "c:/dir/",
+        "appdata/local/temp",
+        "/temp/",
+        "/tmp/",
+        "/target/",
+        "c:/source/thegoonflow",
+        "program files",
+        "c:/path",
+        "path/to",
+    ]
+    .iter()
+    .any(|r| flat.contains(r))
+}
+
 /// True when a local path reads like a folder that exists on someone's disk rather than an
-/// invented fixture. Three tell-tales, in order of how much they give away:
+/// invented fixture. Four tell-tales, in order of how much they give away:
 ///
 /// 1. a user folder that is not one of the invented names - the username is the disclosure;
 /// 2. a percent-encoded name (`%20`, or any `%XX` run): real folder names are what get
-///    percent-encoded, an invented fixture normally just writes the space;
-/// 3. a bracketed group tag (`[Group]`) in a media path: the tag names a real release group
-///    and the file around it names a real item.
+///    percent-encoded, and an invented fixture normally just writes the space;
+/// 3. a **media file on any drive**: a clip filed on a second drive needs no username to say
+///    which item sits in whose library, which is why this rule cannot stop at a `Users` folder;
+/// 4. a bracketed group tag (`[Group]`): the tag names a real release group and whatever
+///    surrounds it names a real item.
 ///
-/// A line carrying a documented fake name passes all three, because the fixture has declared
-/// itself. That is the whole exemption, and it is why `FAKE_MARKERS` stays short on purpose.
+/// A path escapes in exactly two ways, both of which are a declaration rather than a
+/// judgement: the line carries a name from `FAKE_MARKERS`, or the path sits under a root in
+/// `declared_root` (an invented user folder, build output, this checkout's own tree, the
+/// temp folder the probes write into, `C:/no-such-dir`). Both lists are kept short on
+/// purpose: the burden is on the fixture to be obviously fake, and an exemption list that
+/// grows is a rule quietly stopping.
 fn names_someones_library(path: &str, line: &str) -> bool {
     let low_line = line.to_ascii_lowercase();
-    let p = path.to_ascii_lowercase();
-    let flat = p.replace("\\\\", "/").replace('\\', "/");
+    let flat = path
+        .to_ascii_lowercase()
+        .replace("\\\\", "/")
+        .replace('\\', "/");
+    if FAKE_MARKERS.iter().any(|m| low_line.contains(m)) || declared_root(&flat) {
+        return false;
+    }
     if flat.contains("users/") {
         let user = flat
             .split("users/")
             .nth(1)
             .and_then(|rest| rest.split('/').next())
             .unwrap_or("");
-        if !fake_user_folder(user) && !FAKE_MARKERS.iter().any(|m| low_line.contains(m)) {
-            return true;
-        }
+        // An invented user folder is the fixture declaring itself; anything else under a
+        // `Users` folder is somebody's account.
+        return !fake_user_folder(user);
     }
-    if FAKE_MARKERS.iter().any(|m| low_line.contains(m)) {
-        return false;
-    }
-    let encoded = flat
-        .split('%')
-        .skip(1)
-        .any(|t| t.len() >= 2 && t[..2].bytes().all(|b| b.is_ascii_hexdigit()));
-    if encoded {
+    if percent_coded(&flat) || media_extension(&flat) {
         return true;
     }
-    let is_media = [
-        ".mp4", ".mkv", ".webm", ".avi", ".mov", ".png", ".jpg", ".jpeg", ".gif", ".webp",
-    ]
-    .iter()
-    .any(|e| flat.ends_with(e));
-    is_media && flat.contains('[') && flat.contains(']')
+    flat.contains('[') && flat.contains(']')
 }
 
 /// The local-path half has to fail on the thing it exists for, or it is decoration.
@@ -537,6 +596,11 @@ fn the_audit_refuses_a_real_shaped_local_path() {
         // the same disclosure with the scheme stripped, which is how a bookmark import
         // leaves it in a note or a doc
         format!("{users_win}{user}\\Videos\\clip.mp4"),
+        // and the case a `Users`-only rule cannot see at all: a media file on another
+        // drive, with no username anywhere in it. The drive layout and the item name are
+        // still somebody's library.
+        String::from("file:") + "//" + "/D:/Videos/some-clip-name.mp4",
+        String::from("D:") + "\\" + "Media" + "\\" + "some-group-release-2025" + "\\" + "clip.mp4",
     ] {
         assert!(
             local_paths_in(&path).contains(&path),
@@ -560,6 +624,11 @@ fn the_audit_refuses_a_real_shaped_local_path() {
         "C:\\Users\\you\\Downloads\\bookmarks.html",
         "C:\\Users\\op\\build\\release\\GoonFlow.exe",
         "file:///tmp/goon-viewer-probe/media/pic.png",
+        // the declared roots: a fixture directory that announces it does not exist, the
+        // build output, and this checkout's own tree
+        "C:/no-such-dir/b-9000013.mp4",
+        "C:/dir/file.mp4",
+        "C:\\Source\\TheGoonFlow\\target\\release\\GoonFlow.exe",
     ] {
         assert!(
             !names_someones_library(path, path),

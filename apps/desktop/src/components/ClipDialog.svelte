@@ -45,7 +45,7 @@
       f95 threads, and <code>file:///</code> links to media on this machine.</p>
     <textarea
       class="clip-box"
-      placeholder="https://… or file:///D:/Media/clip.mp4"
+      placeholder="https://… or file:///D:/example/Media/clip.mp4"
       bind:value={text}
       onkeydown={(e) => {
         if (e.key === "Enter" && !e.shiftKey) {

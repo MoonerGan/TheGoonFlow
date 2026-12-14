@@ -2888,7 +2888,7 @@ mod tests {
             &conn,
             "i_local_only",
             "local",
-            "file:///D:/fixture/a.png",
+            "file:///D:/example/fixture/a.png",
             None,
             None,
         )
@@ -2897,7 +2897,7 @@ mod tests {
             &conn,
             "i_both_sites",
             "local",
-            "file:///D:/fixture/b.png",
+            "file:///D:/example/fixture/b.png",
             None,
             None,
         )
@@ -2915,7 +2915,7 @@ mod tests {
             &conn,
             "i_diskonly",
             "local",
-            "file:///D:/fixture/d.png",
+            "file:///D:/example/fixture/d.png",
             None,
             None,
         )

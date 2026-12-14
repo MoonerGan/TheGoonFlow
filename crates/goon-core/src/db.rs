@@ -3456,7 +3456,7 @@ mod tests {
             )
         );
         assert!(
-            set_item_extension_tag(&conn, "m1", r"file:///D:/video/clip.mp4")
+            set_item_extension_tag(&conn, "m1", r"file:///D:/example/video/clip.mp4")
                 .unwrap()
                 .is_some(),
             "a file path names its own file type"
@@ -3741,7 +3741,15 @@ mod tests {
             None,
         )
         .unwrap();
-        insert_source(&conn, "m_local", "local", "file:///D:/img.png", None, None).unwrap();
+        insert_source(
+            &conn,
+            "m_local",
+            "local",
+            "file:///D:/example/img.png",
+            None,
+            None,
+        )
+        .unwrap();
         add_item_tag(&conn, "g_both", "renpy", TYPE_CONTENT).unwrap();
 
         let plan_for = |text: &str, scope: Scope| -> Plan {
@@ -4292,7 +4300,7 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO sources (item_id, site, url) VALUES ('g2','dlsite','https://www.dlsite.com/maniax/work/=/product_id/RJ1.html')", []).unwrap();
         conn.execute(
-            "INSERT INTO sources (item_id, site, url) VALUES ('p1','local','file:///D:/img.jpg')",
+            "INSERT INTO sources (item_id, site, url) VALUES ('p1','local','file:///D:/example/img.jpg')",
             [],
         )
         .unwrap();
@@ -4473,7 +4481,7 @@ mod tests {
             ("q_small", "ehentai", "https://eh.example/fixture/2"),
             ("q_unprobed", "gelbooru", "https://gb.example/fixture/3"),
             ("q_video", "gelbooru", "https://gb.example/fixture/4"),
-            ("q_disk", "local", "file:///D:/fixture/q_disk.png"),
+            ("q_disk", "local", "file:///D:/example/fixture/q_disk.png"),
             ("q_game", "f95", "https://f95.example/fixture/5"),
         ] {
             insert_source(&conn, id, site, url, None, None).unwrap();

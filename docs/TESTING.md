@@ -455,23 +455,45 @@ the board's *In review* column is the current list.
       in a `#[cfg(test)]` array in `ingest.rs`, two in a bookmark-HTML string in `bookmarks.rs`
       — and the url scan never saw them, because a local path has no host and no id token and
       the scan only looked at `http`. The folder names *are* the identifiers, which is why a
-      real one discloses more than a url does. So the one test in `audit.rs` now scans local
-      paths too (a `file:///` path, or a scheme-less drive-letter path under a `Users` folder),
-      flags any whose user folder is not one of the invented names, or that carry a
-      percent-encoded name or a bracketed group tag without a declared fake name on the line,
-      and prints its own coverage line beside the url one.
-      `the_audit_refuses_a_real_shaped_local_path` keeps it honest, assembling its real-shaped
-      strings at run time so the check cannot ship the thing it hunts. Measured on this tree at
-      the fix: `fixture audit: 126 tracked text files, 124 content-shaped urls, 0 not obviously
-      fake` and `local-path audit: 81 local path mentions, 0 not obviously fake`; the five
-      removed fixtures planted back into a tracked file move the second number to **9** and fail
-      the test (exit 101), and removing them returns it to 0. The fixtures themselves keep every
-      shape their tests assert on — drive letter, `%20` nesting, a bracketed group with an
-      apostrophe, percent-encoded CJK (`サンプル` / `例の動画`: "sample" and "example video") —
-      under a user folder called `example`. **Still open, and not a measurement:** the strings
-      are fixed at the tip only. The old ones remain in roughly ten pushed commits of this
-      public repository's history, which a force-push and a GitHub cache flush would be needed
-      to remove; that is recorded as an operator decision rather than done from here.
+real one discloses more than a url does. So the one test in `audit.rs` scans local paths too,
+**and the day it landed that half was widened once more**: it collects a `file:///` path and any
+scheme-less drive path that carries a tell-tale - a `Users` folder, a media file extension, a
+`%XX` run, or a bracketed group tag. That is how a clip filed on a **second drive** gets seen at
+all: a `Users`-only scan never collected one, so the bracket and percent tests could not run on
+it however many tests ran. The scheme-less scan also requires the drive letter to stand alone
+before its colon, or the last letter of `https` plus `:/` reads as a drive root and every CDN
+link in the repository comes back reported as a local path. A fixture escapes in two declared
+ways only: a name from `FAKE_MARKERS` on the line, or a root from `declared_root` (an invented
+user folder, the build output, this checkout's own tree, the probes' temp folder, a
+`no-such-dir`). One exemption word was **dropped** the same day: `placeholder` was matching the
+HTML attribute `placeholder=` on the clip box's own example line, so that line passed by
+accident rather than because the fixture declared itself, and deleting the word left the tree
+green with nothing flagged - the measurement that says the exemption was never load-bearing. The
+example the clip box shows and the one the user guide quotes are the same string, and both carry
+an `example` folder in the path now. The fake-name exemption is **line-scoped**, so one declared
+fixture exempts every path on its line: that is why the plant below is planted one path per
+line, and it is a limitation of a check that is not allowed to guess, not a strength.
+`the_audit_refuses_a_real_shaped_local_path` keeps it honest, assembling its real-shaped strings
+at run time so the check cannot ship the thing it hunts. Measured on this tree with the widening
+in: `fixture audit: 126 tracked text files, 124 content-shaped urls, 0 not obviously fake` and
+`local-path audit: 70 local path mentions, 0 not obviously fake`. The first line is the unchanged
+number; the second went **down** from 81 because a `file:///` path used to be collected twice -
+once by its scheme, once again as a bare drive path - while the coverage grew to media files on
+any drive. Nine real-shaped paths planted into a tracked file, **one per line**, refuse **8** of
+them and fail the test (exit 101). Three of the eight are no-username paths on a second, third
+and fourth drive - the class the widening was written for, and the class the pushed rule never
+collected at all - and the ninth planted path, a media file on another drive under a folder
+called `example`, passes because it declares itself. Removing the plant returns it to 70
+mentions, 0 refused, exit 0. The fixtures keep every shape their tests assert on - drive letter,
+`%20` nesting, a bracketed group with an apostrophe, percent-encoded CJK (`サンプル` / `例の動画`:
+"sample" and "example video") - under a user folder called `example`, and the twelve media paths
+on a bare drive (`ingest`, `db`, `query`, `video`, `videothumb`, the clip box, the user guide)
+now carry an `example` folder for the same reason. **Still open:** only the tip is fixed.
+Measured 2026-12-14 per path, not estimated: the removed strings are 2 commits deep in
+`origin/main` and 1 commit deep in each of the two stale feature branches - both fully merged (0
+commits ahead of `main`), yet both still **serving the old file contents at their own tips**,
+which is where a casual reader finds them first - and the repository has 0 forks, 0 watchers.
+Rewriting `main`'s history is a separate operator decision, recorded on #84 with its costs.
 
    40. **Schema v10: an old vault upgrades without losing one tag** (#76 stage
       S1). Unlock a field-test vault made before this change: the grid holds the
