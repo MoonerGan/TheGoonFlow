@@ -1,12 +1,25 @@
 //! #16: first-frame thumbnails for videos.
 //!
 //! The decoder decision (DESIGN D18): no vendored FFmpeg and no pure-Rust
-//! decoder gamble. Windows itself ships decoders for everything this library
-//! meets (H.264/HEVC MP4, VP8/VP9 WebM), so we ask the Shell's thumbnail
-//! provider (Media Foundation) — the exact path Explorer uses — and copy the
-//! returned bitmap into RGBA. Best effort: no codec, no thumbnail; the item
-//! still stores and plays. Remote/vault videos get written to a temp file
-//! first (the Shell handler takes a path).
+//! decoder gamble. We ask the Shell's thumbnail provider (Media Foundation) —
+//! the exact path Explorer uses — and copy the returned bitmap into RGBA. Best
+//! effort: no frame, no thumbnail; the item still stores and plays.
+//!
+//! What this file used to assert — "Windows itself ships decoders for everything
+//! this library meets (H.264/HEVC MP4, VP8/VP9 WebM)" — was never measured, and
+//! the sentence built on it ("Windows has no codec for that format") shipped as
+//! a toast about a file nobody had probed. #74 is the measurement. Measured on
+//! 2026-12-20 by `first_frame_matrix` below, in this code path, on fixtures this
+//! test writes itself: a synthetic uncompressed-RGB AVI, the same file cut at
+//! 40 %, a `ftyp`-only mp4, an empty file, and an HTML page named `.mp4`.
+//! HEVC, VP8/VP9 and AV1 are **not measured** — this machine has no encoder, and
+//! a container cannot be written from bytes without one; `GOON_FF_DIR` takes a
+//! folder of real files and measures them the same way.
+//!
+//! Remote/vault videos are spilled to a temp file first (the handler takes a
+//! path), which is decrypted bytes on disk: an invariant hole #74 owns and has
+//! not closed. `video.rs::first_frame_for` removes the file on every path, and
+//! `the_temp_spill_is_gone_whether_or_not_a_frame_came_back` pins that.
 
 /// RGBA pixels of the first frame, row order top-down.
 pub struct Frame {
@@ -154,6 +167,304 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// Scratch this test made and nothing else, removed when the test ends —
+    /// including when it panics (#83 is about leaving 2 871 scratch folders
+    /// behind, so a fixture builder that cannot clean up after itself is the bug).
+    /// `GOON_FF_KEEP=1` keeps it and prints where, which is how a fixture written
+    /// here can be handed to another reader (Windows Media Player, Explorer, a
+    /// developer tool) to check what this test measured.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if std::env::var("GOON_FF_KEEP").is_ok_and(|v| v == "1") {
+                println!("kept: {}", self.0.display());
+                return;
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(tag: &str) -> Scratch {
+        let d = std::env::temp_dir().join(format!("goon-ff-mtx-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Scratch(d)
+    }
+
+    /// A RIFF chunk: tag, **unpadded** length, data, then a pad byte when the data
+    /// length is odd (the size field must not count the pad, or the reader stops).
+    fn chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = tag.to_vec();
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn list(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut inner = kind.to_vec();
+        inner.extend_from_slice(data);
+        chunk(b"LIST", &inner)
+    }
+
+    fn u32le(v: u32) -> Vec<u8> {
+        v.to_le_bytes().to_vec()
+    }
+
+    /// An uncompressed-RGB AVI, two frames, written from bytes: no encoder, no
+    /// codec, nothing from anyone's library. 64x48 RGB24 is 9 216 B a frame, and
+    /// 64*3 is already a multiple of 4, so no rows need padding.
+    ///
+    /// This is the matrix's **positive control**: raw RGB in an AVI needs no
+    /// decoder at all, so if the Shell gives nothing back for *this*, the claim on
+    /// this card is about the handler, not about exotic codecs.
+    fn avi(w: u32, h: u32, frames: u32) -> Vec<u8> {
+        let stride = ((w * 3 + 3) / 4) * 4;
+        let frame_len = (stride * h) as usize;
+
+        let mut movi = Vec::new();
+        let mut index = Vec::new();
+        for i in 0..frames {
+            let mut px = Vec::with_capacity(frame_len);
+            for y in 0..h {
+                for x in 0..w {
+                    px.push(((x * 3 + i * 40) % 256) as u8);
+                    px.push((y * 5) as u8);
+                    px.push(128);
+                }
+                for _ in (w * 3)..stride {
+                    px.push(0);
+                }
+            }
+            // Index offsets count from the 'movi' fourcc, so the first chunk's
+            // header sits at 4.
+            let off = 4 + movi.len() as u32;
+            movi.extend_from_slice(b"00db");
+            movi.extend_from_slice(&u32le(frame_len as u32));
+            movi.extend_from_slice(&px);
+            index.extend_from_slice(&u32le(off));
+            index.extend_from_slice(&u32le(frame_len as u32));
+            index.extend_from_slice(&0x10u32.to_le_bytes()); // AVIIF_KEYFRAME
+            index.extend_from_slice(&i.to_le_bytes());
+        }
+
+        let mut avih = Vec::new();
+        avih.extend_from_slice(&33_333u32.to_le_bytes()); // microsec per frame
+        avih.extend_from_slice(&0u32.to_le_bytes()); // max bytes/sec: unknown
+        avih.extend_from_slice(&0u32.to_le_bytes()); // padding granularity
+        avih.extend_from_slice(&0x10u32.to_le_bytes()); // AVIF_HASINDEX
+        avih.extend_from_slice(&frames.to_le_bytes());
+        avih.extend_from_slice(&0u32.to_le_bytes()); // initial frames
+        avih.extend_from_slice(&1u32.to_le_bytes()); // streams
+        avih.extend_from_slice(&u32le(frame_len as u32)); // suggested buffer
+        avih.extend_from_slice(&w.to_le_bytes());
+        avih.extend_from_slice(&h.to_le_bytes());
+        avih.extend_from_slice(&[0u8; 16]); // reserved
+
+        let mut strh = Vec::new();
+        strh.extend_from_slice(b"vids");
+        strh.extend_from_slice(&[0u8; 4]); // no handler: raw RGB
+        strh.extend_from_slice(&0u32.to_le_bytes()); // flags
+        strh.extend_from_slice(&[0u8; 4]); // priority + language
+        strh.extend_from_slice(&0u32.to_le_bytes()); // initial frames
+        strh.extend_from_slice(&1u32.to_le_bytes()); // scale
+        strh.extend_from_slice(&30u32.to_le_bytes()); // rate -> 30 fps
+        strh.extend_from_slice(&0u32.to_le_bytes()); // start
+        strh.extend_from_slice(&frames.to_le_bytes()); // length
+        strh.extend_from_slice(&u32le(frame_len as u32)); // suggested buffer
+        strh.extend_from_slice(&u32::MAX.to_le_bytes()); // quality: don't care
+        strh.extend_from_slice(&1u32.to_le_bytes()); // sample granularity
+        strh.extend_from_slice(&[0u8; 4]); // rcFrame left, top (i16 pairs)
+        strh.extend_from_slice(&(w as u16).to_le_bytes());
+        strh.extend_from_slice(&(h as u16).to_le_bytes());
+
+        let mut strf = Vec::new(); // BITMAPINFOHEADER, 40 bytes, BI_RGB
+        strf.extend_from_slice(&40u32.to_le_bytes());
+        strf.extend_from_slice(&w.to_le_bytes());
+        strf.extend_from_slice(&(h as i32).to_le_bytes()); // positive = bottom-up
+        strf.extend_from_slice(&1u16.to_le_bytes()); // planes
+        strf.extend_from_slice(&24u16.to_le_bytes()); // bit count
+        strf.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        strf.extend_from_slice(&u32le(frame_len as u32));
+        strf.extend_from_slice(&[0u8; 16]); // pel/metre, colours used, colours important
+
+        let strl = list(
+            b"strl",
+            &[chunk(b"strh", &strh), chunk(b"strf", &strf)].concat(),
+        );
+        let hdrl = list(b"hdrl", &[chunk(b"avih", &avih), strl].concat());
+        let movi = list(b"movi", &movi);
+        let idx1 = chunk(b"idx1", &index);
+        let body = [
+            &b"AVI "[..],
+            hdrl.as_slice(),
+            movi.as_slice(),
+            idx1.as_slice(),
+        ]
+        .concat();
+        chunk(b"RIFF", &body)
+    }
+
+    /// A `ftyp` box and nothing after it: the shape the store path's own fixtures
+    /// use, and a real shape from an interrupted download.
+    fn ftyp_only() -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&20u32.to_le_bytes());
+        v.extend_from_slice(b"ftyp");
+        v.extend_from_slice(b"isom");
+        v.extend_from_slice(&0u32.to_le_bytes()); // minor version
+        v.extend_from_slice(b"isom"); // compatible brand
+        v
+    }
+
+    const HTML: &[u8] = b"<!doctype html><html><title>Verify you are human</title></html>";
+
+    /// What the handler said about one file, timed. Never a panic: the Shell
+    /// handler is handed whatever bytes a host answered with, and a thumbnail
+    /// cannot be allowed to take the app down (#74's "never panic on a bad file").
+    fn probe(file: &std::path::Path) -> (String, u128) {
+        let bytes = std::fs::read(file).unwrap_or_default();
+        let sniff = goon_core::media::detect_video_mime(&bytes)
+            .map(|m| m.replacen("video/", "", 1))
+            .unwrap_or_else(|| "not a video".into());
+        let t = std::time::Instant::now();
+        let verdict = match first_frame(file) {
+            Some(f) => format!("frame {}x{}", f.width, f.height),
+            None => "no frame".into(),
+        };
+        (format!("{sniff} · {verdict}"), t.elapsed().as_millis())
+    }
+
+    /// The junk rows, run every time the suite runs: whatever the codecs on a
+    /// machine are, bytes that hold no video must not produce a frame and must not
+    /// take the process down. Cheap (four handler calls) and it does not depend on
+    /// which decoders this Windows happens to have.
+    #[test]
+    fn junk_never_becomes_a_frame_and_never_panics() {
+        let s = scratch("junk");
+        let cases: [(&str, Vec<u8>); 4] = [
+            ("empty.mp4", Vec::new()),
+            ("header-only.mp4", ftyp_only()),
+            ("interstitial.mp4", HTML.to_vec()),
+            ("random.mp4", (0..512u32).map(|i| (i * 37) as u8).collect()),
+        ];
+        for (name, bytes) in cases {
+            let p = s.0.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            let (said, ms) = probe(&p);
+            println!("{name:<18} {said}  {ms} ms");
+            assert!(
+                said.ends_with("no frame"),
+                "{name}: expected no frame, got {said}"
+            );
+        }
+    }
+
+    /// #74 step 2: the format matrix, run by hand.
+    ///
+    /// `GOON_FF_DIR=<folder> cargo test -p goonflow-desktop --lib -- --ignored
+    ///  --nocapture first_frame_matrix`
+    ///
+    /// Rows fall into two groups and the run prints them in that order. The
+    /// **synthetic** rows are fixtures this test writes from bytes, so they need
+    /// no encoder and carry nothing from anyone's library; they are the ones that
+    /// can be re-run on any machine. The **supplied** rows are whatever files
+    /// `GOON_FF_DIR` holds — that is how HEVC, VP8/VP9 and AV1 get measured,
+    /// because none of them can be written from bytes without an encoder, and this
+    /// machine has none. A codec row that was not supplied prints as not measured;
+    /// it does not print as passing, and it does not print as failing either.
+    #[test]
+    #[ignore]
+    fn first_frame_matrix() {
+        let s = scratch("matrix");
+        let full = avi(64, 48, 2);
+        println!(
+            "\n--- the app's own path: videothumb::first_frame, Shell thumbnail provider, 360 px ---"
+        );
+
+        let mut rows = Vec::new();
+        for (name, bytes) in [
+            ("synth-avi-rgb24.avi", full.clone()),
+            (
+                "truncated-40pct.avi",
+                full[..(full.len() as f64 * 0.4) as usize].to_vec(),
+            ),
+            ("header-only.mp4", ftyp_only()),
+            ("empty.mp4", Vec::new()),
+            ("interstitial-as-mp4.mp4", HTML.to_vec()),
+        ] {
+            let p = s.0.join(name);
+            std::fs::write(&p, &bytes).unwrap();
+            rows.push((name.to_string(), p, bytes.len()));
+        }
+        if let Some(dir) = std::env::var("GOON_FF_DIR").ok().filter(|d| !d.is_empty()) {
+            let mut read = match std::fs::read_dir(&dir) {
+                Ok(rd) => rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file())
+                    .collect::<Vec<_>>(),
+                Err(e) => {
+                    println!("GOON_FF_DIR={dir} could not be read: {e}");
+                    Vec::new()
+                }
+            };
+            read.sort();
+            for p in read {
+                let len = std::fs::metadata(&p).map(|m| m.len() as usize).unwrap_or(0);
+                rows.push((
+                    p.file_name().unwrap_or_default().to_string_lossy().into(),
+                    p,
+                    len,
+                ));
+            }
+        }
+
+        let mut no_frames = 0;
+        for (name, p, len) in &rows {
+            let (said, ms) = probe(p);
+            println!("{name:<26} {len:>10} B  {said:<28} {ms:>6} ms");
+            if said.ends_with("no frame") {
+                no_frames += 1;
+            }
+            // A handler that hangs on a cut file is the failure mode the card
+            // worries about; 30 s is far above the ~50 ms the healthy rows take.
+            assert!(ms < 30_000, "{name} took {ms} ms in the thumbnail handler");
+        }
+        println!(
+            "rows {} · no frame {} · frame {}",
+            rows.len(),
+            no_frames,
+            rows.len() - no_frames
+        );
+        println!(
+            "not measured: hevc/h265, vp8, vp9, av1 — this machine has no encoder, and \
+             those containers cannot be written from bytes. Put real files in GOON_FF_DIR \
+             and re-run to measure them."
+        );
+
+        // The rows that must hold on any machine, whatever codecs it has.
+        let said = probe(&s.0.join("interstitial-as-mp4.mp4")).0;
+        assert!(
+            said.ends_with("no frame"),
+            "an HTML page gave a frame: {said}"
+        );
+        let said = probe(&s.0.join("empty.mp4")).0;
+        assert!(
+            said.ends_with("no frame"),
+            "an empty file gave a frame: {said}"
+        );
+        let said = probe(&s.0.join("truncated-40pct.avi")).0;
+        assert!(
+            said.ends_with("no frame") || said.starts_with("video/x-msvideo"),
+            "a cut AVI sniffed wrong: {said}"
+        );
+    }
 
     /// Not automated — needs a real video file. Run by hand against any mp4:
     /// `GOON_FF_PATH=D:\example\clip.mp4 cargo test -p goonflow-desktop --lib -- --ignored --nocapture ff_live`

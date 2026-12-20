@@ -331,13 +331,69 @@ fn finish_store(
                 report.thumb_added = media::set_thumbnail(&o.conn, item_id, &t);
             }
         } else {
-            report.note = Some(
-                "stored, but no first-frame thumbnail — Windows has no codec for that format"
-                    .into(),
-            );
+            // #74: this sentence used to name a cause nobody had measured ("Windows
+            // has no codec for that format"), shipped as a toast about a file nobody
+            // had probed. What was actually observed is one thing: the Shell's
+            // thumbnail handler gave back no bitmap. That covers a missing decoder, a
+            // decoder that refused this file, and a handler that is not installed at
+            // all, and this code cannot tell those apart. So the note says what
+            // happened and adds the one fact that *is* known about the bytes: what
+            // they sniff as. The matrix that would let the note name a format is
+            // `videothumb::first_frame_matrix`.
+            let kind = media::detect_video_mime(bytes)
+                .map(|m| format!("this {}", m.trim_start_matches("video/")))
+                .unwrap_or_else(|| "these bytes".into());
+            report.note = Some(format!(
+                "stored, but no first-frame thumbnail — Windows gave no frame for {kind}"
+            ));
         }
     }
     Ok(report)
+}
+
+/// The temp file the Shell's thumbnail handler needs, with its own teardown.
+///
+/// #74 owns this: the handler takes a *path*, so vault bytes have to reach the disk
+/// to get a tile — decrypted content in `%TEMP%`, which the invariant forbids and
+/// which stays open until the spill is replaced by a handler that reads a stream.
+/// What is guaranteed here, and pinned by a test, is that the file is gone again on
+/// every way out of the call: frame found, no frame, error, or panic.
+enum FrameSource {
+    /// A video that already exists as a file here. Read, never written, never removed.
+    Local(PathBuf),
+    /// Decrypted vault bytes, written so the handler can open them.
+    Spilled(PathBuf),
+}
+
+impl FrameSource {
+    fn spill(item_id: &str, bytes: &[u8], origin: &str) -> Option<FrameSource> {
+        let ext = origin
+            .rsplit('.')
+            .next()
+            .unwrap_or("mp4")
+            .split(['?', '/'])
+            .next()
+            .unwrap_or("mp4");
+        let tmp = std::env::temp_dir().join(format!("goon-ff-{item_id}.{ext}"));
+        std::fs::write(&tmp, bytes).ok()?;
+        Some(Self::Spilled(tmp))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        match self {
+            Self::Local(p) | Self::Spilled(p) => p,
+        }
+    }
+}
+
+impl Drop for FrameSource {
+    fn drop(&mut self) {
+        if let Self::Spilled(p) = self {
+            // Only the one file this call wrote, by its own name — never a sweep of
+            // `%TEMP%`, which is how #83 would turn into deleting someone else's run.
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// Locate a playable file for first-frame extraction: reuse the local source,
@@ -359,25 +415,12 @@ fn first_frame_for(
                 .filter(|p| p.is_file())
         })
     };
-    let path = match local {
-        Some(p) => p,
-        None => {
-            let ext = origin
-                .rsplit('.')
-                .next()
-                .unwrap_or("mp4")
-                .split(['?', '/'])
-                .next()
-                .unwrap_or("mp4");
-            let tmp = std::env::temp_dir().join(format!("goon-ff-{item_id}.{ext}"));
-            std::fs::write(&tmp, bytes).ok()?;
-            tmp
-        }
+    let src = match local {
+        Some(p) => FrameSource::Local(p),
+        None => FrameSource::spill(item_id, bytes, origin)?,
     };
-    let frame = crate::videothumb::first_frame(&path);
-    if path.starts_with(std::env::temp_dir()) {
-        let _ = std::fs::remove_file(&path);
-    }
+    let frame = crate::videothumb::first_frame(src.path());
+    drop(src);
     let f = frame?;
     media::make_thumbnail_from_rgba(&f.rgba, f.width, f.height)
 }
@@ -408,6 +451,44 @@ mod tests {
             "STORE_CAP is {} MiB and SQLite's positioned read stops at {} MiB",
             STORE_CAP / (1024 * 1024),
             goon_core::media::RANGE_ADDRESS_LIMIT / (1024 * 1024),
+        );
+    }
+
+    /// #74: the vault path writes decrypted bytes to `%TEMP%` because the Shell's
+    /// thumbnail handler takes a path. The card owns closing that hole; until it is
+    /// closed, what this pins is that the spill is the bytes it was given and that it
+    /// is gone again once the call is over — including the no-frame path, which is
+    /// the path a tile-less store takes.
+    #[test]
+    fn the_temp_spill_goes_back_the_way_it_came() {
+        let bytes = b"not a video at all, and nothing for a decoder to find".to_vec();
+        let src = FrameSource::spill("spill-pinned", &bytes, "clip.mp4")
+            .expect("the spill should reach the disk");
+        let p = src.path().to_path_buf();
+        assert!(
+            p.is_file(),
+            "the spill did not reach the disk: {}",
+            p.display()
+        );
+        assert!(
+            p.starts_with(std::env::temp_dir()),
+            "the spill escaped the temp folder: {}",
+            p.display()
+        );
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            bytes,
+            "the spilled bytes are not the bytes that were handed in"
+        );
+        assert!(
+            crate::videothumb::first_frame(&p).is_none(),
+            "bytes that are not a video produced a frame"
+        );
+        drop(src);
+        assert!(
+            !p.exists(),
+            "decrypted bytes outlived the call: {}",
+            p.display()
         );
     }
 

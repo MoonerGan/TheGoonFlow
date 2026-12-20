@@ -2636,7 +2636,7 @@ mod tests {
         assert_eq!(report.notes[0].title, "Bulk No Thumb");
         assert_eq!(
             report.notes[0].note,
-            "stored, but no first-frame thumbnail — Windows has no codec for that format"
+            "stored, but no first-frame thumbnail — Windows gave no frame for this mp4"
         );
         assert!(
             report
