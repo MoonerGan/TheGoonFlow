@@ -85,7 +85,7 @@ pub const KNOWN_SITES: &[(&str, &str)] = &[
 // ---------- host → site ----------
 
 /// Host-suffix → canonical site name, so CDN subdomains and mirrors fold into
-/// the site the user knows (and can toggle under Sources). Order is irrelevant;
+/// the site the user knows (and can toggle under Settings). Order is irrelevant;
 /// longest suffix wins because matching is suffix-boundary aware.
 const HOST_SUFFIXES: &[(&str, &str)] = &[
     ("gelbooru.com", "gelbooru"),
@@ -1608,7 +1608,7 @@ async fn f95_thread(
     }
     m.note = Some(format!(
         "f95 lists {} attachment image(s) but none came through ({why}) — f95 gates its art \
-         behind a login: save your f95 cookie under Sources and re-fetch",
+         behind a login: save your f95 cookie under Settings and re-fetch",
         images.len()
     ));
     Ok(m)
@@ -2186,7 +2186,7 @@ pub async fn clip(state: &Core, url: String) -> Result<ClipReport, String> {
         let inner = state.inner.lock().unwrap();
         let conn = &inner.opened.as_ref().ok_or("vault is locked")?.conn;
         if !db::site_enabled(conn, &s.site, !is_mirror_site(&s.site)) {
-            return Err(format!("{} is disabled — enable it under Sources", s.site));
+            return Err(format!("{} is disabled — enable it under Settings", s.site));
         }
         (
             db::site_cookie(conn, &s.site),
@@ -2932,7 +2932,7 @@ pub async fn f95_search(
 ) -> Result<Vec<SearchHit>, String> {
     let Some(cookie) = cookie else {
         return Err(
-            "f95 search wants a login — save your f95 cookie under Sources, then search again"
+            "f95 search wants a login — save your f95 cookie under Settings, then search again"
                 .into(),
         );
     };
@@ -2951,7 +2951,7 @@ pub async fn f95_search(
     ) {
         // The cookie was sent and refused: a different fact from having none.
         return Err(
-            "f95 refused the saved cookie — re-copy it from a logged-in window and set it under Sources"
+            "f95 refused the saved cookie — re-copy it from a logged-in window and set it under Settings"
                 .into(),
         );
     }
@@ -3141,7 +3141,7 @@ pub async fn find_matches(state: &crate::Core, job: &JobHandle) -> Result<MatchR
             // f95's lane and then asked for a login it already knew was missing.
             match f95_cookie.as_deref() {
                 None => {
-                    let why = "f95: search skipped — no login cookie saved (Sources)".to_string();
+                    let why = "f95: search skipped — no login cookie saved (Settings)".to_string();
                     if !report.failures.contains(&why) {
                         // once per run: the same reason for 40 titles is noise, not news
                         report.failures.push(why);

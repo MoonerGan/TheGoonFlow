@@ -1299,7 +1299,7 @@ fn get_item(
 // result set (`db::top_tags_matching`) instead of the whole library.
 
 /// Which site spells this tag, as a `tags.site` row. Any site GoonFlow can talk
-/// to is allowed (the same list the Sources panel and `known_sites` show, `local`
+/// to is allowed (the same list the Settings panel and `known_sites` show, `local`
 /// included); anything else is refused rather than stored, because a made-up site
 /// string becomes a `tags.site` row that `source:` can never match (invariant 10,
 /// invariant 21). An empty or absent value keeps today's meaning: a tag whose
@@ -2335,7 +2335,7 @@ fn add_source(
         let opened = inner.opened.as_ref().ok_or("vault is locked")?;
         let default_on = !ingest::is_mirror_site(&cls.site);
         if !goon_core::db::site_enabled(&opened.conn, &cls.site, default_on) {
-            return Err(format!("{} is switched off under Sources", cls.site));
+            return Err(format!("{} is switched off under Settings", cls.site));
         }
     }
     let mut inner = state.inner.lock().unwrap();

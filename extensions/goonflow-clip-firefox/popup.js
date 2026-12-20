@@ -91,7 +91,7 @@ async function sendCookie(port, token, site, cookie) {
 // nothing was stored.
 function verdict(code, v, login) {
   if (code === 401)
-    return ["bad", "Not paired: the app did not accept the token. It is fresh every time the app starts - re-copy port + token under Sources -> Browser pairing."];
+    return ["bad", "Not paired: the app did not accept the token. It is fresh every time the app starts - re-copy port + token under Settings -> Browser pairing."];
   if (code === 423)
     return ["bad", "The vault is locked, so the app could not store it. Unlock the app, then click again."];
   if (code === 400)
@@ -160,7 +160,7 @@ async function init() {
   }
 
   if (!port || !token) {
-    say(status, "bad", "Not paired yet: open the options page and paste the port + token from the app's Sources panel.");
+    say(status, "bad", "Not paired yet: open the options page and paste the port + token from the app's Settings panel.");
     clipBtn.disabled = true;
     cookieBtn.disabled = true;
     if (login) say(cookieStatus, "muted", "Pair the extension first: paste the app's port + token on the options page.");
@@ -179,7 +179,7 @@ async function init() {
       cookieBtn.disabled = true;
     }
   } catch {
-    say(status, "bad", `Nothing on port ${port} — is the desktop app running? Its port changes every launch; re-copy it under Sources → Browser pairing.`);
+    say(status, "bad", `Nothing on port ${port} — is the desktop app running? Its port changes every launch; re-copy it under Settings → Browser pairing.`);
     clipBtn.disabled = true;
     cookieBtn.disabled = true;
   }
@@ -224,7 +224,7 @@ async function init() {
       const [cls, text] = verdict(code, v, login);
       say(cookieStatus, cls, `${jar.count} cookie(s) from ${login.host}. ${text}`);
     } catch {
-      say(cookieStatus, "bad", `Nothing on port ${port} - is the desktop app running? Its port changes every launch; re-copy it under Sources -> Browser pairing.`);
+      say(cookieStatus, "bad", `Nothing on port ${port} - is the desktop app running? Its port changes every launch; re-copy it under Settings -> Browser pairing.`);
     }
     cookieBtn.disabled = false;
   };

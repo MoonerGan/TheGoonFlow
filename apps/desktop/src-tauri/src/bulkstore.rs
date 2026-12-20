@@ -169,7 +169,7 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
             title,
             refused(
                 "cookie",
-                "exhentai needs a login cookie — add it under Sources first",
+                "exhentai needs a login cookie — add it under Settings first",
             ),
         );
     }
@@ -3246,7 +3246,7 @@ mod tests {
             report
                 .notes
                 .iter()
-                .any(|n| n.contains("save your f95 cookie under Sources")),
+                .any(|n| n.contains("save your f95 cookie under Settings")),
             "the re-fetch names the login the fixture gates: {:?}",
             report.notes
         );

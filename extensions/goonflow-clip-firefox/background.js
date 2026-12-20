@@ -1,7 +1,7 @@
 // GoonFlow Clip — MV3 background worker (#19).
 //
 // One job: right-click → send a URL to the local GoonFlow companion API
-// (http://127.0.0.1:<port>/api/clip, bearer token from the app's Sources
+// (http://127.0.0.1:<port>/api/clip, bearer token from the app's Settings
 // panel). Every network call this extension makes goes to that loopback API
 // — no analytics, no remote fetching, nothing behind your back. The manifest
 // also names three https hosts (f95zone.to, e-hentai.org, exhentai.org) for one
@@ -66,7 +66,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       notify("GoonFlow could not clip", v.error || `http ${res.status} — is the vault unlocked?`);
     }
   } catch (e) {
-    notify("GoonFlow is not answering", "Start the desktop app (the companion port changes each launch — re-copy it under Sources).");
+    notify("GoonFlow is not answering", "Start the desktop app (the companion port changes each launch — re-copy it under Settings).");
   }
 });
 

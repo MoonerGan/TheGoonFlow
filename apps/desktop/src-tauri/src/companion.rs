@@ -2,7 +2,7 @@
 //!
 //! Binds 127.0.0.1 only, random port, bearer-token auth. `handshake` is the
 //! unauthenticated pairing probe (returns no secrets); everything else needs
-//! the session token shown in the app (Sources panel). #19 wired `/api/clip`
+//! the session token shown in the app (Settings panel). #19 wired `/api/clip`
 //! for real: it runs the *same* ingestion path as the in-app "+ Clip URL"
 //! button (classification, enrichment, vault lock discipline) through a
 //! shared [`Core`], so an extension clip appears in the activity strip and

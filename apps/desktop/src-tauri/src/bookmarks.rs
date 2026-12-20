@@ -241,7 +241,7 @@ pub async fn import_bookmarks(
                 if report.failures.len() < MAX_FAILURE_DETAILS {
                     report.failures.push(FailureDetail {
                         url: bm.url.clone(),
-                        reason: format!("{} is switched off under Sources", cls.site),
+                        reason: format!("{} is switched off under Settings", cls.site),
                     });
                 }
             }
