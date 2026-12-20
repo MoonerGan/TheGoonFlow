@@ -202,6 +202,28 @@ else {
   foreach ($l in @($statusOut | Select-Object -First 6)) { "  $l" }
 }
 
+# #80: can these bytes be attributed to a commit at all? The record used to hold a digest
+# and a timestamp, so "this exe is <tip>" was a sentence nobody could check afterwards.
+# A mismatch is NOT MEASURED rather than FAIL: it does not mean the artifact is wrong, it
+# means this run cannot say it is the current commit's build. A sign-off run therefore has
+# to be run-release + verify with nothing committed in between; anything else needs
+# tools\clean-tree-build.ps1, which builds the commit in a fresh tree and compares.
+$recTip = ''
+if (Test-Path $summary) {
+  $m = Select-String -Path $summary -Pattern '^git tip at build: ([0-9a-f]{7,40})' | Select-Object -First 1
+  if ($m) { $recTip = $m.Matches[0].Groups[1].Value }
+}
+$nowTip = "$(& $git -C C:\Source\TheGoonFlow rev-parse HEAD)".Trim()
+if ($recTip -eq '') {
+  Report 'step 4e the record names a commit' 'not-measured' "last-build-summary.txt has no 'git tip at build' line - these bytes belong to a folder, not to a commit"
+}
+elseif ($recTip -eq $nowTip) {
+  Report 'step 4e the record names a commit' 'pass' "built at $recTip and this tree is still at $recTip"
+}
+else {
+  Report 'step 4e the record names a commit' 'not-measured' "the record says these bytes came from $recTip, this tree is at $nowTip - whether those two commits build the same bytes is what tools\clean-tree-build.ps1 measures, not this run"
+}
+
 ""
 ChecksLine
 $code = ChecksExit

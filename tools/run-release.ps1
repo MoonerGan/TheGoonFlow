@@ -52,6 +52,18 @@ try {
     # to do with the commit it is labelled with. So build it, and fail rather than
     # build around an old one.
     $root = (Get-Location).Path
+
+    # #80: a sha has to be attributable to a commit, so the record names one. It used to
+    # hold only a digest and a timestamp, which meant "this exe is d78c51a" could never be
+    # checked afterwards. `git status` clean is NOT the condition - measured at dad7a3a,
+    # 31 of 120 tracked files had a working copy that was not their blob while status
+    # stayed clean - so the count of files that disagree with their blob is recorded too.
+    $git = 'C:\Program Files\Git\bin\git.exe'
+    $tip = "$(& $git -C $root rev-parse HEAD)".Trim()
+    if (-not $tip) { $tip = 'unknown' }
+    $stat = @(& $git -C $root status --porcelain -uall)
+    $notBlob = @(@(& $git -C $root ls-files --eol) | Where-Object { $_ -match ' w/(crlf|mixed)' })
+
     $dist = Join-Path $root 'apps\desktop\dist'
     $npm = Join-Path $env:ProgramFiles 'nodejs\npm.cmd'
     $feLog = "$PSScriptRoot\last-frontend-build.log"
@@ -138,6 +150,9 @@ try {
         "exe mtime: $($item.LastWriteTime)"
         "exe bytes: $($item.Length)"
         "exe sha256: $sha"
+        "git tip at build: $tip"
+        "git status clean at build: $(if ($stat.Count -eq 0) { 'yes' } else { "NO - $($stat.Count) change(s)" })"
+        "tracked files whose working copy is not their blob: $($notBlob.Count) (0 means the sha above can name commit $tip rather than only this folder)"
         "errors: $(@($lines | Select-String -Pattern '^error|^error\[').Count)"
         "warnings: $(@($lines | Select-String -Pattern '^warning:').Count)"
         "built-at: $(Get-Date -Format 's')"
