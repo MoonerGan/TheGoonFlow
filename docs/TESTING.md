@@ -130,6 +130,7 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
 | `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. Both call the shared guard above before they clear, fetch or kill anything, and both exit `4` when an instance they did not start is up: measured against `DBEE20A60273…E072` with a foreign scratch copy running, each printed `not measured: the probe refused before it started (exit 4)`, named that pid, and left it alive. The layout probe has since been re-run live on that same artifact — `VERDICT: all cases OK`, 3 cases, exit 0, 0 instances left. The real-material probe has **not** been re-run: it needs the gitignored link list plus two login cookies this machine does not have, so no result is quoted from it this round (item 54) |
 | `tools\webview-range-probe.js` | #79 step 2, measured in the shipping runtime: the **debug** exe in its own scratch folder, a loopback server the probe started itself, a fixture WAV it writes from bytes, and an `<audio>` element DevTools creates in the page. Three server manners — advertises `Accept-Ranges`, sends no header but honours `Range`, ignores `Range` — and per manner the requests, the statuses and the bytes the player cost. The measured facts are item 55; the probe's own verdict line is `all cases OK` / `N case(s) broken`, it calls the same `probe-guard.js` as the rows above, and it exits `4` when an instance it did not start is up |
+| `tools\clean-tree-build.ps1` | #80: does one commit build one exe? Exports HEAD with `git archive`, re-hashes every exported file against its own blob object, builds the UI and the workspace in that tree with its own `CARGO_TARGET_DIR`, and compares the frontend digest and the exe sha256 with the build `run-release.ps1` recorded. One line per question in the house's three states, `PASS` / `FAIL` / `NOT MEASURED`; exit 0 all measured questions held, 1 one did not, 4 something was not measured, 2 it refused (dirty tree, a release build holds the lock, no `node_modules` to build the UI with). It deletes the export and its target folder at the end, so it costs ~1-2 GB only while it runs (`-keep` leaves them) |
 
 Safety rules for this group:
 
@@ -1606,8 +1607,10 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         the grid tile stays missing`. The middle item is the control: `fetch_one` only writes
         those notes when the item has no tile yet (`ingest.rs:1835`), so a green here is not
         "everything is a note". `a_stored_video_with_no_first_frame_says_so_in_the_batch_report`
-        pins the video sentence — `stored, but no first-frame thumbnail — Windows has no codec
-        for that format` — against an `ftyp`-only mp4, which is a storable video with no frame.
+        pins the video sentence — `stored, but no first-frame thumbnail — Windows gave no
+        frame for this mp4` — against an `ftyp`-only mp4, which is a storable video with no
+        frame. The sentence used to read `… Windows has no codec for that format`, a cause
+        nothing had measured; #74 took it out (item 56 is what is measured now).
         Both assert `refused == 0` with `reasons` empty, and
         `a_host_error_becomes_a_tallied_category_and_keeps_its_sentence` now asserts the same
         from the other side: a note never enters the refusal tally, because a note is a hole
@@ -2264,6 +2267,64 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         a valid one cannot be written from bytes without an encoder, so the fixture is WAV and
         the element is `<audio>`; byte serving and seeking are the same mechanism, but this
         run measured the mechanism, not a codec.
+
+    56. **What the tile path actually knows about a video: `videothumb`'s matrix, and the
+        sentence the app is allowed to print** (#74). The toast that opened this card —
+        `Windows has no codec for that format` — was a cause, printed about a file nobody had
+        probed. What the code observes is one thing: `IThumbnailProvider::GetThumbnail`
+        returned no bitmap. Measured 2026-12-20 in the app's own path (`first_frame` →
+        `BHID_ThumbnailHandler` → `GetThumbnail(360)`), on fixtures the test writes from bytes
+        so they need no encoder and carry nothing from anyone's library —
+        `cargo test -p goonflow-desktop --lib -- --ignored --nocapture first_frame_matrix`,
+        exit 0, `GOON_FF_KEEP=1` keeps them for another reader:
+
+        | row | bytes | sniff | the handler said | cost |
+        |---|---|---|---|---|
+        | `synth-avi-rgb24.avi` (2 frames, 64x48 raw RGB) | 18 712 B | `video/x-msvideo` | **no frame** | 91 ms |
+        | the same AVI cut at 40 % | 7 484 B | `video/x-msvideo` | **no frame**, and it did not hang | 47 ms |
+        | `ftyp` box and nothing after it | 20 B | `video/mp4` | no frame | 13 ms |
+        | 0 bytes named `.mp4` | 0 B | not a video | no frame | 3 ms |
+        | an HTML page named `.mp4` | 63 B | not a video | no frame | 2 ms |
+
+        5 rows, 5 no-frame. The four junk rows are not ignored any more —
+        `junk_never_becomes_a_frame_and_never_panics` runs with the suite, because a thumbnail
+        path that hands the process down, or turns a web page into a tile, is a defect on
+        every machine whatever codecs it happens to have.
+
+        The note that replaced the cause-claim is pinned in **both** shapes it can take, and
+        the difference between them is a measured fact about sniffing, not about decoders: the
+        unit case stores a complete `ftyp isom` box, so its bytes parse and the sentence is
+        `stored, but no first-frame thumbnail — Windows gave no frame for this mp4`
+        (`a_stored_video_with_no_first_frame_says_so_in_the_batch_report`), while the live
+        bulk-store probe's loopback body is three 8-byte `ftyp` headers — a body the vault path
+        accepts and stores, whose brand bytes never parse — so the same rule answers
+        `… gave no frame for these bytes`, read off the DOM inside the answer's click.
+
+        **Why the AVI row is information and not a broken fixture:** Windows' own AVI property
+        reader parses that file — Explorer reports its frame height as `48` and its length as
+        `00:00:00` (2 frames at 30 fps), where the `ftyp`-only mp4 yields nothing in the same
+        columns — so the container is readable while the thumbnail handler still answers
+        nothing. Whether that is this Windows having no Media Foundation AVI source
+        (`C:\Windows\System32\mfavisrcsnk.dll` is absent; `mfmp4srcsnk.dll` is present) or the
+        handler refusing 2-frame files was **not measured**: Windows Media Player automation
+        never left `Connecting...` for either file, so it gave no independent verdict.
+
+        **Not measured, and printed as not measured by the same run:** HEVC/H.265, VP8, VP9
+        and AV1. Those containers cannot be written from bytes without an encoder, this machine
+        has none, and no video file exists anywhere on it to read (`C:\Windows` holds no
+        `.mp4`/`.wmv`/`.avi`/`.webm`). The matrix takes them from `GOON_FF_DIR=<folder>` and
+        measures them the same way as soon as such files are supplied; the card's own 2026-11-25
+        run is the only positive control that a real avc1 mp4 does get a frame
+        (275x360 RGBA) through this path on this machine.
+
+        **The spill, which the card owns and has not closed.** The handler takes a path, so a
+        vault video's decrypted bytes are written to `%TEMP%\goon-ff-<item>.<ext>` before a
+        tile can exist — the invariant hole stays open, and closing it needs a handler that
+        reads a stream. What is now guaranteed rather than hoped: `video::FrameSource` removes
+        the file on every way out (frame found, no frame, error, panic), and
+        `the_temp_spill_goes_back_the_way_it_came` pins that the spill holds the bytes it was
+        given, stays inside the temp folder, gives no frame for non-video bytes, and is gone
+        afterwards. `docs/DEVELOPMENT.md` invariant 42 is the rule this leaves behind.
 
 ## 4. House rules that prevent whole classes of damage
 

@@ -1400,6 +1400,24 @@ tools/
     the loopback `proxy_url` fixture is a plain HTTP proxy, so no route there can answer it), and
     the real host's own answer (`403` with `cf-mitigated: challenge`, measured 2026-11-14).
 
+42. **A message about a failure names what was observed, not a cause that was never
+    measured** (#74). `stored, but no first-frame thumbnail — Windows has no codec for that
+    format` shipped on a rule nobody checked: what the code sees is one thing, *the Shell's
+    thumbnail handler gave back no bitmap*, which covers a missing decoder, a decoder that
+    refused this file, and a handler that is not installed at all. The note now says that,
+    plus the one fact about the bytes that is measured — what they sniff as. Both variants are
+    pinned: the crate's unit case stores a complete `ftyp isom` box and answers
+    `… Windows gave no frame for this mp4`, while the live bulk-store probe's body is three
+    8-byte `ftyp` headers whose brand never parses, so it answers `… for these bytes`.
+    `videothumb::first_frame_matrix` is the check
+    under it, and it prints the codec rows (HEVC, VP8/VP9, AV1) as **not measured** rather
+    than guessing them, because writing those containers needs an encoder this machine does
+    not have. Saying less is what keeps the real question visible: the same card carries an
+    open invariant hole — the tile path writes decrypted vault bytes to `%TEMP%` because the
+    handler takes a path — and a confident cause is how a hole like that stays unasked about.
+    What is guaranteed today, and pinned by a test, is that the spill is removed again on
+    every way out of the call.
+
 ## 5. Testing
 
 ```powershell
@@ -1730,7 +1748,25 @@ inside it — and `verify-artifact.ps1` step 0 proves the result: the window mus
 with `custom-protocol` on (invariant 23 in §4) — otherwise the exe loads the dev URL and shows
 WebView2's "can't reach this page".
 
+**What a release sha is allowed to claim** (#80). A sha is a fact about bytes, and those
+bytes come from a commit *and* the folder that built them. `run-release.ps1` now records
+`git tip at build`, whether `git status` was clean, and how many tracked working copies are
+not their blobs, so the record says what it was built from instead of leaving that to
+memory; `verify-artifact.ps1` step 4c asks whether the working copies equal their blobs, 4d
+whether the tree is clean, and 4e whether the record's own tip is still the tree's tip. A
+sign-off therefore has to be run-release + verify with nothing committed in between: after a
+new commit, 4e says **not measured** rather than pretending. Whether one commit really builds
+one exe is a separate question and gets its own measurement —
+`tools\clean-tree-build.ps1` exports HEAD with `git archive` (blob bytes, so `.gitattributes`
+decides line endings, not the operator's editor), proves the export file-by-file against its
+blob objects, builds the UI and the workspace there with its own `CARGO_TARGET_DIR`, and
+answers three questions in the three states the house uses: is the embedded UI re-derivable
+from the commit, and is the exe byte-identical to the recorded one. Until that has run at a
+tip, a card may quote "the frontend digest" and "the exe that passed these checks"; it may
+not quote "this commit builds these bytes".
+
 Outputs:
+
 
 - `target/release/GoonFlow.exe` — the all-in-one executable (frontend +
   everything statically linked; only requirement is the WebView2 runtime,
