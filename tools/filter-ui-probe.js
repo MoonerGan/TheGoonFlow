@@ -159,7 +159,7 @@ function writePng(file, w, h) {
 
 /** Three stored pictures in three folders — `import_image_files` makes **one item per
  *  folder**, so one folder each is what gives three grid rows. Tags are then written on
- *  two of them and one stays bare, which is what the "no tags" preset has to find. Titles
+ *  two of them and one stays bare, which is what typing `-has:tags` has to find. Titles
  *  are deliberate: the folder name becomes the item title. */
 const FIXTURES = [
   { dir: 'summer-witch-big-breasts-anal', file: 'page-1.png', w: 900, h: 700 },
@@ -204,18 +204,37 @@ const SNAPSHOT = `const snap = () => {
   const box = document.querySelector('.query-box');
   const grid = document.querySelector('.grid');
   const chips = document.querySelector('.query-chips');
+  const sidebar = document.querySelector('.sidebar');
   const r = (el) => (el ? el.getBoundingClientRect() : null);
   const gridBox = r(grid);
-  const chipBox = r(chips);
+  const sidebarBox = r(sidebar);
+  const inNav = (el) => !!el && !!sidebar && sidebar.contains(el);
   const tiles = [...document.querySelectorAll('button.tile')].map(text);
   return {
     boxValue: box ? box.value : null,
     error: text(document.querySelector('.query-error')),
     conflict: text(document.querySelector('.query-conflict')),
-    presets: [...document.querySelectorAll('.query-presets .preset')].map((b) => ({
-      label: text(b),
-      on: /\\bon\\b/.test(b.className),
+    // #88: a job's or an action's answer is a toast, and its long reason is one click
+    // away. The label is what this file pins; the detail lines carry this machine's
+    // timings, so they are read here and masked in the report.
+    toasts: [...document.querySelectorAll('.toasts .toast')].map((b) => ({
+      label: text(b.querySelector('.toast-text')),
+      kind: b.className.replace(/^toast\\s*/, '') || 'info',
+      clickable: b.title === 'show details',
     })),
+    modal: (() => {
+      const m = document.querySelector('.toast-modal .modal');
+      return m
+        ? {
+            title: text(m.querySelector('h1')),
+            lines: [...m.querySelectorAll('.modal-detail li')].map(text),
+            actions: [...m.querySelectorAll('.modal-actions button')].map(text),
+          }
+        : null;
+    })(),
+    // #87: the presets are gone; a queue is typed, not clicked. Measured, so a preset
+    // creeping back is caught rather than assumed away.
+    presetMarkup: document.querySelectorAll('.query-presets').length,
     suggest: [...document.querySelectorAll('.query-suggest .suggest')].map((b) => text(b)),
     chipTerms: [...document.querySelectorAll('.query-chips .chip')].map((b) => text(b).replace(/×$/, '').trim()),
     count: text(document.querySelector('.query-count')),
@@ -245,20 +264,18 @@ const SNAPSHOT = `const snap = () => {
       label: text(r.querySelector('.activity-label strong')),
       stop: !!r.querySelector('button.danger'),
     })),
-    reportText: text(document.querySelector('.report-text')),
     tiles,
-    // invariant 24 / plan §5: the chips row is one block **above** the grid, never a
-    // flex sibling of the thing it describes. Measured, not asserted.
-    layout: gridBox && chipBox ? {
-      chipsAboveGrid: chipBox.bottom <= gridBox.top + 1,
-      sameColumn: Math.abs(chipBox.left - gridBox.left) < gridBox.width,
-      chipsParentIsNotGridParentFlexRow: (() => {
-        if (!chips.parentElement) return null;
-        const cs = getComputedStyle(chips.parentElement);
-        return cs.display + '/' + cs.flexDirection;
-      })(),
-      chipsBottom: Math.round(chipBox.bottom),
-      gridTop: Math.round(gridBox.top),
+    // #85 / invariant 24: the sidebar owns the query and sits beside the grid, so the
+    // chips are never a flex sibling of the thing they describe. Measured, not asserted.
+    layout: gridBox && sidebarBox ? {
+      sidebarRight: Math.round(sidebarBox.right),
+      gridLeft: Math.round(gridBox.left),
+      sidebarLeftOfGrid: sidebarBox.right <= gridBox.left + 1,
+      sidebarWidth: Math.round(sidebarBox.width),
+      queryInSidebar: inNav(box),
+      suggestInSidebar: inNav(document.querySelector('.query-suggest')),
+      chipsInSidebar: inNav(chips),
+      countInSidebar: inNav(document.querySelector('.query-count')),
     } : null,
     sidebar: [...document.querySelectorAll('.sidebar .section')].map(text),
     dupesButton: pick('.sidebar .nav-item', /possible dupes/i),
@@ -439,26 +456,42 @@ const PAGE = {
     return { ok: true };
   })()`,
 
+  /** Click a toast that carries a long reason. Chosen by its affordance rather than its
+   *  label, because the label carries this run's numbers and cannot be spelled out. */
+  clickToastWithDetail: () => `(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const text = (el) => (el && el.textContent ? el.textContent.trim() : '');
+    const all = [...document.querySelectorAll('.toasts .toast')];
+    const hit = all.find((b) => b.title === 'show details');
+    if (!hit) return { err: 'no toast offers its details; saw ' + all.map((b) => text(b) + ' [' + b.title + ']').slice(0, 6).join(' | ') };
+    hit.click();
+    await sleep(400);
+    return { ok: true, label: text(hit) };
+  })()`,
+
   /** *Measure my files*, sampled rather than snapshotted. A job over 900 rows takes a
    *  few seconds, and the states that matter (the strip with its Stop button, the card
-   *  that says "Measuring now.", the absence of a second button) only exist while it
-   *  runs — so this polls every 50 ms and reports what it saw across the whole run,
-   *  instead of betting that one snapshot lands in the middle of it. */
+   *  that says "Measuring now.", the absence of a second button, and the toast that
+   *  carries the answer) only exist while it runs or for twelve seconds after it — so
+   *  this polls every 50 ms and reports what it saw across the whole run, instead of
+   *  betting that one snapshot lands in the middle of it. */
   measureWatch: () => `(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const text = (el) => (el && el.textContent ? el.textContent.replace(/\\s+/g, ' ').trim() : '');
     const inv = (c, a) => window.__TAURI_INTERNALS__.invoke(c, a || {}, {});
     const live = () => [...document.querySelectorAll('.activity-row:not(.activity-done)')];
     const card = () => document.querySelector('.facts-row');
-    const report = () => text(document.querySelector('.report-text'));
+    // #88: the job's own sentence is a toast now, not a strip. The stack is shared, so a
+    // sweep started here answers whichever view is on screen.
+    const answers = () => [...document.querySelectorAll('.toasts .toast .toast-text')].map(text);
     const start = [...document.querySelectorAll('.facts-row button')].find((b) =>
       /measure my files/i.test(text(b)),
     );
     if (!start) return { err: 'no enabled Measure my files button on the facts card' };
     const before = { disabled: !!start.disabled, label: text(start), title: start.title || '' };
-    // what the strip already said (a stage change from the fixtures, usually): the view's
-    // own report strip is reused, so only a *changed* sentence counts as this job's answer
-    const beforeReport = report();
+    // what the stack already said (a stage change from the fixtures, usually): only a
+    // *new* line counts as this job's answer
+    const beforeToasts = answers().join(' | ');
     const statusBefore = await inv('facts_status', {}).catch((e) => ({ err: String(e) }));
     start.click();
     const call = (c, a) => inv(c, a).catch((e) => ({ err: String(e && e.message ? e.message : e) }));
@@ -505,30 +538,32 @@ const PAGE = {
         secondOffered = !!again;
         if (again) again.click();
       }
-      const rep = report();
-      if (rep && rep !== beforeReport) {
+      const lines = answers();
+      const rep = lines.join(' | ');
+      if (rep !== beforeToasts) {
         if (!reportRaw) reportRaw = rep;
-        if (/extension tags/.test(rep)) lastReport = rep;
+        // The line is short by design (#88); the report itself is behind its click, so
+        // this only looks for the finished-measuring line.
+        if (lines.some((x) => /^measuring: (done|stopped)$/i.test(x))) lastReport = rep;
         if (/already running/i.test(rep)) secondRefused = true;
       }
       // one read of the backend's own two answers, taken a moment after the click:
       // 'running' is whether the job exists, 'pending' whether any row is left un-asked
       if (i === 3) statusWhile = await call('facts_status', {});
-      // Three ways out: the strip showed the job and then let go of it; or the command
-      // returned and the view's own strip is printing an answer (its numbers, or the
-      // reason it has none). The second is the fallback because the activity list is
-      // polled, not pushed.
+      // Three ways out: the strip showed the job and then let go of it; or the stack has
+      // an answer in it — the job's finished line, or the reason it has none. The second
+      // is the fallback because the activity list is polled, not pushed, so a job that
+      // finishes between two polls never shows a row at all.
       if (
         (sawRow && rows.length === 0) ||
-        (/extension tags/.test(rep) && i > 20) ||
-        (reportRaw && i > 20)
+        (/measuring: (done|stopped)|already running|measure failed/i.test(rep) && i > 20)
       )
         break;
     }
     return {
       ok: true,
       before,
-      beforeReport,
+      beforeToasts,
       statusBefore,
       statusWhile,
       reportRaw,
@@ -553,6 +588,63 @@ const PAGE = {
       // selector is wrong, and that difference decides whose bug a failure is
       stripRaw: [...document.querySelectorAll('.activity')].map(text).join(' | ').slice(0, 300),
     };
+  })()`,
+
+  /** One answer per action, measured on a run this view answers itself (#88). The operator
+   *  selects two tiles by hand and presses *Re-fetch*; that view waits for the command and
+   *  prints the run's answer, so the strip must not answer the same job a second time. Two
+   *  tiles, not *Select all*, because the whole match set here is 903 rows and a batch over
+   *  them is a different question. Sampled rather than snapshotted: the strip row lives
+   *  seconds and the toast lives twelve, and neither is on screen when the other is. */
+  refetchWatch: () => `(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const text = (el) => (el && el.textContent ? el.textContent.replace(/\\s+/g, ' ').trim() : '');
+    const barButtons = () => [...document.querySelectorAll('.view-toolbar button')];
+    const find = (re) => barButtons().find((b) => re.test(text(b)));
+    const answers = () => [...document.querySelectorAll('.toasts .toast .toast-text')].map(text);
+    const liveRows = () => [...document.querySelectorAll('.activity-row:not(.activity-done)')];
+    if (!find(/^select all$/i)) {
+      const pick = find(/^select/i);
+      if (!pick) return { err: 'no Select... control in the toolbar; buttons=' + barButtons().map(text).join('|') };
+      pick.click();
+      for (let i = 0; i < 40 && !find(/^select all$/i); i += 1) await sleep(50);
+      if (!find(/^select all$/i)) return { err: 'select mode did not open; buttons=' + barButtons().map(text).join('|') };
+    }
+    const tiles = [...document.querySelectorAll('button.tile')];
+    if (tiles.length < 2) return { err: 'fewer than two tiles on screen to select: ' + tiles.length };
+    tiles[0].click();
+    tiles[1].click();
+    // Svelte re-renders on the next task, so the hint and the button's "disabled" right after
+    // the clicks are the *old* DOM. Reading them in the same task is how a probe ends up
+    // pressing a button that was never enabled.
+    let hint = '';
+    for (let i = 0; i < 40; i += 1) {
+      await sleep(50);
+      hint = text(document.querySelector('.view-toolbar .hint'));
+      if (/^2 selected$/i.test(hint)) break;
+    }
+    if (!/^2 selected$/i.test(hint)) return { err: 'two tile clicks left the hint saying ' + JSON.stringify(hint) };
+    const btn = find(/^re-fetch$/i);
+    if (!btn) return { err: 'no Re-fetch button in select mode; buttons=' + barButtons().map(text).join('|') };
+    if (btn.disabled) return { err: 'Re-fetch was disabled with a selection in hand: ' + hint };
+    const seenBefore = new Set(answers());
+    btn.click();
+    const stripLabels = new Set();
+    let sawStop = false;
+    let added = [];
+    for (let i = 0; i < 400; i += 1) {
+      await sleep(50);
+      for (const r of liveRows()) {
+        const label = text(r.querySelector('.activity-label strong'));
+        if (label) stripLabels.add(label);
+        if (r.querySelector('button.danger')) sawStop = true;
+      }
+      added = answers().filter((x) => !seenBefore.has(x));
+      if (added.length) break;
+    }
+    const done = find(/^done$/i);
+    if (done) done.click();
+    return { ok: true, added, hint, stripLabels: [...stripLabels], sawStop };
   })()`,
 };
 
@@ -663,20 +755,43 @@ function renderReport(seen) {
     'on the games grid, and the facts cases then read the same answers back in the media',
     'grid: one job, both views.',
     '',
-    'The facts job\'s own numbers come from the report strip, whose digits belong to the',
+    'The facts job\'s own numbers arrive as a toast (#88), and its digits belong to the',
     'machine that ran it, so they are printed as `N` here — what this file pins is the',
-    'sentence and the states around it, not how fast one box measured 903 rows.',
+    'sentence and the states around it, not how fast one box measured 903 rows. The long',
+    'reason behind a toast only ever exists in its modal, so those lines are masked the',
+    'same way. A toast and a strip row are moments rather than states, so they are printed',
+    'only in the cases that drive them: whether a nine-second message is still on screen at',
+    'the next sample is a timing question, and this file cannot be a timing question.',
     '',
     'Not in here, on purpose: absolute paths, ports, pids, timestamps and pixel positions.',
     'Those are in the console output; they cannot be compared across machines.',
     '',
   ];
+  // A toast or a strip row is a *moment*, not a state: whether a nine-second message is
+  // still on screen when the next sample is taken is a timing question, and a tracked
+  // report cannot be one. So these two fields are printed only for the cases that drive
+  // them - the ones whose own name says they are about the message or the job.
+  const TRANSIENT = /toast|the run showed|measure failed/i;
   seen.forEach(({ name, s, notes }, i) => {
     out.push(`## ${i + 1}. ${name}`, '');
     out.push(`- box: ${q(s.boxValue)}`);
     out.push(`- count line: ${q(s.count)}`);
     out.push(`- chips: ${list(s.chipTerms)}`);
-    out.push(`- presets: ${s.presets.map((p) => `\`${p.label}\`${p.on ? ' (on)' : ''}`).join(', ') || 'none'}`);
+    // A toast's digits and timings belong to the machine that produced them, so they are
+    // masked here: the sentence's shape and its kind are what this file pins.
+    if (s.toasts.length && TRANSIENT.test(name)) {
+      out.push(
+        `- toasts: ${s.toasts
+          .map((t) => `${q(String(t.label).replace(/\d+(\.\d+)?/g, 'N'))} [${t.kind}${t.clickable ? ', clickable' : ''}]`)
+          .join(', ')}`,
+      );
+    }
+    if (s.presetMarkup) out.push(`- preset markup still in the DOM: ${s.presetMarkup}`);
+    if (s.modal) {
+      out.push(`- toast modal: ${q(s.modal.title)}`);
+      for (const l of s.modal.lines) out.push(`  - ${q(l.replace(/\d+(\.\d+)?/g, 'N'))}`);
+      out.push(`  - actions: ${list(s.modal.actions)}`);
+    }
     if (s.error) out.push(`- inline error: ${q(s.error)}`);
     if (s.conflict) out.push(`- conflict: ${q(s.conflict)}`);
     if (s.suggest.length) {
@@ -697,20 +812,21 @@ function renderReport(seen) {
       out.push(`  - title: ${q(s.factsButton.title)}`);
     }
     if (s.factsNote) out.push(`- facts note: ${q(s.factsNote)}`);
-    if (s.activity.length) {
+    if (s.activity.length && TRANSIENT.test(name)) {
       out.push(
         `- activity strip: ${s.activity
           .map((a) => `\`${a.label}\`${a.stop ? ' (Stop)' : ''}`)
           .join(', ')}`,
       );
     }
-    // The report strip is where a job's numbers land in the view. Its digits are this
-    // machine's, so they are masked here: the sentence's shape is what this file pins.
-    if (s.reportText) out.push(`- report strip: ${q(s.reportText.replace(/\d+(\.\d+)?/g, 'N'))}`);
     out.push(`- tiles on screen: ${s.tiles.length}`);
     out.push(`- empty state: ${q(s.empty)}`);
     if (s.layout) {
-      out.push(`- layout: chips above grid = ${s.layout.chipsAboveGrid}, same column = ${s.layout.sameColumn}, chip row parent = ${q(s.layout.chipsParentIsNotGridParentFlexRow)}`);
+      // Booleans only: pixels move with window size and DPI, so printing them would make
+      // "it reproduces" a lie on a second machine.
+      out.push(
+        `- query block: sidebar owns box = ${s.layout.queryInSidebar}, suggest = ${s.layout.suggestInSidebar}, chips = ${s.layout.chipsInSidebar}, count = ${s.layout.countInSidebar}; sidebar left of grid = ${s.layout.sidebarLeftOfGrid}`,
+      );
     }
     if (s.panelTitle) out.push(`- panel title: ${q(s.panelTitle)}`);
     if (s.dupesButton) out.push(`- sidebar dupes control: ${q(s.dupesButton)}`);
@@ -946,7 +1062,9 @@ async function main() {
       if (s.diagnostic) console.log(`  diagnostic ${JSON.stringify(s.diagnostic)} ${JSON.stringify(s.diagnosticLines)}`);
       console.log(`  paging ${JSON.stringify(s.paging)} hint ${JSON.stringify(s.pagingHint)}`);
       console.log(`  tiles ${s.tiles.length} empty ${JSON.stringify(s.empty)}`);
-      if (s.layout) console.log(`  layout chips ${s.layout.chipsBottom} grid ${s.layout.gridTop} above=${s.layout.chipsAboveGrid} column=${s.layout.sameColumn} parent=${s.layout.chipsParentIsNotGridParentFlexRow}`);
+      if (s.layout) console.log(`  query block sidebar box=${s.layout.queryInSidebar} suggest=${s.layout.suggestInSidebar} chips=${s.layout.chipsInSidebar} count=${s.layout.countInSidebar} sidebar-left=${s.layout.sidebarLeftOfGrid}`);
+      if (s.toasts.length) console.log(`  toasts ${JSON.stringify(s.toasts)}`);
+      if (s.modal) console.log(`  modal ${JSON.stringify(s.modal)}`);
       if (notes.length) console.log(`  PROBLEMS: ${notes.join(' · ')}`);
       else console.log('  OK');
       if (notes.length) return 1;
@@ -1021,24 +1139,24 @@ async function main() {
     failures += record('the surviving term, committed', s, [
       ...(!/\b2 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 2 matches of 3`] : []),
       ...(s.tiles.length !== 2 ? [`grid shows ${s.tiles.length} tiles for -anal (2 of 3 items lack it)`] : []),
-      ...(s.layout && !s.layout.chipsAboveGrid ? [`chips bottom ${s.layout.chipsBottom} is not above grid top ${s.layout.gridTop}`] : []),
-      ...(s.layout && s.layout.chipsParentIsNotGridParentFlexRow === 'flex/row' ? ['the chip row is a flex row sibling of the grid'] : []),
+      ...(s.layout && !s.layout.chipsInSidebar ? ['the chip row is not inside the sidebar that owns the query'] : []),
+      ...(s.layout && !s.layout.sidebarLeftOfGrid ? ['the sidebar does not sit left of the grid'] : []),
     ]);
 
-    // 8. the #40 queues survive as presets: one click writes the predicate, and the
-    //    old "no tags" queue is what `-has:tags` answers. **Its answer changed in stage
+    // 8. the old #40 "no tags" queue is typed now, not clicked: the presets are gone
+    //    (#85), and the box is the only way to say it. **Its answer changed in stage
     //    S7, honestly:** the media image importer now records an `extension` tag for the
     //    file it stores, so the third picture here — untagged by the probe, but not
     //    tagless — is no longer an answer to `no tags`. Nothing in this media vault is
     //    untagged any more, and the queue being empty is the true state rather than
-    //    something the preset lost. The games grid (case 24) still has a genuinely
-    //    untagged row, because a game folder is not a file and gets no extension tag.
+    //    something the UI lost. The games grid (case 24) still has a genuinely untagged
+    //    row, because a game folder is not a file and gets no extension tag.
     s = await shot('clear first', PAGE.type(''));
-    s = await shot('click the no-tags preset', PAGE.clickWhere('.query-presets .preset', 'no tags'));
+    s = await shot('type what the preset used to write', PAGE.type('-has:tags'));
     s = await shot('Enter', PAGE.press('Enter'));
-    failures += record('the no-tags preset', s, [
-      ...(s.boxValue !== '-has:tags' ? [`the box holds ${JSON.stringify(s.boxValue)}, the preset should have written -has:tags`] : []),
-      ...(!s.presets.some((p) => p.label === 'no tags' && p.on) ? ['the preset does not show as active'] : []),
+    failures += record('the queue that used to be a preset', s, [
+      ...(s.boxValue !== '-has:tags' ? [`the box holds ${JSON.stringify(s.boxValue)}, expected -has:tags`] : []),
+      ...(s.presetMarkup ? [`${s.presetMarkup} preset control(s) are still in the DOM`] : []),
       ...(!/\b0 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 0 (every stored file now carries its extension tag)`] : []),
       ...(s.tiles.length !== 0 ? [`grid shows ${s.tiles.length} tiles`] : []),
       ...(s.factsRow ? ['`-has:tags` claimed an unmeasured fact'] : []),
@@ -1182,11 +1300,12 @@ async function main() {
     ]);
 
     // 15. one click, one job. The strip has to show it running with its Stop control,
-    //     the card has to change its sentence (a third one: "Measuring now."), and it
-    //     must not offer a second sweep while the first is running. Sampled across the
-    //     run, because all three of those states only exist during it. The sample
-    //     reader watches this view's card; the media view's own running state is read
-    //     afterwards (case 16), since both views share the activity subscription.
+    //     the card has to change its sentence (a third one: "Measuring now."), it must
+    //     not offer a second sweep while the first is running, and the answer has to
+    //     reach the stack (#88). Sampled across the run, because those states only exist
+    //     during it, or for twelve seconds after it. The sample reader watches this
+    //     view's card; the media view's own running state is read afterwards (case 17),
+    //     since both views share the activity subscription.
     const watch = await ev(PAGE.measureWatch());
     if (watch.err) throw new Error(watch.err);
     console.log(
@@ -1198,7 +1317,7 @@ async function main() {
     console.log(`strip held: ${JSON.stringify(watch.stripRaw)}`);
     console.log(
       `facts_status before=${JSON.stringify(watch.statusBefore)} while=${JSON.stringify(watch.statusWhile)}; ` +
-        `report strip went ${JSON.stringify((watch.beforeReport || '').slice(0, 60))} -> ${JSON.stringify((watch.reportRaw || '').slice(0, 200))}`,
+        `stack went ${JSON.stringify((watch.beforeToasts || '').slice(0, 60))} -> ${JSON.stringify((watch.reportRaw || '').slice(0, 200))}`,
     );
     failures += record('the click, and what the run showed', s, [
       ...(!watch.stripLabel ? ['the activity strip never showed a measuring row: the job ran faster than the activity poll, so the sweep is too small to be watched (the fixture must stay big enough to observe it)'] : []),
@@ -1207,16 +1326,42 @@ async function main() {
       ...(!watch.countSaidMeasuring ? ['the count line kept claiming a number while the job was running'] : []),
       ...(watch.secondButtonAfterRunning ? ['*Measure my files* was still offered after the view knew a sweep was running'] : []),
       ...(watch.secondOffered && !watch.secondRefused ? ['a second *Measure my files* was clickable during the run and the backend did not answer it with the "already running" sentence: the guard is one-per-kind, and the user has to be told that'] : []),
-      ...(!watch.report ? ["the view never printed the job's own sentence, so its numbers died with the activity strip"] : []),
+      ...(!watch.report ? ['the stack never carried a finished line for the sweep, so its answer went nowhere'] : []),
     ]);
     await new Promise((r) => setTimeout(r, 1500));
-    s = await shot('the strip and the grid after', null);
+    s = await shot('the stack and the grid after', null);
+    failures += record('a finished job answers as a toast, not as a row', s, [
+      ...(!s.toasts.length ? ['no toast after a job the operator started by hand: the answer went nowhere'] : []),
+      ...(s.activity.length ? [`the strip still carries a finished row: ${JSON.stringify(s.activity)} — finished jobs are a toast now, not a lingering strip entry`] : []),
+      ...(!s.toasts.some((t) => t.clickable) ? [`no toast offers its long reason: ${JSON.stringify(s.toasts)}`] : []),
+      ...(s.modal ? ['a detail modal opened itself: long text appears when it is asked for'] : []),
+    ]);
 
-    // 16. back to the media grid: the apology is gone. The query the media view had
+    // 16. the long reason is one click away and nowhere else (#88): the modal holds it,
+    //     and closing the modal leaves nothing behind — no strip, no file, no log.
+    const toastHit = await ev(PAGE.clickToastWithDetail());
+    if (toastHit.err) throw new Error(`the finished job's toast: ${toastHit.err}`);
+    s = await shot('the details modal', null);
+    failures += record('a toast opens its detail', s, [
+      ...(!s.modal ? [`clicking ${JSON.stringify(toastHit.label)} opened nothing`] : []),
+      ...(s.modal && !s.modal.lines.length ? ['the modal has no detail lines: the long reason went nowhere'] : []),
+      ...(s.modal && !/extension tags|on disk|no container/.test(s.modal.lines.join(' ')) ? [`the sweep's own numbers are not in the detail: ${JSON.stringify(s.modal.lines)}`] : []),
+      ...(s.modal && s.modal.title !== toastHit.label ? [`the modal is titled ${JSON.stringify(s.modal.title)}, expected the toast's own line ${JSON.stringify(toastHit.label)}`] : []),
+      ...(!s.modal || !s.modal.actions.some((a) => /dismiss/i.test(a)) ? ['the detail cannot be dismissed: a report the user cannot get rid of is a strip with extra steps'] : []),
+      ...(s.toasts.some((t) => t.label === toastHit.label) ? ['the toast is drawn twice: once in the stack and once as its own modal'] : []),
+    ]);
+    s = await shot('dismiss the modal', PAGE.clickWhere('.toast-modal .modal-actions button', 'Close'));
+    failures += record('the detail closes, and nothing is left behind', s, [
+      ...(s.modal ? ['the modal is still open after Close'] : []),
+    ]);
+
+    // 17. back to the media grid: the apology is gone. The query the media view had
     //     committed before the job, re-read now that the sweep started in the **other**
     //     view, is an honest zero — every row was asked, and the ones that could not
-    //     answer say so in their own note. The job's own numbers live in the report
-    //     strip, which is why they survive the activity strip letting go.
+    //     answer say so in their own note. The stack is shared across the views, so the
+    //     sweep's answer is on screen here too; it is not asserted here because whether
+    //     it is still on screen depends on how long this run took, and a case that
+    //     depends on wall-clock timing is a case that fails on a slow machine.
     s = await shot('back to media', PAGE.open);
     s = await shot('type the same fact again', PAGE.type('length>30s'));
     s = await shot('Enter', PAGE.press('Enter'));
@@ -1225,11 +1370,6 @@ async function main() {
       ...(!/Nothing matches/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)}`] : []),
       ...(!/\b0 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected the measured 0`] : []),
       ...(s.activity.length ? [`the strip still shows a running job: ${JSON.stringify(s.activity)}`] : []),
-      // The job's numbers are asserted in case 15, on the strip of the view that started
-      // it. They are **not** expected here: `report` is per-view state, and a sweep started
-      // in the games grid prints its sentence there, not in this grid. That is a limitation
-      // worth naming rather than papering over — switch tabs and the numbers go away, the
-      // same way any report strip expires.
     ]);
     // The same sweep covers the games grid, and its three rows are the honest exception
     // to `ext:`: a game folder is a **folder**, so the disk pass had no file name to take
@@ -1272,6 +1412,29 @@ async function main() {
       ...(!/903 matches/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 903 (every item is tagged with a name that is not gif)`] : []),
     ]);
 
+    // 17b. one action, one answer — measured on a run this view answers itself (#88).
+    //      Two tiles selected by hand, *Re-fetch* pressed, and the view waits for the
+    //      command, so it prints the run's answer and claims the job; the strip has to stay
+    //      quiet about that job while still answering one it did not start. The claim rule
+    //      is otherwise only pinned for the bulk store, in the other probe. What this
+    //      cannot see: the kinds behind a native file dialog (+ Images, + Video,
+    //      + Bookmarks, + Game) and the ones that reach the network (update check, match
+    //      search) — those stay **not measured**, and DEVELOPMENT rule 24 says so.
+    const refetch = await ev(PAGE.refetchWatch());
+    if (refetch.err) throw new Error(`the re-fetch run: ${refetch.err}`);
+    console.log(
+      `re-fetch run: hint ${JSON.stringify(refetch.hint)}, stack added ${JSON.stringify(refetch.added)}, ` +
+        `strip during the run ${JSON.stringify(refetch.stripLabels)} stop=${refetch.sawStop}`,
+    );
+    s = await shot('after the re-fetch', null);
+    failures += record('a claimed run answers once, in the stack', s, [
+      ...(!refetch.added.length ? ['the re-fetch run left nothing in the stack: its answer went nowhere'] : []),
+      ...(!refetch.added.some((x) => /re-fetched/i.test(x)) ? [`the new line is not the run's own answer: ${JSON.stringify(refetch.added)}`] : []),
+      ...(refetch.added.some((x) => /^re-fetching: (done|stopped)$/i.test(x)) ? [`the strip answered the same job as well: ${JSON.stringify(refetch.added)}`] : []),
+      ...(refetch.added.length > 1 ? [`more than one answer for one action: ${JSON.stringify(refetch.added)}`] : []),
+      ...(s.activity.length ? [`the strip still carries a finished row: ${JSON.stringify(s.activity)}`] : []),
+    ]);
+
     // 18. *Possible dupes* still opens, and the Vault section still names this vault
     s = await shot('open possible dupes', PAGE.clickWhere('.sidebar .nav-item', 'Possible dupes'));
     failures += record('the dupes panel', s, [
@@ -1295,12 +1458,13 @@ async function main() {
       ...(!/\b3 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}, expected 3 matches`] : []),
       ...(!/3 in the library/.test(s.count || '') ? [`the total half of the count line reads ${JSON.stringify(s.count)}, expected 3 in the library`] : []),
       ...(s.chipTerms.length ? [`chips ${JSON.stringify(s.chipTerms)} over an empty query`] : []),
-      ...(!s.presets.some((p) => p.label === 'no tags') ? ['the queue presets are missing from the games view'] : []),
+      ...(s.presetMarkup ? [`${s.presetMarkup} preset control(s) are still in the DOM`] : []),
       ...(!s.paging.some((b) => b.label === 'That is all of it' && b.disabled) ? [`no exhausted-result control on a cursor-paged grid: ${JSON.stringify(s.paging)}`] : []),
       ...(s.paging.some((b) => /page \d|next|prev/i.test(b.label)) ? ['a page-number control on a keyset-paged grid'] : []),
       ...(!/showing 3 of 3/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}, expected showing 3 of 3`] : []),
-      ...(s.sidebar.join('|') !== 'Library|Keep current|Vault'
-        ? [`the games sidebar is not the three sections it should be: ${JSON.stringify(s.sidebar)}`]
+      ...(!s.layout || !s.layout.queryInSidebar ? ['the games view does not own its query in the sidebar'] : []),
+      ...(s.sidebar.join('|') !== 'Query|Queues|Match|Vault'
+        ? [`the games sidebar is not the four sections it should be: ${JSON.stringify(s.sidebar)}`]
         : []),
     ]);
 
@@ -1324,7 +1488,7 @@ async function main() {
     s = await shot('Enter', PAGE.press('Enter'));
     failures += record('two stages ANDed is named, not rendered as a search', s, [
       ...(!s.conflict ? ['nothing said the two stages cannot both be true'] : []),
-      ...(s.conflict && !/exactly one/.test(s.conflict) ? [`the hint does not explain why: ${JSON.stringify(s.conflict)}`] : []),
+      ...(s.conflict && !/one status value per item/.test(s.conflict) ? [`the hint does not explain why: ${JSON.stringify(s.conflict)}`] : []),
       ...(!/cannot match/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)} instead of naming the conflict`] : []),
       ...(s.tiles.length !== 0 ? [`the grid shows ${s.tiles.length} tiles for an impossible query`] : []),
     ]);
@@ -1350,14 +1514,13 @@ async function main() {
       ...(!s.suggest.some((x) => /^status:tracking 0$/.test(x)) ? [`rows ${JSON.stringify(s.suggest)}: an empty stage should still be offered, as 0`] : []),
     ]);
 
-    // 24. the presets here write grammar too: *no tags* is the old sidebar queue, and
-    //     it is `-has:tags` in the box, counted like the box.
+    // 25. the queue that used to be a preset here, too: *no tags* is typed as
+    //     `-has:tags`, and it counts like any other term in the box.
     s = await shot('clear first', PAGE.type(''));
-    s = await shot('click the no-tags preset', PAGE.clickWhere('.query-presets .preset', 'no tags'));
+    s = await shot('type the old queue', PAGE.type('-has:tags'));
     s = await shot('Enter', PAGE.press('Enter'));
-    failures += record('the no-tags preset on the games grid', s, [
-      ...(s.boxValue !== '-has:tags' ? [`the box holds ${JSON.stringify(s.boxValue)}, the preset should have written -has:tags`] : []),
-      ...(!s.presets.some((p) => p.label === 'no tags' && p.on) ? ['the preset does not show as active'] : []),
+    failures += record('the queue that used to be a preset, on the games grid', s, [
+      ...(s.boxValue !== '-has:tags' ? [`the box holds ${JSON.stringify(s.boxValue)}, expected -has:tags`] : []),
       ...(s.tiles.length !== 1 ? [`the grid shows ${s.tiles.length} tiles, expected the one untagged game`] : []),
       ...(!/\b1 match\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}`] : []),
     ]);

@@ -1,38 +1,45 @@
-// The #73 *Store selected* button, measured in a live session before, during and after a
+// The #73 bulk *Store* button (select mode), measured live before, during and after a
 // Stop: real exe, real WebView2, real (throwaway) vault, real clicks, and a loopback host
 // that trickles its body so one item is genuinely in flight when Stop is pressed.
 //
 // Why: the button's busy state is *derived* state, and a Rust test cannot see it. The
 // defect this probe exists to keep fixed: `jobState("store")` answers "cancelled" for a
 // job that ended cancelled too, and the backend keeps finished rows in its snapshot until
-// some unrelated job prunes them (KEEP_FINISHED, jobs.rs) while the strip itself shows a
-// finished row for only SHOW_FINISHED_MS (12 s, ActivityBar.svelte). So an earlier version
-// of this button read `storing || jobState("store") === "cancelled"` into both `disabled`
-// and the label, and one press of Stop cost the user the button for the rest of the
-// session - disabled, and reading "Storing..." with nothing running. That is a lockout and
-// a wrong verdict at once (DEVELOPMENT invariant 24). Only a live page can show the three
-// readings that matter: armed before, honestly busy during, armed again after.
+// some unrelated job prunes them (KEEP_FINISHED, jobs.rs). So an earlier version of this
+// button read `storing || jobState("store") === "cancelled"` into both `disabled` and the
+// label, and one press of Stop cost the user the button for the rest of the session -
+// disabled, and reading "Storing..." with nothing running. That is a lockout and a wrong
+// verdict at once (DEVELOPMENT invariant 24). Only a live page can show the three readings
+// that matter: armed before, honestly busy during, armed again after.
 //
 // What it asserts, in the page:
-//   * before      - enabled, text exactly "Store selected";
+//   * before      - enabled, text exactly "Store";
 //   * during      - disabled, text the running word, and a live strip row for the job;
 //   * after Stop  - disabled, text the stopping word, while the job is still unfinished,
 //                   with the fixture host's own evidence that the second item's body was
 //                   mid-stream when Stop landed;
-//   * after run   - enabled again, text exactly "Store selected", taken at the only moment it
-//                   can honestly be taken: the ledger row is finished, the strip's row has
-//                   become the finished one, and the view's own invoke has returned the run's
-//                   sentence (until then the button is honestly busy with that request);
-//   * past 12 s   - still enabled and still exactly "Store selected" after its row has left
-//                   the visible strip, while `list_jobs` still holds the cancelled-and-finished
-//                   row the old derivation read as busy for the rest of the session; and that
-//                   old rule, evaluated live on the row still in the ledger, says busy here
-//                   while the button says armed - the divergence is measured, not asserted;
+//   * after run   - enabled again, text exactly "Store", taken at the only moment it
+//                   can honestly be taken: the ledger row is finished, the run has answered
+//                   once in the toast stack, and the view's own invoke has returned (until
+//                   then the button is honestly busy with that request);
+//   * past its 12 s - still enabled and still exactly "Store" after that answer has
+//                   left the screen by itself, while `list_jobs` still holds the
+//                   cancelled-and-finished row the old derivation read as busy for the rest of
+//                   the session; and that old rule, evaluated live on the row still in the
+//                   ledger, says busy here while the button says armed - the divergence is
+//                   measured, not asserted;
 //   * examination - a 3 000-row selection whose classification spans seconds: armed before,
 //                   "Examining..." with a real done/total and a reachable Stop while it
-//                   classifies, "stopping..." after Stop, then armed again with a report that
-//                   names how many rows it examined, how many it did not, and never claims
-//                   anything was stored or that there was "nothing to store".
+//                   classifies, "stopping..." after Stop, then armed again with the answer it
+//                   gave - a line that says stopped, and behind it the sentence naming how
+//                   many rows it examined, how many it did not, and never claiming anything
+//                   was stored or that there was "nothing to store".
+//
+// #88 is what the last two readings are about: a finished run answers once, in the toast
+// stack, and only with a line. Its sentence, and one row per item the batch left with a
+// note, exist on screen only inside that line's click. The strip keeps unfinished work and
+// nothing else, so this probe reads the answer by clicking it - that is the only way the
+// text it asserts is ever drawn.
 //
 // The second case (#73, second round): the **examination** is a job. Chunking the
 // classification so the vault mutex is held only ~100 rows at a time made the pass
@@ -102,10 +109,20 @@ const MEDIA = path.join(SCRATCH, 'media');
 const VAULT = path.join(SCRATCH, 'vault');
 const PASSPHRASE = 'bulk-store-probe-throwaway-not-a-real-one';
 const REPORT = path.join(REPO, 'docs/probes/bulk-store-probe.md');
-/** The strip shows a finished row for this long (ActivityBar.svelte SHOW_FINISHED_MS). The
- *  "after" reading has to be taken past it, because that is the window where the strip no
- *  longer says anything about the job while the backend ledger still holds the row. */
-const SHOW_FINISHED_MS = 12_000;
+/** How long a finished run's answer stays on screen (12 s: `answerJob` in
+ *  activity.svelte.ts). The "after" reading is taken past it, because that is the window
+ *  where the screen says nothing about the job while the backend ledger still holds the
+ *  row. (#88 moved the finished job off the strip and into the stack; the number is the
+ *  same, the thing it measures is not.) */
+const TOAST_TTL_MS = 12_000;
+
+/** A detail row reads `item title <em dash> reason`; this drops the title, because the
+ *  tracked report prints no titles. The split is at the first em dash only - a reason has
+ *  its own em dash in it. */
+const stripTitle = (l) => {
+  const at = l.indexOf('\u2014');
+  return at < 0 ? l : l.slice(at + 1).trim();
+};
 
 // ---------- the vault guard, before anything else can happen ----------
 /** The one scratch folder this probe may touch, checked at module load so a mistyped edit
@@ -249,7 +266,7 @@ const SNAP = `
   // thing under test, so pinning a private class here would measure less than the user sees.
   const storeButton = () =>
     [...document.querySelectorAll('.view-toolbar button')].find((b) =>
-      /^(store selected|storing\\u2026|stopping\\u2026|examining\\u2026|storing\\.\\.\\.|stopping\\.\\.\\.|examining\\.\\.\\.)$/i.test(
+      /^(store|storing\\u2026|stopping\\u2026|examining\\u2026|storing\\.\\.\\.|stopping\\.\\.\\.|examining\\.\\.\\.)$/i.test(
         text(b) || ''
       )
     );
@@ -264,28 +281,26 @@ const SNAP = `
       note: text(r.querySelector('.hint')),
       current: text(r.querySelector('.activity-current')),
       hasStop: !!r.querySelector('button.danger'),
-      finished: r.classList.contains('activity-done'),
+    }));
+    // #88: a finished run answers once, as a short line, and the sentence plus the per-item
+    // rows exist on screen only inside that line's click. The strip keeps unfinished work
+    // and nothing else, so a finished job that still has a strip row is a defect.
+    const lines = [...document.querySelectorAll('.toasts .toast')].map((el) => ({
+      label: text(el.querySelector('.toast-text')),
+      clickable: el.title === 'show details',
     }));
     return {
       button: b ? text(b) : null,
       disabled: b ? b.disabled === true : null,
       strip: rows,
-      report: text(document.querySelector('.report-text')),
+      toasts: lines,
+      // the newest answer of this kind: two runs can answer inside one toast's lifetime,
+      // and the reading taken after a press is about the run that just ended
+      answer: lines.filter((t) => /^bulk store/i.test(t.label || '')).at(-1) ?? null,
+      // What the open modal holds, verbatim: empty until a line is clicked, because
+      // clicking is the only way this text is ever drawn.
+      detail: [...document.querySelectorAll('.toast-modal .modal .modal-detail li')].map(text),
       hint: text(document.querySelector('.view-toolbar .hint')),
-      // The block the view renders for items whose bytes reached the vault and still
-      // have nothing to draw. Read off the DOM, because "the batch kept the store
-      // path's sentence" is a claim about the screen, not about a Rust field. The
-      // item's title is dropped from the row: this report prints no titles, they
-      // belong to the machine that ran it.
-      notes: [...document.querySelectorAll('.report details')]
-        .filter((d) => /nothing to show in the grid/i.test(text(d.querySelector('summary')) || ''))
-        .map((d) => ({
-          heading: text(d.querySelector('summary')),
-          rows: [...d.querySelectorAll('li')].map((li) => {
-            const t = text(li.querySelector('strong')) || '';
-            return (text(li) || '').slice(t.length).replace(/^[^a-z]+/i, '');
-          }),
-        })),
     };
   };
 `;
@@ -420,11 +435,29 @@ const PAGE = {
     return { ...st, jobs, job: stores.find((x) => !x.finished) || stores.at(-1) || null };
   })()`,
 
-  /** Click the view's *Store selected* button, in the DOM, as a user presses it. */
+  /** Open the toast that carries the run's answer (#88) and read what it holds. Its line
+   *  is the run's own outcome words, so it is matched by the job it belongs to rather
+   *  than spelled out: the sentence and the numbers behind it are the machine's own. */
+  openAnswerDetail: () => `(async () => {
+    ${SNAP}
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const all = [...document.querySelectorAll(".toasts .toast")];
+    const isAnswer = (el) => /^bulk store/i.test(text(el.querySelector(".toast-text")) || "");
+    const withDetails = all.filter((el) => isAnswer(el) && el.title === "show details");
+    const hit = withDetails.at(-1);
+    if (!hit) {
+      return { err: "no toast carries the bulk store answer with its details; saw " + all.map((el) => text(el.querySelector(".toast-text")) + "[" + el.title + "]").slice(0, 6).join(" | ") };
+    }
+    hit.click();
+    await sleep(400);
+    return { ...snap(), clicked: text(hit.querySelector(".toast-text")) };
+  })()`,
+
+  /** Click the view's *Store* button (select mode), in the DOM, as a user presses it. */
   pressStore: `(async () => {
     ${SNAP}
     const b = storeButton();
-    if (!b) return { err: 'no Store selected button to press' };
+    if (!b) return { err: 'no Store button to press' };
     if (b.disabled) return { err: 'the button was disabled before it was pressed' };
     b.click();
     return { ok: true };
@@ -433,7 +466,7 @@ const PAGE = {
   /** Click the activity strip's Stop for the bulk store row, in the DOM. */
   pressStop: `(async () => {
     const text = (el) => (el && el.textContent ? el.textContent.replace(/\\s+/g, ' ').trim() : '');
-    const rows = [...document.querySelectorAll('.activity-row:not(.activity-done)')];
+    const rows = [...document.querySelectorAll('.activity-row')];
     const row = rows.find((r) => /bulk store/i.test(text(r)));
     if (!row) return { err: 'no live bulk store row in the strip; rows=' + rows.map(text).join('|') };
     const btn = row.querySelector('button.danger');
@@ -492,7 +525,6 @@ function renderReport(seen, facts) {
       ? mine
           .map((r) =>
             [
-              r.finished ? '[finished]' : '[live]',
               cell('label', r.label),
               cell('note', r.note),
               // which item the strip named is the backend's batch order, not the finding; that
@@ -503,11 +535,14 @@ function renderReport(seen, facts) {
           )
           .join(' | ')
       : 'nothing about this job';
-    return `| ${s.name} | ${label(s.button)} | ${s.disabled === true ? 'disabled' : s.disabled === false ? 'enabled' : 'no button'} | ${strip} |`;
+    // Only unfinished work renders here any more (#88), so a row's presence says the job was
+    // running at that instant, and its absence says it was not.
+    const answered = s.answer ? `toast ${label(s.answer.label)}` : 'no answer in the stack';
+    return `| ${s.name} | ${label(s.button)} | ${s.disabled === true ? 'disabled' : s.disabled === false ? 'enabled' : 'no button'} | ${strip} | ${answered} |`;
   });
 
   const out = [];
-  out.push('# Bulk *Store selected*: the button, measured before, during and after a Stop');
+  out.push('# Bulk *Store* (select mode): the button, measured before, during and after a Stop');
   out.push('');
   out.push(`Generated by \`tools/bulk-store-probe.js\` (real exe, real WebView2, throwaway vault`);
   out.push(`\`<vault>\`, loopback fixture host \`<fixture>\`, every action driven by a DOM click); regenerate it`);
@@ -534,8 +569,8 @@ function renderReport(seen, facts) {
   out.push('');
   out.push('## The readings');
   out.push('');
-  out.push('| when | button label | state | what the activity strip held |');
-  out.push('| --- | --- | --- | --- |');
+  out.push('| when | button label | state | what the activity strip held | what the stack held |');
+  out.push('| --- | --- | --- | --- | --- |');
   out.push(...rows);
   out.push('');
   out.push('## What the backend said');
@@ -543,24 +578,30 @@ function renderReport(seen, facts) {
   out.push(`- the run: ${q(facts.summary)}`);
   out.push(`- ledger at finish: kind \`store\`, cancelled ${yes(facts.job.cancelled)}, finished ${yes(facts.job.finished)},`);
   out.push(`  \`done/total = ${facts.job.done}/${facts.job.total}\`, note ${q(facts.job.note)}`);
-  // The holes a run leaves inside a success, read off the screen rather than out of the
-  // command's return value: a report field nobody renders is not something the user has.
-  out.push(`- what the view printed for items that were stored and still have nothing to draw,`);
+  // What the screen held, read off the DOM rather than out of the command's return value:
+  // a sentence nobody renders is not something the user has, and a line that says more than
+  // the run did is worse than one that says less.
+  out.push(`- what the screen said about it (#88): the line ${q(facts.answer.line)}, clickable for its`);
+  out.push(`  detail ${yes(facts.answer.clicks)}, and that detail's first line is the run's own sentence`);
+  out.push(`  verbatim (${yes(facts.answer.sentence === facts.job.note)}). The line names no counts: it cannot`);
+  out.push(`  claim more than a run that was stopped did.`);
+  out.push(`- what that click holds for items that were stored and still have nothing to draw,`);
   out.push(`  read off the DOM with the item titles dropped:`);
-  if (!(facts.notes || []).length) {
+  if (!(facts.answer.itemLines || []).length) {
     out.push(`  nothing — no stored item was reported with a missing tile.`);
+  } else {
+    for (const r of facts.answer.itemLines) out.push(`  ${q(r)}`);
   }
-  for (const n of facts.notes || []) {
-    out.push(`  ${q(n.heading)}: ${n.rows.map((r) => q(r)).join(', ') || 'NO ROWS'}`);
-  }
-  out.push(`  Each sentence is the store path's own — the one the Sources button prints for one`);
-  out.push(`  item — and the strip's line carries the count, so the hole is visible with the block`);
-  out.push(`  closed. It is not counted as a refusal: those bytes are in the vault.`);
-  out.push(`- the strip's finished row left the view after ${SHOW_FINISHED_MS / 1000} s; the ledger still holds that`);
-  out.push(`  row (\`cancelled: ${yes(facts.ledgerStillHolds.cancelled)}, finished: ${yes(facts.ledgerStillHolds.finished)}\`), and the`);
+  out.push(`  Each sentence is the store path's own — the one the Sources door prints for one`);
+  out.push(`  item. It is behind the click rather than on the line, so the hole is not visible`);
+  out.push(`  until the line is opened; the count of them is in the sentence. It is not counted`);
+  out.push(`  as a refusal: those bytes are in the vault.`);
+  out.push(`- the answer left the screen on its own and the ledger still holds that row`);
+  out.push(`  (\`cancelled: ${yes(facts.ledgerStillHolds.cancelled)}, finished: ${yes(facts.ledgerStillHolds.finished)}\`), and the`);
   out.push(`  old derivation, evaluated live on that same row, still calls it busy (${yes(facts.oldRuleBusy)}) while`);
   out.push(`  the button on screen reads \`${String(facts.afterButton).replace(/\u2026/g, '...')}\` and is enabled. The gap between those`);
-  out.push(`  two is the point: the ledger keeps its history, the control no longer reads a finished row as work.`);
+  out.push(`  two is the point: the ledger keeps its history, the control no longer reads a finished row as work,`);
+  out.push(`  and the user was not left staring at a finished job's numbers.`);
   out.push(`- fixture host (this process's own server, 127.0.0.1 only): it was asked for`);
   out.push(`  \`/slow.mp4\` exactly once ${yes(facts.host.hits['/slow.mp4'] === 1)}; the body had started and had not`);
   out.push(`  finished when Stop landed ${yes(facts.host.slowStarted && !facts.host.slowDone)}; the client hung up before`);
@@ -590,8 +631,10 @@ function renderReport(seen, facts) {
   out.push(`  The sentence names how far the pass got and how much of the selection it never looked at,`);
   out.push(`  states that nothing was fetched, and carries no bucket table: a part of a selection is not`);
   out.push(`  its answer. It does not read \`nothing to store\`, which is the sentence an examination that`);
-  out.push(`  was never finished must never print. The view's report line is that same sentence, and the`);
-  out.push(`  ledger row says cancelled ${yes(e.cancelled)}, finished ${yes(e.finished)}.`);
+  out.push(`  was never finished must never print. On screen that sentence is behind the click: the line`);
+  out.push(`  says ${q(e.answerLine)}, and the detail under it starts with this sentence verbatim and then`);
+  out.push(`  ${e.itemLines.length} distinct row(s) the pass left with a note${e.itemLines.length ? `: ${e.itemLines.map((r) => qnum(r)).join(', ')}` : ''}.`);
+  out.push(`  The ledger row says cancelled ${yes(e.cancelled)}, finished ${yes(e.finished)}.`);
   out.push(`- the fixture host was asked nothing during this case: its request counter read ${e.requestsAtPress}`);
   out.push(`  at the press and ${e.requestsAfter} after the run finished, so "nothing was fetched" is measured`);
   out.push(`  on the socket rather than read out of the sentence that says it.`);
@@ -784,7 +827,7 @@ async function main() {
       console.log(
         `\n--- ${name} ---\n  button ${JSON.stringify(s.button)} disabled=${s.disabled}\n  strip ${JSON.stringify(s.strip.map((r) => r.text))}`,
       );
-      if (s.report) console.log(`  report ${JSON.stringify(s.report)}`);
+      if (s.answer) console.log(`  answer ${JSON.stringify(s.answer)}`);
     };
 
     // ---- before: nothing is running, so the button must be armed and say what it does ----
@@ -853,18 +896,18 @@ async function main() {
     // ---- the re-arm reading, taken where it can honestly be taken ----
     // The ledger has finished, but two things still have to land before the button is allowed
     // to be judged: the view's own `store_selected` invoke has to have returned (while it is in
-    // flight the button is honestly busy with *that*, not with the job), and the strip has to
-    // have turned its row into the finished one. That moment - finished row on screen, answer
-    // in hand - is exactly where the old derivation kept the button locked and reading
-    // "Storing...", because `jobState("store")` answered "cancelled" for a row that had
-    // finished cancelled and nothing ever pruned it.
+    // flight the button is honestly busy with *that*, not with the job), and the run has to have
+    // answered in the stack. That moment - re-armed button, answer on screen - is exactly where
+    // the old derivation kept the button locked and reading "Storing...", because
+    // `jobState("store")` answered "cancelled" for a row that had finished cancelled and nothing
+    // ever pruned it. The finished row is not on the strip any more (#88): a finished job is a
+    // toast, so the strip going quiet is the expected state here, not a missing signal.
     let afterRun = null;
     let lastAfter = null;
     for (let i = 0; i < 120; i += 1) {
       const s = await ev(withSnap(PAGE.snapJobs));
       lastAfter = s;
-      const finishedRow = (s.strip || []).find((r) => /bulk store/i.test(r.text || '') && r.finished);
-      if (s.disabled === false && s.button === 'Store selected' && finishedRow) {
+      if (s.disabled === false && s.button === 'Store' && s.answer) {
         afterRun = s;
         break;
       }
@@ -872,20 +915,60 @@ async function main() {
     }
     if (!afterRun) {
       throw new Error(
-        'the button never re-armed with the finished row on screen and the run\'s answer in hand; ' +
-          `last read ${JSON.stringify({ button: lastAfter && lastAfter.button, disabled: lastAfter && lastAfter.disabled, strip: lastAfter && lastAfter.strip })}`,
+        'the button never re-armed with the run\'s answer in the stack; ' +
+          `last read ${JSON.stringify({ button: lastAfter && lastAfter.button, disabled: lastAfter && lastAfter.disabled, toasts: lastAfter && lastAfter.toasts })}`,
       );
     }
     record('after-run', afterRun);
+    // What that line holds, read by clicking it, because a click is the only way this text
+    // is ever drawn: the run's own sentence, then one row per item the batch left with a
+    // note - the item whose bytes arrived and still have no tile, among them.
+    const detail = await ev(PAGE.openAnswerDetail());
+    if (detail.err) throw new Error(`the run's toast: ${detail.err}`);
+    const modalLines = detail.detail || [];
+    afterRun.line = detail.clicked ?? null;
+    afterRun.sentence = modalLines[0] ?? null;
+    // The per-item rows are printed as `item title <em dash> reason`; the title is dropped
+    // here because this report prints no titles, and rows that differ only by title are
+    // printed once, because the count of them is not the finding.
+    afterRun.itemLines = [...new Set(modalLines.slice(1).map(stripTitle))];
+    console.log(
+      `  answer line: ${JSON.stringify(afterRun.line)}\n  its detail: ${JSON.stringify(modalLines)}`,
+    );
+    // Close it: the modal is a backdrop, and case 2 has to press the view's own button.
+    const closed = await ev(`(() => {
+      const b = [...document.querySelectorAll('.toast-modal .modal-actions button')].find((x) => /close/i.test(x.textContent || ''));
+      if (!b) return { err: 'the detail modal has no Close control' };
+      b.click();
+      return { ok: true };
+    })()`);
+    if (closed && closed.err) throw new Error(closed.err);
 
-    // ---- past SHOW_FINISHED_MS: the strip says nothing about the job any more ----
-    const finishedAt = (job.finishedAt || 0) * 1000;
-    const waitMs = Math.max(0, SHOW_FINISHED_MS + 1500 - (Date.now() - finishedAt));
-    console.log(`\nwaiting out the strip's finished-row window (+${waitMs} ms)`);
-    await sleep(waitMs);
-    const after = await ev(withSnap(PAGE.snapJobs));
+    // ---- the answer leaves on its own ----
+    // The line is not something the user has to clear: it goes away by itself, and the
+    // ledger keeps the row. How long it stayed is a timing question, so this waits for the
+    // moment it is gone rather than for a number of seconds, and fails if that moment never
+    // comes - a finished bulk store that stays in front of the user until dismissed is the
+    // defect that would look like a passing run here.
+    let after = null;
+    let lastGone = null;
+    const goneBy = Date.now() + TOAST_TTL_MS + 10_000;
+    while (Date.now() < goneBy) {
+      const s = await ev(withSnap(PAGE.snapJobs));
+      lastGone = s;
+      if (!s.answer) {
+        after = s;
+        break;
+      }
+      await sleep(500);
+    }
+    if (!after) {
+      throw new Error(
+        `the run's answer never left the screen; last read ${JSON.stringify(lastGone && lastGone.toasts)}`,
+      );
+    }
     const ledger = storeRow(after.jobs);
-    record('after-strip-expiry', after);
+    record('after-answer-gone', after);
     console.log(`  ledger still holds: ${JSON.stringify(ledger)}`);
 
     // The old derivation, evaluated live on the row this page's own ledger still holds:
@@ -1015,14 +1098,13 @@ async function main() {
     console.log(`  examination stopped at: ${JSON.stringify(examNote)}`);
 
     // ... and the button re-arms: same honest moment as case 1 - the ledger row is finished,
-    // the strip's row is the finished one, and the view has its answer in hand.
+    // the strip has let go of it (#88), and the view has its answer in the stack.
     let examArmed = null;
     let lastExam = null;
     for (let i = 0; i < 150; i += 1) {
       const s = await ev(withSnap(PAGE.snapJobs));
       lastExam = s;
-      const finishedRow = (s.strip || []).find((r) => /bulk store/i.test(r.text || '') && r.finished);
-      if (s.disabled === false && s.button === 'Store selected' && finishedRow && s.report) {
+      if (s.disabled === false && s.button === 'Store' && s.answer) {
         examArmed = s;
         break;
       }
@@ -1031,16 +1113,34 @@ async function main() {
     if (!examArmed) {
       throw new Error(
         'the button never re-armed after the stopped examination; last read ' +
-          JSON.stringify({ button: lastExam && lastExam.button, disabled: lastExam && lastExam.disabled, report: lastExam && lastExam.report }),
+          JSON.stringify({ button: lastExam && lastExam.button, disabled: lastExam && lastExam.disabled, answer: lastExam && lastExam.answer }),
       );
     }
     record('exam-armed', examArmed);
     const examLedger = storeRow(examArmed.jobs) || examEnd.job;
+    // ... and the stopped pass's sentence is behind that line's click, which is the only
+    // place it exists on screen. Read it the way the user does.
+    const examDetail = await ev(PAGE.openAnswerDetail());
+    if (examDetail.err) throw new Error(`the examination's toast: ${examDetail.err}`);
+    const examModalLines = examDetail.detail || [];
+    examArmed.line = examDetail.clicked ?? null;
+    examArmed.sentence = examModalLines[0] ?? null;
+    examArmed.itemLines = [...new Set(examModalLines.slice(1).map(stripTitle))];
+    console.log(
+      `  examination answer line: ${JSON.stringify(examArmed.line)}\n  its detail's first line: ${JSON.stringify(examArmed.sentence)}`,
+    );
+    const examClosed = await ev(`(() => {
+      const b = [...document.querySelectorAll('.toast-modal .modal-actions button')].find((x) => /close/i.test(x.textContent || ''));
+      if (!b) return { err: 'the detail modal has no Close control' };
+      b.click();
+      return { ok: true };
+    })()`);
+    if (examClosed && examClosed.err) throw new Error(examClosed.err);
 
     const checks = [
       {
         name: 'armed before the run',
-        ok: seen[0].button === 'Store selected' && seen[0].disabled === false,
+        ok: seen[0].button === 'Store' && seen[0].disabled === false,
         detail: `${seen[0].button || 'no button'} / disabled=${seen[0].disabled}`,
       },
       {
@@ -1069,45 +1169,51 @@ async function main() {
         detail: `${job.note}`,
       },
       {
-        // The item this run stored is in the vault with no first frame, and the store
-        // path said so in a sentence. Whether the batch swallowed that sentence or
-        // showed it is a question about the screen, so it is read off the DOM: the
-        // view's own block, with the sentence verbatim and the count in its heading.
-        name: 'the stored item with nothing to draw is named on screen, in the store path\'s own words',
+        // #88: the run answers with a line, not with its sentence. The line has to stay
+        // readable and must not overstate what a stopped run did; the sentence is what the
+        // click holds, and it is the ledger's own, printed verbatim rather than rewritten
+        // by the view.
+        name: 'the run answered with one line, and its sentence is behind that click',
         ok:
-          (afterRun.notes || []).length === 1 &&
-          (afterRun.notes[0].rows || []).length === 1 &&
-          afterRun.notes[0].rows[0] === 'stored, but no first-frame thumbnail — Windows has no codec for that format' &&
-          /^1 stored item with nothing to show in the grid/.test(afterRun.notes[0].heading || '') &&
-          /; 1 is in the vault with no tile \(see details\)/.test(afterRun.report || ''),
-        detail: `block ${JSON.stringify(afterRun.notes && afterRun.notes[0] && afterRun.notes[0].heading)} -> ${JSON.stringify(
-          afterRun.notes && afterRun.notes[0] && afterRun.notes[0].rows
-        )}, and the strip's line counts it too`,
+          afterRun.answer.label === 'bulk store: stopped' &&
+          !/stored|refused|not attempted/.test(afterRun.answer.label) &&
+          afterRun.sentence === job.note,
+        detail: `line ${JSON.stringify(afterRun.answer && afterRun.answer.label)}, clickable=${afterRun.answer && afterRun.answer.clickable}, its detail's first line is the ledger's own sentence=${afterRun.sentence === job.note}`,
       },
       {
-        name: 're-armed with the finished row on screen and the run answered in the view',
+        // The item this run stored is in the vault with no first frame, and the store path
+        // said so in a sentence. Whether the batch swallowed that sentence or showed it is
+        // a question about the screen, so it is read off the DOM, inside the answer's click.
+        name: 'the stored item with nothing to draw is named in the answer, in the store path\'s own words',
+        ok:
+          afterRun.itemLines.length === 1 &&
+          afterRun.itemLines[0] === 'stored, but no first-frame thumbnail — Windows has no codec for that format',
+        detail: `its click holds ${JSON.stringify(afterRun.itemLines)} next to the run's sentence`,
+      },
+      {
+        name: 're-armed with the run answered once and the strip done with it',
         ok:
           afterRun.disabled === false &&
-          afterRun.button === 'Store selected' &&
-          !!(afterRun.strip || []).find((r) => /bulk store/i.test(r.text || '') && r.finished) &&
-          !!afterRun.report &&
-          afterRun.report === job.note,
-        detail: `${afterRun.button} / disabled=${afterRun.disabled} / finished strip row present / report line matches the note`,
+          afterRun.button === 'Store' &&
+          !(afterRun.strip || []).some((r) => /bulk store/i.test(r.text || '')) &&
+          afterRun.toasts.filter((t) => /^bulk store/i.test(t.label || '')).length === 1,
+        detail: `${afterRun.button} / disabled=${afterRun.disabled} / no finished row left on the strip / one answer in the stack, not two: ${JSON.stringify(afterRun.toasts)}`,
       },
       {
-        name: 'still armed after its row left the strip, and the ledger still holds it',
+        name: 'still armed after the answer left the screen, and the ledger still holds the run',
         ok:
           after.disabled === false &&
-          after.button === 'Store selected' &&
+          after.button === 'Store' &&
           !after.strip.some((r) => /bulk store/i.test(r.text || '')) &&
+          !after.answer &&
           !!ledger &&
           ledger.finished === true &&
           ledger.cancelled === true,
-        detail: `${after.button} / disabled=${after.disabled} / strip mentions the job=${after.strip.some((r) => /bulk store/i.test(r.text || ''))} / ledger row cancelled=${ledger && ledger.cancelled} finished=${ledger && ledger.finished}`,
+        detail: `${after.button} / disabled=${after.disabled} / the answer left by itself / ledger row cancelled=${ledger && ledger.cancelled} finished=${ledger && ledger.finished}`,
       },
       {
         name: 'the old rule still calls that held row busy, and the button does not',
-        ok: oldRuleBusy === true && after.disabled === false && after.button === 'Store selected',
+        ok: oldRuleBusy === true && after.disabled === false && after.button === 'Store',
         detail: `old rule on the held row: busy=${oldRuleBusy} / button ${after.button}, disabled=${after.disabled}`,
       },
       {
@@ -1164,12 +1270,17 @@ async function main() {
         detail: `the sentence says nothing was fetched, and the fixture host's own request counter did not move during this case: ${examRequestsAt} at the press, ${host.requests} now`,
       },
       {
-        name: 'the view printed that sentence and the button re-armed',
+        // Same rule as case 1, measured on the examination: the line says stopped and
+        // nothing else, and the sentence that names how far the pass got is what the click
+        // holds. A part of a selection must not be presented as its answer, and a stopped
+        // pass must not read as "nothing to store".
+        name: 'the examination answered with one line and its sentence behind it',
         ok:
-          examArmed.report === examNote &&
+          examArmed.answer.label === 'bulk store: stopped' &&
+          examArmed.sentence === examNote &&
           examArmed.disabled === false &&
-          examArmed.button === 'Store selected',
-        detail: `${examArmed.button} / disabled=${examArmed.disabled} / the report line is the ledger's own sentence`,
+          examArmed.button === 'Store',
+        detail: `${examArmed.button} / disabled=${examArmed.disabled} / line ${JSON.stringify(examArmed.answer && examArmed.answer.label)} / its detail's first line is the ledger's own sentence=${examArmed.sentence === examNote}`,
       },
       {
         name: 'no reading claimed "Storing..." while the run was still only classifying',
@@ -1200,8 +1311,13 @@ async function main() {
       ledgerStillHolds: { cancelled: ledger && ledger.cancelled, finished: ledger && ledger.finished },
       oldRuleBusy,
       afterButton: after.button,
-      summary: afterRun.report || job.note,
-      notes: afterRun.notes || [],
+      summary: afterRun.sentence || job.note,
+      answer: {
+        line: afterRun.line ?? null,
+        sentence: afterRun.sentence ?? null,
+        itemLines: afterRun.itemLines || [],
+        clicks: afterRun.answer ? afterRun.answer.clickable : null,
+      },
       exam: {
         rows: EXAM_ROWS,
         matched: examTotal,
@@ -1212,6 +1328,8 @@ async function main() {
         stripHadStop: !!(examRow && examRow.hasStop),
         duringButton: examDuring.button,
         sentence: examNote,
+        answerLine: examArmed.line ?? null,
+        itemLines: examArmed.itemLines || [],
         requestsAtPress: examRequestsAt,
         requestsAfter: host.requests,
         cancelled: examLedger.cancelled,

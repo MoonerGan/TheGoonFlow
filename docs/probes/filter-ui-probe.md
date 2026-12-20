@@ -21,9 +21,13 @@ stages (Alpha `wishlist`, Beta `played`, Gamma left where the importer files gam
 on the games grid, and the facts cases then read the same answers back in the media
 grid: one job, both views.
 
-The facts job's own numbers come from the report strip, whose digits belong to the
+The facts job's own numbers arrive as a toast (#88), and its digits belong to the
 machine that ran it, so they are printed as `N` here — what this file pins is the
-sentence and the states around it, not how fast one box measured 903 rows.
+sentence and the states around it, not how fast one box measured 903 rows. The long
+reason behind a toast only ever exists in its modal, so those lines are masked the
+same way. A toast and a strip row are moments rather than states, so they are printed
+only in the cases that drive them: whether a nine-second message is still on screen at
+the next sample is a timing question, and this file cannot be a timing question.
 
 Not in here, on purpose: absolute paths, ports, pids, timestamps and pixel positions.
 Those are in the console output; they cannot be compared across machines.
@@ -33,19 +37,18 @@ Those are in the console output; they cannot be compared across machines.
 - box: `big_breasts`
 - count line: `… matches · 3 in the library`
 - chips: `big_breasts`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `big_breasts 2`
-- diagnostic: `how this query ran (1 tag term)`
+- diagnostic: `how this query ran`
   - `big_breasts: 2 of 3 items -> row probe`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 (press Enter for the total)`
 - facts row: absent
 - tiles on screen: 2
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -54,19 +57,18 @@ Those are in the console output; they cannot be compared across machines.
 - box: `big_breasts`
 - count line: `2 matches · 3 in the library`
 - chips: `big_breasts`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `big_breasts 2`
-- diagnostic: `how this query ran (1 tag term)`
+- diagnostic: `how this query ran`
   - `big_breasts: 2 of 3 items -> row probe`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 of 2`
 - facts row: absent
 - tiles on screen: 2
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -75,15 +77,14 @@ Those are in the console output; they cannot be compared across machines.
 - box: `type:banana`
 - count line: `… matches · 3 in the library`
 - chips: `type:banana`
-- presets: `no tags`, `local only`, `no local file`
 - inline error: ``type:banana` is not a type - it is what GoonFlow read from the bytes, so the words are type:video, type:image (a still picture) and type:gif (anything the container says animates)`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing is shown: the box does not parse. Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing shown: the box does not parse. clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -92,14 +93,13 @@ Those are in the console output; they cannot be compared across machines.
 - box: `ext:gif ext:mp4`
 - count line: `… matches · 3 in the library`
 - chips: `ext:gif`, `ext:mp4`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "ext:gif ext:mp4". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing matches "ext:gif ext:mp4". clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -108,7 +108,6 @@ Those are in the console output; they cannot be compared across machines.
 - box: `has:`
 - count line: `… matches · 3 in the library`
 - chips: `has:`
-- presets: `no tags`, `local only`, `no local file`
 - inline error: ``has:` is not something an item can have - the two are has:thumb and has:tags (write -has:tags for the untagged queue)`
 - autocomplete rows:
   - `has:thumb`
@@ -117,9 +116,9 @@ Those are in the console output; they cannot be compared across machines.
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing is shown: the box does not parse. Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing shown: the box does not parse. clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -128,19 +127,18 @@ Those are in the console output; they cannot be compared across machines.
 - box: `-anal`
 - count line: `… matches · 3 in the library`
 - chips: `-anal`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `-anal 1`
-- diagnostic: `how this query ran (1 tag term)`
+- diagnostic: `how this query ran`
   - `-anal: 1 of 3 items -> row probe`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 (press Enter for the total)`
 - facts row: absent
 - tiles on screen: 2
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -149,35 +147,35 @@ Those are in the console output; they cannot be compared across machines.
 - box: `-anal`
 - count line: `2 matches · 3 in the library`
 - chips: `-anal`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `-anal 1`
-- diagnostic: `how this query ran (1 tag term)`
+- diagnostic: `how this query ran`
   - `-anal: 1 of 3 items -> row probe`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 of 2`
 - facts row: absent
 - tiles on screen: 2
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 8. the no-tags preset
+## 8. the queue that used to be a preset
 
 - box: `-has:tags`
 - count line: `0 matches · 3 in the library`
 - chips: `-has:tags`
-- presets: `no tags` (on), `local only`, `no local file`
+- autocomplete rows:
+  - `-has:tags`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "-has:tags". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing matches "-has:tags". clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -186,14 +184,13 @@ Those are in the console output; they cannot be compared across machines.
 - box: `length>30s`
 - count line: `0 matches · 3 in the library`
 - chips: `length>30s`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "length>30s". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing matches "length>30s". clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -202,14 +199,13 @@ Those are in the console output; they cannot be compared across machines.
 - box: `source:ehentai`
 - count line: `0 matches · 3 in the library`
 - chips: `source:ehentai`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "source:ehentai". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing matches "source:ehentai". clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -218,15 +214,14 @@ Those are in the console output; they cannot be compared across machines.
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
-- presets: `no tags`, `local only`, `no local file`
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = false, chips = false, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -235,15 +230,14 @@ Those are in the console output; they cannot be compared across machines.
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
-- presets: `no tags`, `local only`, `no local file`
 - paging: `Load more` (enabled), `Back to start` (enabled)
 - paging hint: `showing 600 of 903`
 - facts row: absent
 - tiles on screen: 600
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = false, chips = false, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -252,15 +246,14 @@ Those are in the console output; they cannot be compared across machines.
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
-- presets: `no tags`, `local only`, `no local file`
 - paging: `Load more` (enabled), `Back to start` (enabled)
 - paging hint: `showing 900 of 903`
 - facts row: absent
 - tiles on screen: 900
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = false, chips = false, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -269,15 +262,14 @@ Those are in the console output; they cannot be compared across machines.
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
-- presets: `no tags`, `local only`, `no local file`
 - paging: `That is all of it` (disabled), `Back to start` (enabled)
 - paging hint: `showing 903 of 903`
 - facts row: absent
 - tiles on screen: 903
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = false, chips = false, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -286,15 +278,14 @@ Those are in the console output; they cannot be compared across machines.
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
-- presets: `no tags`, `local only`, `no local file`
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = false, chips = false, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -303,7 +294,6 @@ Those are in the console output; they cannot be compared across machines.
 - box: `source:local`
 - count line: `900 matches · 903 in the library`
 - chips: `source:local`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `source:local 900`
 - paging: `Load more` (enabled)
@@ -311,9 +301,9 @@ Those are in the console output; they cannot be compared across machines.
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -322,7 +312,6 @@ Those are in the console output; they cannot be compared across machines.
 - box: `-source:local`
 - count line: `3 matches · 903 in the library`
 - chips: `-source:local`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `-source:local 900`
 - paging: `That is all of it` (disabled)
@@ -330,9 +319,9 @@ Those are in the console output; they cannot be compared across machines.
 - facts row: absent
 - tiles on screen: 3
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -341,16 +330,16 @@ Those are in the console output; they cannot be compared across machines.
 - box: `length>30s`
 - count line: `not measured yet · 903 in the library`
 - chips: `length>30s`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: present
 - facts button: `Measure my files` (enabled)
-  - title: `one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word`
+  - title: `one stoppable job: the vault's own files, the first bytes of each file on disk, a range request per link`
+- facts note: `this query asks for file facts this vault has not read`
 - tiles on screen: 0
-- empty state: `Not measured yet. This query asks about facts the vault has never read off the files — sizes, durations, picture dimensions, whether a file is animated, what extension it calls itself. A NULL fact never matches, so this is not "nothing has it", it is "nobody has looked". Measure my files`
+- empty state: `Not measured yet. this query asks for file facts this vault has not read Measure my files`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -359,16 +348,16 @@ Those are in the console output; they cannot be compared across machines.
 - box: `size>100mb`
 - count line: `not measured yet · 3 in the library`
 - chips: `size>100mb`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: present
 - facts button: `Measure my files` (enabled)
-  - title: `one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word`
+  - title: `one stoppable job: the vault's own files, the first bytes of each file on disk, a range request per link`
+- facts note: `this query asks for file facts this vault has not read`
 - tiles on screen: 0
-- empty state: `Not measured yet. This query asks about facts the vault has never read off the files — sizes, durations, picture dimensions, what extension a file calls itself. A NULL fact never matches, so this is not "nothing has it", it is "nobody has looked". Measure my files`
+- empty state: `Not measured yet. this query asks for file facts this vault has not read Measure my files`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
@@ -377,141 +366,198 @@ Those are in the console output; they cannot be compared across machines.
 - box: `size>100mb`
 - count line: `not measured yet · 3 in the library`
 - chips: `size>100mb`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: present
 - facts button: `Measure my files` (enabled)
-  - title: `one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word`
+  - title: `one stoppable job: the vault's own files, the first bytes of each file on disk, a range request per link`
+- facts note: `this query asks for file facts this vault has not read`
 - tiles on screen: 0
-- empty state: `Not measured yet. This query asks about facts the vault has never read off the files — sizes, durations, picture dimensions, what extension a file calls itself. A NULL fact never matches, so this is not "nothing has it", it is "nobody has looked". Measure my files`
+- empty state: `Not measured yet. this query asks for file facts this vault has not read Measure my files`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 21. measured, so the zero is an answer
+## 21. a finished job answers as a toast, not as a row
+
+- box: `size>100mb`
+- count line: `0 matches · 3 in the library`
+- chips: `size>100mb`
+- toasts: `measuring: done` [info, clickable]
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "size>100mb". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 22. a toast opens its detail
+
+- box: `size>100mb`
+- count line: `0 matches · 3 in the library`
+- chips: `size>100mb`
+- toast modal: `measuring: done`
+  - `N stored, N on disk, N links measured — refused: N folder, N no container — extension tags: N named by url, N by mime, N by path, N nothing to ask — N s — N stored, N disk, N links, N tags`
+  - actions: `Dismiss`, `Close`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "size>100mb". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 23. the detail closes, and nothing is left behind
+
+- box: `size>100mb`
+- count line: `0 matches · 3 in the library`
+- chips: `size>100mb`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "size>100mb". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 24. measured, so the zero is an answer
 
 - box: `length>30s`
 - count line: `0 matches · 903 in the library`
 - chips: `length>30s`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "length>30s". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing matches "length>30s". clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 22. a folder is not a file, so it carries no extension
+## 25. a folder is not a file, so it carries no extension
 
 - box: `-ext:gif`
 - count line: `0 matches · 3 in the library`
 - chips: `-ext:gif`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "-ext:gif". A stage is one word — status:wishlist, and it composes with the rest. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles and circles, and source:dlsite pins provenance. Tags match exactly, case and all: RenPy finds nothing where renpy does. An item has exactly one status: value, so status:seen status:played is empty by construction. Import games with + Game folder (nested layouts OK), + Game zip (zipped repacks), or + Game .exe (point straight at the launcher). Everything imported is editable — click any card to correct it.`
+- empty state: `Nothing matches "-ext:gif". clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 23. sizes the disk pass read
+## 26. sizes the disk pass read
 
 - box: `size<10`
 - count line: `900 matches · 903 in the library`
 - chips: `size<10`
-- presets: `no tags`, `local only`, `no local file`
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 900`
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 24. an extension nothing here is called
+## 27. an extension nothing here is called
 
 - box: `ext:gif`
 - count line: `0 matches · 903 in the library`
 - chips: `ext:gif`
-- presets: `no tags`, `local only`, `no local file`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "ext:gif". Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. An ext: value is the name a file carries: one file, one value, and a gallery that imported three formats answers ext: three times over — a value the writers recorded, never a suffix the query guessed. A fact this vault has never read off a file would say *Not measured yet* rather than sit in this zero: a NULL column never matches, so an unmeasured vault is not a vault without it. + Clip URL takes a single link — a booru post, a gallery, a direct image/video URL, or a file:/// link to media you already have. + Images stores image files inside the encrypted vault; + Video tracks video files by path; + Bookmarks imports a whole browser export. Videos stay links (they are too big for the vault); images are stored encrypted.`
+- empty state: `Nothing matches "ext:gif". clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 25. the same extension negated
+## 28. the same extension negated
 
 - box: `-ext:gif`
 - count line: `903 matches · 903 in the library`
 - chips: `-ext:gif`
-- presets: `no tags`, `local only`, `no local file`
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 26. the dupes panel
+## 29. a claimed run answers once, in the stack
 
 - box: `-ext:gif`
-- count line: none
-- chips: none
-- presets: none
+- count line: `903 matches · 903 in the library`
+- chips: `-ext:gif`
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 903`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 30. the dupes panel
+
+- box: `-ext:gif`
+- count line: `903 matches · 903 in the library`
+- chips: `-ext:gif`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `No duplicates found.Two entries holding the exact same stored image show up here (remote links are compared by their fetched copy, so enrich must have run).`
+- empty state: `No duplicates found.`
 - panel title: `Possible duplicates`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 27. the games grid opens on the whole library
+## 31. the games grid opens on the whole library
 
 - box: none
 - count line: `3 matches · 3 in the library`
 - chips: none
-- presets: `no tags`, `local only`, `no local file`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 3 of 3`
 - facts row: absent
 - tiles on screen: 3
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = false, chips = false, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 28. status: selects the stage and the count follows it
+## 32. status: selects the stage and the count follows it
 
 - box: `status:wishlist`
 - count line: `1 match · 3 in the library`
 - chips: `status:wishlist`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `status:wishlist 1`
 - paging: `That is all of it` (disabled)
@@ -519,55 +565,52 @@ Those are in the console output; they cannot be compared across machines.
 - facts row: absent
 - tiles on screen: 1
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 29. two stages ANDed is named, not rendered as a search
+## 33. two stages ANDed is named, not rendered as a search
 
 - box: `status:played status:wishlist`
 - count line: `0 matches · 3 in the library`
 - chips: `status:played`, `status:wishlist`
-- presets: `no tags`, `local only`, `no local file`
-- conflict: `status:played status:wishlist cannot both be true: an item has exactly one `status:` value, so this matches nothing`
+- conflict: `status:played status:wishlist cannot both be true — one status value per item`
 - autocomplete rows:
   - `status:wishlist 0`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing is shown: the box says this cannot match. status:played status:wishlist cannot both be true: an item has exactly one `status:` value, so this matches nothing A fact that was never measured would read *Not measured yet* instead: a NULL column never matches, so an unmeasured vault is not a vault without it. A stage is one word — status:wishlist, and it composes with the rest. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles and circles, and source:dlsite pins provenance. Tags match exactly, case and all: RenPy finds nothing where renpy does. An item has exactly one status: value, so status:seen status:played is empty by construction. Import games with + Game folder (nested layouts OK), + Game zip (zipped repacks), or + Game .exe (point straight at the launcher). Everything imported is editable — click any card to correct it.`
+- empty state: `Nothing shown: the box says this cannot match. clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 30. a stage with nothing on it
+## 34. a stage with nothing on it
 
 - box: `status:tracking`
 - count line: `0 matches · 3 in the library`
 - chips: `status:tracking`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `status:tracking 0`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing matches "status:tracking". A stage is one word — status:wishlist, and it composes with the rest. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles and circles, and source:dlsite pins provenance. Tags match exactly, case and all: RenPy finds nothing where renpy does. An item has exactly one status: value, so status:seen status:played is empty by construction. Import games with + Game folder (nested layouts OK), + Game zip (zipped repacks), or + Game .exe (point straight at the launcher). Everything imported is editable — click any card to correct it.`
+- empty state: `Nothing matches "status:tracking". clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 31. the five stages, with their counts
+## 35. the five stages, with their counts
 
 - box: `status:`
 - count line: `… matches · 3 in the library`
 - chips: `status:`
-- presets: `no tags`, `local only`, `no local file`
 - inline error: ``status:` is not a pipeline stage - the five are status:seen, status:tracking, status:wishlist, status:downloaded, status:played`
 - autocomplete rows:
   - `status:seen 0`
@@ -579,127 +622,127 @@ Those are in the console output; they cannot be compared across machines.
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `Nothing is shown: the box does not parse. A stage is one word — status:wishlist, and it composes with the rest. A bare word is one tag, tag:"…" is an exact name including its namespace, a quoted phrase searches titles and circles, and source:dlsite pins provenance. Tags match exactly, case and all: RenPy finds nothing where renpy does. An item has exactly one status: value, so status:seen status:played is empty by construction. Import games with + Game folder (nested layouts OK), + Game zip (zipped repacks), or + Game .exe (point straight at the launcher). Everything imported is editable — click any card to correct it.`
+- empty state: `Nothing shown: the box does not parse. clear the box`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 32. the no-tags preset on the games grid
+## 36. the queue that used to be a preset, on the games grid
 
 - box: `-has:tags`
 - count line: `1 match · 3 in the library`
 - chips: `-has:tags`
-- presets: `no tags` (on), `local only`, `no local file`
+- autocomplete rows:
+  - `-has:tags`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 1 of 1`
 - facts row: absent
 - tiles on screen: 1
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 33. a bare word is a tag on this view too
+## 37. a bare word is a tag on this view too
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
 - chips: `probe-tag`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `probe-tag 2`
-- diagnostic: `how this query ran (1 tag term)`
+- diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 of 2`
 - facts row: absent
 - tiles on screen: 2
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 34. a stage and a tag together
+## 38. a stage and a tag together
 
 - box: `status:played probe-tag`
 - count line: `1 match · 3 in the library`
 - chips: `status:played`, `probe-tag`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `probe-tag 1`
-- diagnostic: `how this query ran (1 tag term)`
+- diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 1 of 1`
 - facts row: absent
 - tiles on screen: 1
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 35. a chip click edits the box, not a parallel state
+## 39. a chip click edits the box, not a parallel state
 
 - box: `probe-tag`
 - count line: `… matches · 3 in the library`
 - chips: `probe-tag`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `probe-tag 1`
-- diagnostic: `how this query ran (1 tag term)`
+- diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 (press Enter for the total)`
 - facts row: absent
 - tiles on screen: 2
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 36. the query the chip left behind, committed
+## 40. the query the chip left behind, committed
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
 - chips: `probe-tag`
-- presets: `no tags`, `local only`, `no local file`
 - autocomplete rows:
   - `probe-tag 1`
-- diagnostic: `how this query ran (1 tag term)`
+- diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 2 of 2`
 - facts row: absent
 - tiles on screen: 2
 - empty state: none
-- layout: chips above grid = true, same column = true, chip row parent = `flex/column`
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 37. the games sidebar kept its own panels
+## 41. the games sidebar kept its own panels
 
 - box: `probe-tag`
-- count line: none
-- chips: none
-- presets: none
+- count line: `2 matches · 3 in the library`
+- chips: `probe-tag`
+- autocomplete rows:
+  - `probe-tag 1`
+- diagnostic: `how this query ran`
+  - `probe-tag: 2 of 906 items -> semi-join`
 - paging: none
 - paging hint: none
 - facts row: absent
 - tiles on screen: 0
-- empty state: `No duplicates found.Two games whose titles match once brackets ([v0.12], [renpy]) are stripped would show up here.`
+- empty state: `No duplicates found.`
 - panel title: `Possible duplicates`
 - sidebar dupes control: `Possible dupes`
-- sidebar sections: `Library`, `Keep current`, `Vault`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
