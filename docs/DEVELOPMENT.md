@@ -1495,6 +1495,42 @@ tools/
     runtime; `docs/TESTING.md` carries what it answered, in the three states, including anything
     it could not answer.
 
+45. **A pairing code is a door that closes itself** (#66). One press of *Pair a browser* is the whole
+    setup, so the thing that walks through that press has to be worth less than the token it is
+    carrying for a minute. In `companion.rs` and the two extension copies:
+
+    - **Sixty seconds, one spend, loopback only.** `Pairing::mint` turns 16 random bytes into a hex
+      code and hands back exactly one thing — `PairOffer { url }`, the code as the address's last
+      path segment. Nothing else holds a copy, so a test reads the code back out of the address, and
+      the app never has to remember it in order to hand out *its* session token to whoever spends a
+      live code. `redeem` removes the entry while it checks it, `PAIR_OFFER_LIMIT` (six) caps how many
+      doors are open at once, expired offers are swept on every mint, and `peer_is_loopback` is checked
+      on the spend route, not only on the page. A spent code, an expired one and one that never existed
+      get the same 404 and the same bytes: "was that code ever real" is deliberately unanswerable.
+    - **Looking costs nothing and shows nothing.** `GET /pair/<code>` serves a page with no script, no
+      token and no code in it, and it does **not** spend the offer — a browser may prefetch, retry or
+      restore that tab, and a person who reloads a pairing page is not asking to pair a second time.
+    - **The token never passes through the page.** `pair.js` reads the code off the URL of its own page
+      and asks the worker to spend it; the worker is the only thing that talks to the app, because that
+      call comes from the extension's own origin, and what comes back goes to `chrome.storage.local`
+      and nowhere else — never on a page, never sent on again, gone with the app's next start.
+    - **The press asks for no new host permission.** The extension talks to `http://127.0.0.1/*` and
+      nothing else, which is the origin the manual port-and-token route already needed (invariant 4),
+      and pairing went through `content_scripts` + `sendMessage` rather than `externally_connectable`,
+      which would have been a permission grant and a Chromium-only half.
+    - **What the browser says about itself is a label, not a credential.** `POST /api/pair/report` sits
+      behind the session bearer token and stores the string it is handed, trimmed to 64 characters
+      (`"?"` when empty). It says which build of the extension is out there; nothing in the app trusts
+      it, and it is not read as proof anywhere — a browser that already holds the token can write any
+      string there, which is exactly why it is a label.
+    - **The manual route stays.** Settings still shows the port and the token to copy by hand. Pairing
+      is a convenience over the same credential, never the only way in: a browser that cannot load an
+      unpacked extension still has a route.
+
+    `node tools\pairing-probe.js` asks these questions of the shipping runtime — the release exe, a
+    throwaway vault, a headless Chromium holding `extensions\goonflow-clip` — and `docs/TESTING.md`
+    item 60 carries what it answered, including the halves this machine could not drive.
+
 ## 5. Testing
 
 ```powershell

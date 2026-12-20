@@ -133,6 +133,8 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. Both call the shared guard above before they clear, fetch or kill anything, and both exit `4` when an instance they did not start is up: measured against `DBEE20A60273…E072` with a foreign scratch copy running, each printed `not measured: the probe refused before it started (exit 4)`, named that pid, and left it alive. The layout probe has since been re-run live on that same artifact — `VERDICT: all cases OK`, 3 cases, exit 0, 0 instances left. The real-material probe has **not** been re-run: it needs the gitignored link list plus two login cookies this machine does not have, so no result is quoted from it this round (item 54) |
 | `tools\webview-range-probe.js` | #79 step 2, measured in the shipping runtime: the **debug** exe in its own scratch folder, a loopback server the probe started itself, a fixture WAV it writes from bytes, and an `<audio>` element DevTools creates in the page. Three server manners — advertises `Accept-Ranges`, sends no header but honours `Range`, ignores `Range` — and per manner the requests, the statuses and the bytes the player cost. The measured facts are item 55; the probe's own verdict line is `all cases OK` / `N case(s) broken`, it calls the same `probe-guard.js` as the rows above, and it exits `4` when an instance it did not start is up |
 | `tools\multiwindow-probe.js` | #22, two windows on one vault, in the shipping runtime: the **release** exe copied into its own scratch folder (`%TEMP%\goon-multiwindow-probe`), a throwaway vault plus two 1×1 PNGs the probe builds from bytes, a DevTools port, and the Win32 "what a person can see" count taken per process id with the same exclusions `panic-tap-test.ps1` uses. A page is chosen by **asking it its own window label**, never by DevTools target order, and a page with no `__TAURI_INTERNALS__` is not counted as a window (measured: a wedged app's second window sits on `about:blank` with an empty body). 18 checks in three states: one window before / `open_window` / two pages / the same title on every window / the second page is the app / one vault core / a row stored in one window shows in the other / view state is per-window / the shell's window count / `close_window` / locking closes the extra window / the panic tap hides both and reveals one / closing the configured window leaves the other working / a lock with no configured window reloads instead of quitting / the panic tap with no configured window / a second launch hands off and reveals it / closing the last window quits / no GoonFlow left behind. It calls the shared `probe-guard.js`, kills only the tree it started, deletes only the folder it made, and exits 0 all held, 1 one did not, 3 the probe itself broke, 4 something was not measured (item 59) |
+| `tools\probe-cdp.js` | not a probe: the **one copy** of how a live probe talks to a page — a free devtools port, the target list, **one client per page target** (a second connection to a page a run already holds neither opens nor fails, it waits, which hung a whole #22 run), a deadline on every connect and every `Runtime.evaluate` (a wedged app answers nothing at all), a GoonFlow window recognised by **asking the page its own window label** rather than by target order, and `allTargets`: the unfiltered list, so a probe can tell *"no extension is loaded in that browser"* from *"an extension is loaded and said nothing"*, and it answers `null` when the list did not answer, because an empty list and an unreadable list are different facts. `tools\pairing-probe.js` runs on it; `tools\multiwindow-probe.js` still carries its own copy of the same three rules — that duplication is what this file exists to end, and it is named here instead of fixed silently |
+| `tools\pairing-probe.js` | #66, one-click browser pairing in the shipping runtime: the **release** exe copied into a throwaway folder named for the second the run started (`%TEMP%\goon-pairing-probe-<stamp>`), a vault the app itself creates, attaches and unlocks, then a page reload so the window's own view matches what the process already knows, and a headless Chromium started with `--load-extension=extensions\goonflow-clip` — the extension the card ships, not a copy installed somewhere. The app's own `pair_browser` command is called from inside the page the way the *Pair a browser* button calls it, and the minted address is then asked twice: once by this probe as an ordinary HTTP client (what the page **says**) and once by that browser (what the **extension** does). The verdict is read out of the app — `app_status.companion.paired`. 23 checks in a full run: nothing paired before a press / the button and its tooltip / the address is loopback, carries a 32-hex code and holds no token / the page has no script, no token, no code, 653 B / looking at the page spends nothing / a browser holding the extension pairs with nothing typed / the paired label carries when / a spent code and a made-up code answer the same bytes / a used offer's page says so in words / the report route needs the token and writes a label / the companion answers on loopback only / a new start forgets the browser, mints a new token and refuses the old one / re-pairing after a restart is the same press / the run removes the throwaway folder it made. It calls the shared `probe-guard.js`, stops only the pids it started, prints the token's length and never the token, and exits 0 all held, 1 one did not, 3 the probe itself broke, 4 something was not measured (item 60) |
 | `tools\clean-tree-build.ps1` | #80: does one commit build one exe? Exports HEAD with `git archive`, re-hashes every exported file against its own blob object, builds the UI and the workspace in that tree with its own `CARGO_TARGET_DIR`, and compares the frontend digest and the exe sha256 with the build `run-release.ps1` recorded. One line per question in the house's three states, `PASS` / `FAIL` / `NOT MEASURED`; exit 0 all measured questions held, 1 one did not, 4 something was not measured, 2 it refused (dirty tree, a release build holds the lock, no `node_modules` to build the UI with). It deletes the export and its target folder at the end, so it costs ~1-2 GB only while it runs (`-keep` leaves them). Measured at tips `b064f37` and `fba0477`: exit **1** both times — the export builds the identical frontend digest and never the recorded exe (item 58) |
 | `tools\scratch-census.js` | #83: how much test scratch is sitting in `%TEMP%` — entries, files, bytes, age and a per-family breakdown under one name prefix, reparse points skipped so a junction cannot inflate the total. Exit 0 measured / 4 no temp folder to read. A **census, not a gate**: a kept folder, a leaked folder and another run's live folder look the same from outside, so the gate is in the tests (`the_scratch_guard_removes_the_folder_it_made`, and `facts.rs`'s scale test asserting its own prefix empty). It reads and never deletes (item 57) |
 | `tools\codec-id.js` | #74: which codec a container declares, read out of the file's own header (Matroska `CodecID`, MP4 sample-entry fourcc), because the tile path never reads one and a matrix row can only name the container it sniffed. Read-only; a file it cannot read is named and costs the run its exit code rather than printing a guess. Exit 0 every file answered / 1 one unreadable / 4 no file named (item 56) |
@@ -2549,6 +2551,106 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         branch, because this box has three screens and the OS answered every time; and two windows
         sharing one *job queue* under load was not exercised — the run shares the vault core, which
         is the part that holds decrypted bytes.
+
+    60. **One press and a browser: `tools\pairing-probe.js`** (#66). The card asks whether a person can
+        pair the browser extension **without typing a port and a token**, and whether that still works
+        after the app restarts. Both are questions about the shipping runtime — the offer exists only
+        inside a running app, the page is served only by that app, and what answers it is an extension
+        in a real browser — and the Rust tests that already cover single-use, expiry and the page's own
+        bytes answer neither. Four runs were needed, and the first three found things about the probe
+        and one about the app's surroundings rather than about pairing.
+
+        **A vault opened by command leaves the window on its setup screen** (m106, runs 1–2). The first
+        two runs created, attached and unlocked a throwaway vault through the page's own
+        `create_vault` / `attach_vault` / `unlock` calls, then went looking for the *Pair a browser*
+        button and found no tabs at all; the rewrite went looking for a lock screen to type into and
+        printed `no passphrase box on screen`. A page-state dump settled it: a page that boots before
+        any vault exists shows the **setup** screen (`input#vault-dir`, `input#pw`, `input#pw2`, buttons
+        `Create vault` / `Nuke vault`, 1 358 bytes of body); creating, attaching and unlocking from that
+        page's own commands leaves the screen **unchanged** for the 6 s it was watched, because the view
+        only changes when the app's own code does the thing; and after `location.reload()` the same page
+        boots into the **library** — `.shell`, `.tabs` reading `Games 0` / `Media 0` / `Settings`, the
+        port pill, `Lock`, 2 609 bytes — because the process is already unlocked and a reload re-reads
+        it. There is no lock screen to type into at that point, which is what the earlier runs mistook
+        for a missing box. So the run opens the vault by command, reloads, waits for the app's own tabs,
+        and every check after that reads a view the app drew itself.
+
+        **A press that opens the system browser can leave the folder the app was started from held**
+        (run 3). With the app launched `cwd: <its own scratch>`, after a run that pressed the pairing
+        control, removing `%TEMP%\goon-pairing-probe` answered `EPERM` naming **the folder itself** —
+        while no process on the box named that folder in its command line, so the stray sweep the probe
+        has (which stops only processes that name its own folder) found nobody to stop, six tries bought
+        nothing, and every later run would have refused before it asked a single question. **Which
+        process held it was not identified.** What was changed is the shape around it: the app is now
+        launched with `cwd: %TEMP%`, the throwaway folder is named for the second the run started
+        (`goon-pairing-probe-<stamp>`, DEVELOPMENT invariant 43's "name it per call"), and the run ends
+        with a check that its own folder is gone — which has passed on every run since. The pointer file
+        moved nowhere: `run()` resolves `flow.cfg` from `current_exe()`'s directory, not the cwd.
+
+        **A browser started on a profile folder the probe force-killed does not answer the page**
+        (run 4). The second Chromium, opened on the folder the first had been force-killed while holding,
+        loaded the new offer page and left it on the first words the app itself writes there — which
+        `pair.js` overwrites the instant it runs — while a Chromium on a folder of its own paired within
+        seconds on the same restarted app. Which of the three it was (the leftover folder, the killed
+        session, or the tab the browser restored) was **not measured**, so the case is a named row in
+        the run rather than an answer, and each browser the probe starts now gets its own folder.
+
+        **The devtools half moved into one copy** (`tools\probe-cdp.js`): one client per page target, a
+        deadline on every connect and every `Runtime.evaluate`, a GoonFlow page recognised by asking it
+        its own window label, and a new `allTargets` that hands back the unfiltered target list so a
+        probe can say *"no extension is loaded in that browser"* instead of inferring it from silence —
+        and answers `null` when the list did not answer, because an empty list and an unreadable list are
+        different facts.
+
+        What the run answered (m106: exe
+        `C80F4C53D26EED679DF43986CB29348E8CF71E9FF4FB9F94AD21BA0D1D1FEF35`, 24 835 072 B; the browser was
+        EdgeCore `159.0.4402.72` in `--headless=new` with
+        `--load-extension=extensions\goonflow-clip`, manifest version `0.1.0`): **20 passed / 0 failed /
+        3 not measured**, exit **4** — twice running, same counts both times.
+
+        - nothing is paired before a press — `app_status.companion.paired` is `null`
+        - Settings offers one *Pair a browser* button and a tooltip, and the port and token chips for
+          the manual route are still on the panel next to it (the run records that the token chip is
+          there and how long it is, never the token itself)
+        - the minted address is loopback, carries a 32-hex code, holds no token, and Windows took it —
+          `http://127.0.0.1:<port>/pair/<code> opened=true system=""`
+        - the offer page answers 200 with no token, no code and no script — 653 B, `text/html; charset=utf-8`
+        - **looking at the page spends nothing** — a second GET still answered the live page, which is
+          what lets a browser prefetch, retry or restore that tab without costing the person a pairing
+        - a real browser holding the unpacked extension pairs with **nothing typed** — the app reported
+          `paired.version = "0.1.0"`, the manifest's own version, and the page's words went from the
+          app's first line to `Paired. You can close this tab and clip from GoonFlow Clip.`
+        - the paired label carries when it happened — 1 s old
+        - the page never shows the token to the person looking at it — 155 characters of page text,
+          token absent; the code is in the address bar, which is where it belongs
+        - a spent code never answers again and hands out nothing — `404 {"error":"that pairing offer is gone"}`,
+          and a made-up code answers the **same bytes**, so nobody can tell the three apart
+        - a used offer shows its page as gone, in words — `h1="This pairing offer is gone"`,
+          `pair-state="Not paired: that pairing offer is gone"`
+        - the report route needs the token, and writes whatever label it is given — the probe overwrote
+          what the extension had said, which is the proof that the label is a human note and not a
+          credential
+        - the companion answers on the loopback interface only — `http://10.2.0.2:<port>` refused
+        - a new start forgets the last browser and mints a new token — `paired` is null, the token is
+          32 chars and different, and the token the extension kept is refused — `401`, which is exactly
+          why pairing is a press rather than a setting
+        - **re-pairing after an app restart is the same press** — paired again as `0.1.0` on the new
+          port, page said `Paired. You can close this tab and clip from GoonFlow Clip.`
+        - the run leaves no GoonFlow of its own, and removes the throwaway folder it made
+
+        **Not measured, and why.** *The same press pairs a Firefox holding the add-on*: this box has
+        Firefox 162 and no way to put an unpacked add-on into a Firefox nobody is clicking —
+        `--load-extension` is a Chromium flag and neither geckodriver nor web-ext is installed. What the
+        run does know is a file fact (both extension copies carry the same `pair.js` and both manifests
+        declare it), and a file fact is not a Firefox run. *What the browser Windows opened showed the
+        person*: the app answered that Windows took the address and gave no complaint, but that browser
+        is not one the probe started, so it has no handle on its window and cannot read or close its
+        tabs — and a full run presses the control three times, so up to three offer pages sit in the
+        default browser, each dead a minute after it was minted. *A browser that starts from the profile
+        folder the last one left*: seen once, taken out of the run, three candidate causes, none
+        measured (above). And the **sixty-second expiry** and the **six-offer ceiling** are Rust facts
+        here (`set_age_for_test` ages a code by hand; the mint refuses with `too many pairing offers
+        open`) — this run never sat a minute on a live page, and never pressed a seventh time.
 
 ## 4. House rules that prevent whole classes of damage
 - **A folder a test makes belongs to a value that removes it** (DEVELOPMENT invariant 43, #83):
