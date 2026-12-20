@@ -1,15 +1,12 @@
-// A warning that sits in the same space as the content is a design bug, and this
-// app had two of them: a viewer note took horizontal space away from the picture
-// it was talking about (#62's review), and the Sources cookie verdict painted
-// itself over its own Set/Check/Clear buttons (#38's second review).
+// A message about *something that just happened* is a toast: it appears, names what
+// happened, and leaves by itself. Persistent *state* stays in the panel that owns it.
 //
-// So a message about *something that just happened* is a toast: it appears, names
-// what happened, and leaves by itself. What stays in the panel is persistent
-// *state* — a site is switched off, the panic key is not armed, a field is
-// invalid — because that has to be readable after the moment passes.
+// A toast may carry a `detail` — the long text that does not belong on screen or in a
+// strip (#88). Clicking the toast opens it in a modal; the detail is never written to a
+// file or a log.
 //
-// Privacy: a toast can name an item, a site or a path, so `endVaultSession()`
-// clears the stack with the media cache. Nothing here is ever persisted.
+// Privacy: a toast can name an item, a site or a path, so `endVaultSession()` clears
+// the stack with the media cache. Nothing here is ever persisted.
 
 export type ToastKind = "info" | "warn" | "bad";
 
@@ -17,12 +14,12 @@ export type Toast = {
   id: number;
   text: string;
   kind: ToastKind;
+  /** Long text behind the one line: rows, paths, reasons. Screen-only. */
+  detail?: string[];
 };
 
-/** Long enough to read two sentences, short enough that nothing lingers. */
 const DEFAULT_MS = 9000;
 const WARN_MS = 12000;
-/** A failing batch must be able to bury the screen; four rows is the cap. */
 const MAX_ON_SCREEN = 4;
 
 const live = $state<Toast[]>([]);
@@ -35,6 +32,7 @@ function remove(id: number): void {
   timers.delete(id);
   const at = live.findIndex((x) => x.id === id);
   if (at >= 0) live.splice(at, 1);
+  if (open?.id === id) open = null;
 }
 
 function arm(id: number, ms: number): void {
@@ -45,29 +43,49 @@ function arm(id: number, ms: number): void {
   else timers.delete(id);
 }
 
+/** Two messages are the same message when both its line and its detail match. The detail
+ *  matters (#88): two finished runs of one kind print the same short line - `bulk store:
+ *  stopped` - and mean different things, so a toast that swallowed the second run's rows
+ *  into the first one's click would hand the user the wrong numbers. */
+function sameDetail(a: string[] | undefined, b: string[] | undefined): boolean {
+  if (!a?.length && !b?.length) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((x, i) => x === b[i]);
+}
+
 /**
- * Show one line. The same sentence twice is one toast, re-timed rather than
- * stacked — a re-fetch of thirty items that all fail the same way says one thing,
- * and it should not fill the screen with it.
+ * Show one line. The same sentence *with the same detail* is one toast, re-timed rather
+ * than stacked. `detail` lines belong to the modal, not to the strip or the toast line.
  */
-export function toast(text: string, kind: ToastKind = "info", ms?: number): void {
+export function toast(
+  text: string,
+  kind: ToastKind = "info",
+  ms?: number,
+  detail?: string[],
+): void {
   const line = String(text ?? "").trim();
   if (!line) return;
   const ttl = ms ?? (kind === "info" ? DEFAULT_MS : WARN_MS);
-  const same = live.find((x) => x.text === line);
+  const rows = detail?.map((d) => String(d)).filter((d) => d.length > 0);
+  const same = live.find((x) => x.text === line && sameDetail(x.detail, rows));
   if (same) {
+    // The click already holds these lines, so only the timer moves. Nothing is appended:
+    // growing a detail across calls would mix two runs into one list.
     arm(same.id, ttl);
     return;
   }
   const id = ++seq;
-  live.push({ id, text: line, kind });
+  live.push({ id, text: line, kind, detail: rows?.length ? rows : undefined });
   arm(id, ttl);
   while (live.length > MAX_ON_SCREEN) remove(live[0].id);
 }
 
-export const info = (text: string): void => toast(text, "info");
-export const warn = (text: string): void => toast(text, "warn");
-export const bad = (text: string): void => toast(text, "bad");
+export const info = (text: string, detail?: string[]): void =>
+  toast(text, "info", undefined, detail);
+export const warn = (text: string, detail?: string[]): void =>
+  toast(text, "warn", undefined, detail);
+export const bad = (text: string, detail?: string[]): void =>
+  toast(text, "bad", undefined, detail);
 /** Stays until the user closes it (a warning that needs a decision). */
 export const sticky = (text: string, kind: ToastKind = "warn"): void => toast(text, kind, 0);
 
@@ -75,12 +93,38 @@ export function dismissToast(id: number): void {
   remove(id);
 }
 
+/** The modal. One at a time; opening it stops the toast from timing out underneath. */
+let open = $state<Toast | null>(null);
+
+export function openToastDetails(id: number): void {
+  const t = live.find((x) => x.id === id);
+  if (!t) return;
+  if (!t.detail?.length) {
+    remove(id);
+    return;
+  }
+  timers.get(id) !== undefined && clearTimeout(timers.get(id)!);
+  timers.delete(id);
+  open = t;
+}
+
+export function closeToastDetails(): void {
+  if (!open) return;
+  const t = open;
+  open = null;
+  arm(t.id, t.kind === "info" ? DEFAULT_MS : WARN_MS);
+}
+
 export function clearToasts(): void {
+  open = null;
   for (const id of [...live.map((x) => x.id)]) remove(id);
 }
 
 export const toasts = {
   get list(): Toast[] {
     return live;
+  },
+  get open(): Toast | null {
+    return open;
   },
 };

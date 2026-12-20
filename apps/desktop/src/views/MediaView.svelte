@@ -1,11 +1,6 @@
 <script lang="ts">
-  // Media view: booru posts, galleries, stored images, local file links.
-  // No pipeline filters here — seen/tracking/wishlist are game concepts (D14).
-  // What matters for media is *the query box*: one grammar for tags, provenance,
-  // storage shape and file facts (#76). The four facet rails (source-state badges,
-  // sites, tag cloud) and their badge counts are gone: per-facet counts live inside
-  // the autocomplete rows, scoped to the query already typed, and the three #40
-  // queues survive as preset chips that write the equivalent predicate into the box.
+  // Media view. One query box in the sidebar drives the whole grid (#76); facet rails
+  // and preset chips are gone, counts come back inside the autocomplete rows.
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import {
@@ -26,17 +21,15 @@
     searchItems,
     storeSelected,
     type AppStatus,
-    type BulkRefusalRow,
-    type BulkStoreNoteRow,
-    type FailureDetail,
     type ItemSummary,
     type PairSuggestion,
     type PageCursor,
     type Suggestion,
   } from "../lib/api";
-  import { bad, info } from "../lib/toast.svelte";
+  import { bad, info, warn } from "../lib/toast.svelte";
   import { evictMedia } from "../lib/mediacache.svelte";
   import {
+    answerJob,
     jobPhase,
     jobRunning,
     jobState,
@@ -47,7 +40,6 @@
   } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
-  import ReportBar from "../components/ReportBar.svelte";
   import TileGrid from "../components/TileGrid.svelte";
   import Viewer from "../components/Viewer.svelte";
 
@@ -62,10 +54,6 @@
   let items = $state<ItemSummary[]>([]);
   let thumbs = $state<Record<string, string>>({});
   let panel = $state<"library" | "pairs">("library");
-  let report = $state<string | null>(null);
-  let bmFailures = $state<FailureDetail[]>([]);
-  let bmUnrecognized = $state<string[]>([]);
-  let loadError = $state<string | null>(null);
   let enrichOnline = $state(true);
   let selected = $state<ItemSummary | null>(null);
   // #21: media cards open the full viewer; the editor is one button away.
@@ -100,10 +88,6 @@
    *  start a second one. */
   const factsJob = $derived(jobState("facts"));
   const measuring = $derived(factsJob === "running" || factsJob === "cancelled");
-  /** The summary of the last measurement this view asked for. `report` is the strip
-   *  that carries the one-sentence outcome of every action here, so the numbers the
-   *  job counted are not left inside the activity strip alone. */
-  let factsNote = $state<string | null>(null);
   const pairCount = $derived(pairs.length);
 
   // ---------- the query box (#76 stage S5) ----------
@@ -135,8 +119,10 @@
       const next = text.trim();
       if (next === committed) return;
       committed = next;
-      // A keystroke page has no total, and it must not show the previous query's
-      // number either: the total is dropped the moment the query changes (inv 27).
+      // A typed query is about the grid, so the queue panels give way to it (#85).
+      panel = "library";
+      // The total is dropped the moment the query changes (inv 27): a number on screen
+      // either belongs to the query on screen or is not shown at all.
       total = null;
       needsFacts = false;
       shapes = [];
@@ -163,38 +149,9 @@
     rewrite(kept.join(" "));
   }
 
-  function insertTerm(term: string) {
-    const all = tokens();
-    if (!all.includes(term)) all.push(term);
-    rewrite(all.join(" "));
-  }
-
-  /** A preset is one click and visible in the grammar: it writes (or clears) the
-   *  predicate, it does not keep a parallel filter state of its own. */
-  const PRESETS: { label: string; term: string; why: string }[] = [
-    {
-      label: "no tags",
-      term: "-has:tags",
-      why: "items with no tags at all — bare file links and imports no post could be matched to",
-    },
-    {
-      label: "local only",
-      term: "stored:local-only",
-      why: "a local file or folder and no online source — the queue for adding links and tags by hand",
-    },
-    {
-      label: "no local file",
-      term: "-stored:disk",
-      why: "nothing stored in the vault and nothing on disk: links only",
-    },
-  ];
-
-  /** Stage S7 deleted the media view's "cannot both be true" check. Its only subject
-   *  was `ext:`, and an item is no longer limited to one `extension` tag — one import
-   *  can make one item out of several files — so a hint that says `ext:gif ext:mp4`
-   *  cannot be true is now a lie about the vault's own data, and a query like that is
-   *  simply a zero the grid reports honestly. `status:` really is single-valued (one
-   *  column on `items`), and the games view keeps that check. */
+  /** The media view has no "cannot both be true" check: its only subject was `ext:`, and
+   *  one import can make one item out of several files, so `ext:gif ext:mp4` is simply a
+   *  zero the grid reports honestly. `status:` is single-valued, and games check that. */
 
   const cursor = $derived<PageCursor | undefined>(
     items.length
@@ -253,6 +210,7 @@
   function commitQuery() {
     clearTimeout(timer);
     committed = text.trim();
+    panel = "library";
     void runQuery(true);
   }
 
@@ -317,7 +275,7 @@
       const kinds = Object.fromEntries(await getKindStats());
       libraryCount = (kinds["gallery"] ?? 0) + (kinds["post"] ?? 0);
     } catch (e) {
-      loadError = `media could not be counted: ${e}`;
+      bad(`media could not be counted: ${e}`);
     }
   }
 
@@ -326,7 +284,6 @@
    *  arrive one by one. A facet count is no longer loaded here at all: it is paid for
    *  inside an autocomplete row, scoped to the query already typed (plan §5). */
   async function load() {
-    loadError = null;
     committed = text.trim();
     await runQuery(true);
     await loadLibraryCount();
@@ -338,43 +295,21 @@
     return onActivityChange(() => void load());
   });
 
-  /** *Measure my files* (#76 stage S7): one click starts the one facts job. The
-   *  command answers a second concurrent click with its own sentence — "already
-   *  running" — which is a different sentence from the card's "not measured yet",
-   *  and the two must never be printed by the same label. When the job ends, the
-   *  activity subscription above re-runs this view's query, so `needsFacts` is
-   *  re-read from the vault instead of the card sitting there claiming the library
-   *  has never been looked at. */
+  /** *Measure my files*: one click starts the one facts job; a second concurrent click
+   *  is refused by the backend with its own sentence. The job's numbers arrive as a
+   *  toast when it ends; `facts_status` answers the one thing it cannot say from
+   *  inside — whether any row is left un-asked. */
   async function measureFilesNow() {
     try {
-      // Ask the strip to look now: while the app is idle it polls every ~4 s, and a
-      // sweep over a few thousand disk rows can start and finish inside one interval,
-      // leaving no Stop button on screen for the job that is, right now, reading files.
+      // The strip must be looking while the job starts, or its Stop control never shows.
       noteJobStart("facts");
-      const r = await measureFiles();
-      // The job's own sentence, plus the one thing it cannot tell from inside: whether
-      // any row is **left** un-asked. A host that refuses still answers its row, and a
-      // sweep that was stopped leaves rows behind, so "stopped early" and "this vault is
-      // still un-measured" are two statements and only `facts_status` separates them.
+      await measureFiles();
       const after = await factsStatus().catch(() => null);
-      factsNote =
-        after === null
-          ? r.summaryText
-          : `${r.summaryText} — ${
-              after.pending
-                ? "rows are still waiting, and the next run resumes where this one stopped"
-                : "every row in this vault has been asked"
-            }`;
-      report = factsNote;
-      // Re-read the grid here rather than waiting for the activity poll to notice: a
-      // small vault can start and finish the job between two polls, and a card that
-      // keeps saying "not measured yet" after the sweep did finish is the lie this
-      // stage exists to remove. The subscription is still what refreshes the grid for a
-      // job started from the other view.
+      if (after?.pending) warn("rows still waiting");
+      // Re-read now instead of waiting a poll: a small vault finishes between two.
       void load();
     } catch (e) {
-      factsNote = `${e}`;
-      report = `${e}`;
+      bad(`measure failed: ${e}`);
     }
   }
 
@@ -393,7 +328,7 @@
       const ids = await searchItemIds("media", committed || undefined);
       selectedIds = new Set(ids);
     } catch (e) {
-      report = `select all failed: ${e}`;
+      bad(`select all failed: ${e}`);
     }
   }
 
@@ -408,7 +343,7 @@
       selectMode = false;
       await load();
     } catch (e) {
-      report = `batch delete failed: ${e}`;
+      bad(`batch delete failed: ${e}`);
     }
   }
 
@@ -421,16 +356,24 @@
     if (!files) return;
     const paths = Array.isArray(files) ? files : [files];
     if (paths.length === 0) return;
-    report = null;
+    // This view answers the run: the command returns its counts, so the strip keeps quiet
+    // about that job (#88, one answer per action). noteJobStart is also what brings the row
+    // with its Stop control up inside the first poll, so a short import stays cancellable.
+    noteJobStart("images", true);
     try {
       const r = await importImageFiles(paths);
-      report =
-        `images: ${r.imagesStored} stored as "${r.title}" (encrypted in the vault)` +
-        (r.failed ? `, ${r.failed} skipped` : "") +
-        (r.stopped ? ", stopped early — everything before that is stored" : "");
+      answerJob(
+        "images",
+        `images: ${r.imagesStored} stored as "${r.title}"` +
+          (r.failed ? `, ${r.failed} skipped` : "") +
+          (r.stopped ? ", stopped early" : ""),
+        [],
+        r.failed || r.stopped ? "warn" : "info",
+        r.stopped,
+      );
       await load();
     } catch (e) {
-      report = `image import failed: ${e}`;
+      bad(`image import failed: ${e}`);
     }
   }
 
@@ -443,17 +386,22 @@
     if (!files) return;
     const paths = Array.isArray(files) ? files : [files];
     if (paths.length === 0) return;
-    report = null;
+    noteJobStart("videos", true);
     try {
       const r = await importVideoFiles(paths);
-      report =
-        `videos: ${r.imported} tracked by path (${r.withThumb} with first-frame previews)` +
-        (r.skipped ? `, ${r.skipped} skipped (already tracked / not a video)` : "") +
-        " — the files stay on disk; only links live in the vault (Store copy is per item)" +
-        (r.stopped ? ", stopped early" : "");
+      answerJob(
+        "videos",
+        `videos: ${r.imported} tracked by path` +
+          (r.withThumb ? `, ${r.withThumb} with previews` : "") +
+          (r.skipped ? `, ${r.skipped} skipped` : "") +
+          (r.stopped ? ", stopped early" : ""),
+        [],
+        r.skipped || r.stopped ? "warn" : "info",
+        r.stopped,
+      );
       await load();
     } catch (e) {
-      report = `video import failed: ${e}`;
+      bad(`video import failed: ${e}`);
     }
   }
 
@@ -463,29 +411,37 @@
       filters: [{ name: "Bookmarks HTML", extensions: ["html", "htm"] }],
     });
     if (typeof file !== "string") return;
-    report = null;
-    bmFailures = [];
-    bmUnrecognized = [];
+    noteJobStart("bookmarks", true);
     try {
       const r = await importBookmarks(file, enrichOnline);
-      bmFailures = r.failures;
-      bmUnrecognized = r.unrecognizedSample;
       const bySite = Object.entries(r.bySite)
         .map(([site, n]) => `${site} ${n}`)
         .join(", ");
-      report =
-        `bookmarks: ${r.parsed} parsed → ${r.imported} imported` +
-        (bySite ? ` (${bySite})` : "") +
-        (r.thumbnailed ? `, ${r.thumbnailed} thumbnails` : "") +
-        (r.tagsAdded ? `, ${r.tagsAdded} tags` : "") +
+      const line =
+        `bookmarks: ${r.imported} of ${r.parsed} imported` +
         (r.duplicates ? `, ${r.duplicates} dupes` : "") +
-        (r.disabled ? `, ${r.disabled} skipped (site off)` : "") +
-        (r.unrecognized ? `, ${r.unrecognized} unrecognized` : "") +
-        (r.fetchFailures ? `, ${r.fetchFailures} fetch failures (see details)` : "") +
-        (r.stopped ? " — stopped early; everything already imported is kept" : "");
+        (r.disabled ? `, ${r.disabled} site off` : "") +
+        (r.unrecognized ? `, ${r.unrecognized} unknown site` : "") +
+        (r.fetchFailures ? `, ${r.fetchFailures} fetch failed` : "") +
+        (r.stopped ? ", stopped early" : "");
+      // The link is imported even when its online art failed, so the failures are
+      // detail behind the line, not a second strip (#88). The per-site tally goes
+      // behind the click with them: counts are what a line cannot carry.
+      const detail = [
+        ...(bySite ? [bySite] : []),
+        ...r.failures.map((f) => `${f.url} — ${f.reason}`),
+        ...r.unrecognizedSample,
+      ];
+      answerJob(
+        "bookmarks",
+        line,
+        detail,
+        r.fetchFailures || r.stopped ? "warn" : "info",
+        r.stopped,
+      );
       await load();
     } catch (e) {
-      report = `bookmark import failed: ${e}`;
+      bad(`bookmark import failed: ${e}`);
     }
   }
 
@@ -494,11 +450,6 @@
     pairingSuggestions("media")
       .then((p) => (pairs = p))
       .catch((e) => bad(String(e)));
-  }
-
-  function backToLibrary() {
-    panel = "library";
-    void load();
   }
 
   async function doMerge(s: PairSuggestion, keep: "a" | "b") {
@@ -527,15 +478,21 @@
     const ids = [...selectedIds];
     if (ids.length === 0 || refetching) return;
     refetching = true;
+    noteJobStart("enrich", true);
     try {
       const r = await reEnrichItems(ids);
-      report =
-        `re-fetched ${r.items} item(s): ${r.enriched} of ${r.sources} sources gave something` +
-        (r.failed ? `, ${r.failed} item(s) failed` : "") +
-        (r.stopped ? ", stopped early" : "");
+      answerJob(
+        "enrich",
+        `re-fetched ${r.items}: ${r.enriched} of ${r.sources} sources gave something` +
+          (r.failed ? `, ${r.failed} failed` : "") +
+          (r.stopped ? ", stopped early" : ""),
+        [],
+        r.failed || r.stopped ? "warn" : "info",
+        r.stopped,
+      );
       await load();
     } catch (e) {
-      report = `re-fetch failed: ${e}`;
+      bad(`re-fetch failed: ${e}`);
     } finally {
       refetching = false;
     }
@@ -557,45 +514,37 @@
    *  been started; the strip already prints the backend's own note, so the button names
    *  the same phase instead of guessing one. (#73) */
   const storeExamining = $derived(storeBusy && jobPhase("store") === STORE_PHASE_EXAMINING);
-  let storeRefusals = $state<BulkRefusalRow[]>([]);
-  let storeTruncated = $state(false);
-  // Ties the refusal-details block to the store run that produced it, so it cannot
-  // sit under a later action's report (invariants 24: a stale verdict is a wrong one).
-  let storeRefusalsOpen = $state(false);
-  // The other half of the answer: items whose bytes **did** reach the vault and still
-  // left a card the grid cannot draw (no tile from an undecodable picture, no first
-  // frame from a video). Kept apart from `storeRefusals` on purpose — an item that is
-  // in the vault was not "skipped", and a run that stored 20 things with 3 holes must
-  // read as neither 3 refusals nor 20 clean stores. The sentence is the store path's
-  // own, the same one the Sources panel prints for one item. (#73)
-  let storeNotes = $state<BulkStoreNoteRow[]>([]);
-  let storeNotesTruncated = $state(false);
-  let storeNotesOpen = $state(false);
   async function doBatchStore() {
     const ids = [...selectedIds];
     if (ids.length === 0 || storeBusy) return;
     storing = true;
-    storeRefusals = [];
-    storeTruncated = false;
-    storeRefusalsOpen = false;
-    storeNotes = [];
-    storeNotesTruncated = false;
-    storeNotesOpen = false;
-    // Ask the strip to look now, so a store that starts and finishes inside one idle
-    // poll still shows its Stop control while it runs (noteJobStart, activity.svelte).
-    noteJobStart("store");
+    // Look now: a store that starts and finishes inside one idle poll still has to
+    // have shown its Stop control (noteJobStart). The strip stays out of the answer:
+    // this command returns the run's sentence, so it is printed here once, short, with
+    // the sentence and the per-item lines behind the click (#88).
+    noteJobStart("store", true);
     try {
       const r = await storeSelected(ids);
-      report = r.summary;
-      storeRefusals = r.details;
-      storeTruncated = r.detailsTruncated;
-      storeRefusalsOpen = r.details.length > 0;
-      storeNotes = r.notes;
-      storeNotesTruncated = r.notesTruncated;
-      storeNotesOpen = r.notes.length > 0;
+      // Skips and half-stored items are the detail behind the one line (#88), each in
+      // the backend's own words.
+      const detail = [
+        ...r.details.map((f) => `${f.title || f.id} — ${f.reason}`),
+        ...r.notes.map((n) => `${n.title || n.id} — ${n.note}`),
+      ];
+      if (r.detailsTruncated || r.notesTruncated)
+        detail.push("list capped; the count is the full set");
+      // the report's own `stopped`, not the strip's idea of it: this run was cancelled
+      // or it was not, and the run knows (#88)
+      answerJob(
+        "store",
+        r.summary,
+        detail,
+        r.details.length || r.notes.length ? "warn" : "info",
+        r.stopped,
+      );
       await load();
     } catch (e) {
-      report = `store failed: ${e}`;
+      bad(`store failed: ${e}`);
     } finally {
       storing = false;
     }
@@ -603,64 +552,34 @@
 </script>
 
 <div class="view-toolbar">
-  <button class="primary" onclick={onClip}>+ Clip URL</button>
-  <button disabled={imagesJob === "running"} onclick={doImportImages} title="Image files are copied into the encrypted vault">
-    + Images
-  </button>
-  <button disabled={videosJob === "running"} onclick={doImportVideos} title="Videos are tracked by path — the file is never copied into the vault">
-    + Video
-  </button>
-  <button disabled={bookmarksJob === "running"} onclick={doImportBookmarks} title="Netscape HTML export from any browser">
-    + Bookmarks
-  </button>
-  <label class="inline-check" title="During bookmark import only: fetch thumbnails + tags for known booru/DLsite links. One request at a time, politely rate-limited. Not the browser integration — that arrives with the companion extension.">
+  <button class="primary" onclick={onClip} title="a post, a gallery, a direct media URL, or file:///">+ Clip URL</button>
+  <button disabled={imagesJob === "running"} onclick={doImportImages} title="copy image files into the vault">+ Images</button>
+  <button disabled={videosJob === "running"} onclick={doImportVideos} title="track video files by path; nothing is copied">+ Video</button>
+  <button disabled={bookmarksJob === "running"} onclick={doImportBookmarks} title="Netscape HTML export from any browser">+ Bookmarks</button>
+  <label class="inline-check" title="during bookmark import only: fetch art and tags for known posts, one request at a time">
     <input type="checkbox" bind:checked={enrichOnline} />
-    enrich online <span class="hint">(fetch art for bookmarked posts)</span>
+    enrich online
   </label>
-  <input
-    class="search-box query-box"
-    type="text"
-    placeholder="type:video source:ehentai big_breasts -anal"
-    aria-label="Query the media library"
-    aria-autocomplete="list"
-    bind:value={text}
-    oninput={(e) => {
-      retype();
-      void suggestFor(e.currentTarget.value);
-    }}
-    onkeydown={(e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        commitQuery();
-      } else if (e.key === "Escape") {
-        suggest = [];
-      }
-    }}
-    onblur={() => {
-      suggest = [];
-      if (text.trim() !== committed) commitQuery();
-    }}
-  />
   <span class="spacer"></span>
   {#if selectMode}
     <span class="hint">{selectedIds.size} selected</span>
-    <button onclick={() => void selectAllMatches()}>Select all</button>
+    <button onclick={() => void selectAllMatches()} title="the whole match set, not the rows on screen">Select all</button>
     <button
       disabled={storeBusy || selectedIds.size === 0}
       onclick={doBatchStore}
-      title="store the bytes for whatever the selection can fetch — already-in-vault and unfetchable items are reported with a reason, not guessed; runs as one job you can stop"
+      title="one stoppable job; every skip is named with its reason"
     >
-      {storeStopping ? "stopping…" : storeBusy ? (storeExamining ? "Examining…" : "Storing…") : "Store selected"}
+      {storeStopping ? "stopping…" : storeBusy ? (storeExamining ? "Examining…" : "Storing…") : "Store"}
     </button>
-    <button disabled={refetching || selectedIds.size === 0} onclick={doBatchRefetch} title="re-fetch art/tags/online info for the selection — runs as a job you can stop">
-      {refetching ? "Re-fetching…" : "Re-fetch metadata"}
+    <button disabled={refetching || selectedIds.size === 0} onclick={doBatchRefetch} title="one stoppable job">
+      {refetching ? "Re-fetching…" : "Re-fetch"}
     </button>
     <button
       class="danger"
       disabled={selectedIds.size === 0}
       onclick={() => (confirmBatchDelete = true)}
     >
-      Delete selected
+      Delete
     </button>
     <button class="ghost" onclick={() => { selectMode = false; selectedIds = new Set(); }}>Done</button>
   {:else}
@@ -668,130 +587,67 @@
   {/if}
 </div>
 
-{#if report}
-  <ReportBar
-    text={report}
-    onDismiss={() => {
-      report = null;
-      storeRefusalsOpen = false;
-      storeNotesOpen = false;
-    }}
-  />
-  {#if storeRefusalsOpen && storeRefusals.length > 0}
-    <div class="report">
-      <details class="details" open>
-        <summary>
-          why {storeRefusals.length} item{storeRefusals.length === 1 ? " was" : "s were"} skipped
-          {#if storeTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
-        </summary>
-        <ul>
-          {#each storeRefusals as f (f.id)}
-            <li>
-              <strong>{f.title || f.id}</strong> — {f.reason}
-            </li>
-          {/each}
-        </ul>
-      </details>
-    </div>
-  {/if}
-  {#if storeNotesOpen && storeNotes.length > 0}
-    <div class="report">
-      <details class="details" open>
-        <summary>
-          {storeNotes.length} stored item{storeNotes.length === 1 ? "" : "s"} with nothing to show in the grid
-          {#if storeNotesTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
-        </summary>
-        <ul>
-          {#each storeNotes as n (n.id)}
-            <li>
-              <strong>{n.title || n.id}</strong> — {n.note}
-            </li>
-          {/each}
-        </ul>
-      </details>
-    </div>
-  {/if}
-  {#if bmFailures.length > 0 || bmUnrecognized.length > 0}
-    <div class="report">
-      <details class="details">
-        <summary>details ({bmFailures.length} failures{bmUnrecognized.length ? `, ${bmUnrecognized.length}+ unrecognized` : ""})</summary>
-        {#if bmFailures.length > 0}
-          <p class="hint">Bookmark fetch failures (the link is still imported — only the online art/tags failed):</p>
-          <ul>
-            {#each bmFailures as f}
-              <li><code>{f.url}</code> — {f.reason}</li>
-            {/each}
-          </ul>
-        {/if}
-        {#if bmUnrecognized.length > 0}
-          <p class="hint">Not a known site yet (skipped; site support is added over time):</p>
-          <ul>
-            {#each bmUnrecognized as u}
-              <li><code>{u}</code></li>
-            {/each}
-          </ul>
-        {/if}
-      </details>
-    </div>
-  {/if}
-{/if}
-{#if loadError}
-  <ReportBar text={loadError} tone="error" onDismiss={() => (loadError = null)} />
-{/if}
-
-{#if panel === "library"}
-  {#if queryError}
-    <p class="query-error">{queryError}</p>
-  {/if}
-
-  <div class="query-presets">
-    <span class="hint">presets</span>
-    {#each PRESETS as p (p.term)}
-      <button
-        class="preset"
-        class:on={tokens().includes(p.term)}
-        title={p.why}
-        onclick={() => (tokens().includes(p.term) ? removeTerm(p.term) : insertTerm(p.term))}
-      >
-        {p.label}
-      </button>
-    {/each}
-  </div>
-
-  {#if suggest.length > 0}
-    <div class="query-suggest">
-      {#each suggest as s (s.token)}
-        <button
-          class="suggest"
-          aria-label="use {s.token}"
-          title={s.count === null
-            ? "grammar, not a count from this vault"
-            : s.token.startsWith("-")
-              ? `${s.count} items carry this, and those are the rows that leave the grid`
-              : `${s.count} items match this on top of the query already typed`}
-          onclick={() => acceptSuggestion(s)}
-        >
-          <code>{s.token}</code>
-          <span class="suggest-count">{s.count === null ? "" : s.count}</span>
-        </button>
-      {/each}
-    </div>
-  {/if}
-
-  <div class="query-chips">
-    {#if querying}
-      <span class="hint">filters</span>
-      {#each tokens() as term (term)}
-        <button class="chip" title="click to remove this term from the box" onclick={() => removeTerm(term)}>
-          {term}<span class="chip-x" aria-hidden="true">×</span>
-        </button>
-      {/each}
-      <button class="link" onclick={() => rewrite("")}>clear</button>
-    {:else}
-      <span class="hint">no filters — the whole media library</span>
+<div class="main">
+  <nav class="sidebar">
+    <div class="section">Query</div>
+    <input
+      class="search-box query-box"
+      type="text"
+      placeholder="type:video source:ehentai big_breasts -anal"
+      aria-label="Query the media library"
+      aria-autocomplete="list"
+      title="per session, never saved to disk; tags match exactly as spelled"
+      bind:value={text}
+      oninput={(e) => {
+        retype();
+        void suggestFor(e.currentTarget.value);
+      }}
+      onkeydown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitQuery();
+        } else if (e.key === "Escape") {
+          suggest = [];
+        }
+      }}
+      onblur={() => {
+        suggest = [];
+        if (text.trim() !== committed) commitQuery();
+      }}
+    />
+    {#if queryError}
+      <p class="query-error">{queryError}</p>
     {/if}
-    <span class="spacer"></span>
-    <span class="query-count">
+    {#if suggest.length > 0}
+      <div class="query-suggest">
+        {#each suggest as s (s.token)}
+          <button
+            class="suggest"
+            aria-label="use {s.token}"
+            title={s.count === null
+              ? "grammar, not a count from this vault"
+              : s.token.startsWith("-")
+                ? `${s.count} items carry this — they leave the grid`
+                : `${s.count} items match this on top of the query typed`}
+            onclick={() => acceptSuggestion(s)}
+          >
+            <code>{s.token}</code>
+            <span class="suggest-count">{s.count === null ? "" : s.count}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if querying}
+      <div class="query-chips">
+        {#each tokens() as term (term)}
+          <button class="chip" title="remove" onclick={() => removeTerm(term)}>
+            {term}<span class="chip-x" aria-hidden="true">×</span>
+          </button>
+        {/each}
+        <button class="link" onclick={() => rewrite("")}>clear</button>
+      </div>
+    {/if}
+    <div class="query-count">
       {#if total === null}
         … matches
       {:else if needsFacts && measuring}
@@ -802,10 +658,10 @@
         {total} match{total === 1 ? "" : "es"}
       {/if}
       {#if libraryCount > 0} · {libraryCount} in the library{/if}
-    </span>
+    </div>
     {#if shapes.length > 0}
       <details class="details query-diagnostic">
-        <summary>how this query ran ({shapes.length} tag term{shapes.length === 1 ? "" : "s"})</summary>
+        <summary>how this query ran</summary>
         <ul>
           {#each shapes as note (note)}
             <li><code>{note}</code></li>
@@ -813,35 +669,24 @@
         </ul>
       </details>
     {/if}
-  </div>
-{/if}
 
-<div class="main">
-  <nav class="sidebar">
-    <div class="section">Library</div>
-    <button class="nav-item" class:active={panel === "library"} onclick={backToLibrary}>
-      Everything <span class="count">{libraryCount}</span>
-    </button>
-
-    <div class="section">Keep current</div>
+    <div class="section">Queues</div>
     <button class="nav-item" class:active={panel === "pairs"} onclick={openPairs}>
       Possible dupes <span class="count">{pairCount || ""}</span>
     </button>
 
     <div class="section">Vault</div>
-    <div class="vault-info">{status.vaultRoot}</div>
-    <div class="hint">The query box is per session and is never saved to disk, and it is
-      not case-folded for tags: a tag matches exactly as it is spelled.</div>
+    <div class="vault-info" title={status.vaultRoot}>{status.vaultRoot}</div>
   </nav>
 
   <main class="content">
     {#if panel === "pairs"}
       <h2 class="panel-title">Possible duplicates</h2>
-      <p class="hint">Media whose <em>stored image bytes are identical</em> — the same picture imported twice or
-        reposted across boorus. Nothing merges itself; you decide which entry to keep.</p>
+      <p class="hint">Identical stored image bytes. Nothing merges itself.</p>
       {#if pairs.length === 0}
-        <div class="empty"><strong>No duplicates found.</strong><br />Two entries holding the exact same stored
-          image show up here (remote links are compared by their fetched copy, so enrich must have run).</div>
+        <div class="empty" title="remote links are compared by their fetched copy, so enrich has to have run">
+          <strong>No duplicates found.</strong>
+        </div>
       {:else}
         {#each pairs as p (`${p.aId}-${p.bId}`)}
           <div class="pair-row">
@@ -878,50 +723,38 @@
       <div class="empty facts-row">
         {#if measuring}
           <strong>Measuring now.</strong><br />
-          One job is reading what each file says about itself: sizes, durations, picture
-          dimensions, the extension each file carries. Its progress is in the activity
-          strip, where it can also be stopped — and this grid re-reads itself when it ends,
-          because a measurement that was cancelled halfway is not a library that was measured.
+          <span class="hint" title="its progress and its Stop button are in the strip above; this grid re-reads itself when the job ends">
+            the strip above shows its progress
+          </span>
         {:else}
           <strong>Not measured yet.</strong><br />
-          This query asks about facts the vault has never read off the files —
-          sizes, durations, picture dimensions, whether a file is animated, what extension it
-          calls itself. A NULL fact never matches, so this is not "nothing has it", it is
-          "nobody has looked".
+          <span class="hint" title="sizes, durations, picture dimensions, whether a file is animated, the extension a file carries. A NULL fact never matches, so this is nobody has looked — not nothing has it.">
+            this query asks for file facts this vault has not read
+          </span>
           <br /><br />
-          <button
-            onclick={measureFilesNow}
-            title="one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word"
-          >
+          <button onclick={measureFilesNow} title="one stoppable job: the vault's own files, the first bytes of each file on disk, a range request per link">
             Measure my files
           </button>
-          {#if factsNote}<span class="hint">{factsNote}</span>{/if}
         {/if}
       </div>
     {:else if items.length === 0}
-      <div class="empty">
+      <div
+        class="empty"
+        title="Tags match exactly, case and all: Big_Breasts finds nothing where big_breasts does. A bare word is one tag, tag:“…” is an exact name with its namespace, a quoted phrase searches titles, and source:ehentai pins provenance. A fact nobody has read says Not measured yet rather than counting as absent."
+      >
         <strong>{queryError
-          ? "Nothing is shown: the box does not parse."
+          ? "Nothing shown: the box does not parse."
           : querying
             ? `Nothing matches "${committed}".`
             : "No media in the vault."}</strong><br />
         {#if querying}
-          Tags match exactly, case and all: <code>Big_Breasts</code> finds nothing where
-          <code>big_breasts</code> does. A bare word is one tag, <code>tag:"…"</code> is an exact
-          name including its namespace, a quoted phrase searches titles, and
-          <code>source:ehentai</code> pins provenance. An <code>ext:</code> value is the name a
-          file carries: one file, one value, and a gallery that imported three formats answers
-          <code>ext:</code> three times over — a value the writers recorded, never a suffix the
-          query guessed. A fact this vault has never read off a file would say
-          *Not measured yet* rather than sit in this zero: a NULL column never matches, so an
-          unmeasured vault is not a vault without it.
-          <br /><br />
+          <button class="ghost" onclick={() => rewrite("")}>clear the box</button>
+        {:else}
+          <span class="hint">
+            + Clip URL takes one link. + Images stores files in the vault, + Video tracks by path,
+            + Bookmarks imports a browser export.
+          </span>
         {/if}
-        <em>+ Clip URL</em> takes a single link — a booru post, a gallery, a direct image/video URL, or a
-        <code>file:///</code> link to media you already have. <em>+ Images</em> stores image files inside the
-        encrypted vault; <em>+ Video</em> tracks video files by path; <em>+ Bookmarks</em> imports a whole browser export.
-        <br /><br />
-        <span class="hint">Videos stay links (they are too big for the vault); images are stored encrypted.</span>
       </div>
     {:else}
       <TileGrid

@@ -2,6 +2,7 @@
   // One box for everything: booru post/gallery pages, e-hentai, DLsite, f95,
   // direct image/video URLs, and file:/// links to media on this machine.
   import { clipUrl, type ClipReport } from "../lib/api";
+  import { noteJobStart } from "../lib/activity.svelte";
 
   let {
     onClose,
@@ -20,6 +21,10 @@
     if (!url || pending) return;
     pending = true;
     error = null;
+    // This dialog starts the job; the library prints its one answer and claims it, so the
+    // strip does not answer the same clip twice (#88). A clip sent by the browser extension is
+    // never claimed here, so the strip stays the answer to that one.
+    noteJobStart("clip", true);
     try {
       const r = await clipUrl(url);
       text = "";

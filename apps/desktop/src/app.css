@@ -188,7 +188,9 @@ button:disabled {
 }
 
 .sidebar {
-  width: 220px;
+  /* wide enough to hold the query box and its candidate rows (#86), and it scrolls
+     inside itself rather than inflating the page (#30) */
+  width: 268px;
   border-right: 1px solid var(--border);
   padding: 0.9rem 0.75rem;
   display: flex;
@@ -259,26 +261,6 @@ button:disabled {
 
 .empty strong {
   color: var(--text);
-}
-
-/* import report strip */
-.report {
-  padding: 0.45rem 1rem;
-  background: var(--panel-2);
-  border-bottom: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.report.error-strip {
-  background: #2a1414;
-  color: #fca5a5;
-}
-
-.report code {
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 0.78rem;
-  color: var(--fg);
 }
 
 .details {
@@ -882,17 +864,12 @@ textarea:focus {
   background: var(--accent);
 }
 
-.activity-done .hint {
-  font-size: 0.78rem;
-}
-
-.sources-page {
-  /* full-width pane so the scrollbar hugs the window edge, not mid-screen;
-     the rows themselves are capped by .site-row's own layout */
+.settings-page {
+  /* full-width pane so the scrollbar hugs the window edge, not mid-screen */
   max-width: none;
 }
 
-.sources-page > * {
+.settings-page > * {
   max-width: 980px;
 }
 
@@ -936,20 +913,26 @@ textarea:focus {
   border-color: var(--accent);
 }
 
-/* the query box and the state lines under it (#76). Both views render these rows, so
-   the rules live here once: two copies of one block is how the two grids start to look
-   different without anyone deciding that. The state lines sit **above** the grid and
-   never beside it: a sentence sharing flex space with the thing it describes breaks the
-   layout rule in DEVELOPMENT §6. */
-/* The query bar's own state lines. They sit **above** the grid, never beside it:
-   a sentence sharing flex space with the thing it describes is invariant 24. */
+/* The query box lives in the sidebar (#86), so its candidates, its chips and its
+   count are one block in the column that owns them — and still never beside the grid
+   they describe (invariant 24). */
+.sidebar .query-box,
+.sidebar .query-error,
+.sidebar .query-conflict,
+.sidebar .query-suggest,
+.sidebar .query-chips,
+.sidebar .query-count {
+  width: 100%;
+}
+
 .query-error,
 .query-conflict {
-  margin: 0.4rem 1rem 0;
-  padding: 0.35rem 0.6rem;
+  margin-top: 0.4rem;
+  padding: 0.35rem 0.5rem;
   border-radius: 8px;
-  font-size: 0.85rem;
+  font-size: 0.8rem;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .query-error {
@@ -964,40 +947,20 @@ textarea:focus {
   border-left: 3px solid var(--muted);
 }
 
-.query-presets {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  margin: 0.5rem 1rem 0;
-}
-
-.preset {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  padding: 0.2rem 0.65rem;
-  font-size: 0.78rem;
-}
-
-.preset.on {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
 /* One row per candidate, each carrying the count it would produce on top of the
-   query already typed — this is where the old rail counts went. */
+   query already typed. A column, not a wrap: the sidebar is narrow, and a candidate
+   is one term. */
 .query-suggest {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-  margin: 0.4rem 1rem 0;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-top: 0.4rem;
 }
 
 .suggest {
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 0.35rem;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1009,18 +972,21 @@ textarea:focus {
 
 .suggest code {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .suggest-count {
   color: var(--muted);
+  flex: none;
 }
 
 .query-chips {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 0.35rem;
-  margin: 0.6rem 1rem 0;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.5rem;
 }
 
 .query-chips .chip {
@@ -1028,14 +994,14 @@ textarea:focus {
 }
 
 .query-count {
+  margin-top: 0.5rem;
   color: var(--muted);
-  font-size: 0.85rem;
-  white-space: nowrap;
+  font-size: 0.8rem;
 }
 
 .query-diagnostic summary {
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: 0.75rem;
 }
 
 .query-paging {
@@ -1043,31 +1009,6 @@ textarea:focus {
   align-items: center;
   gap: 0.5rem;
   margin-top: 0.9rem;
-}
-
-/* dismissable report strips (#4) */
-.report {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.report-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.report-x {
-  border: none;
-  background: none;
-  color: inherit;
-  font-size: 1.05rem;
-  line-height: 1;
-  padding: 0.1rem 0.35rem;
-}
-
-.report-x:hover {
-  color: var(--text);
 }
 
 /* grid selection mode (#12) */
@@ -1353,11 +1294,18 @@ button.active {
   pointer-events: none;
 }
 
+/* A toast is a button: the line is the whole message, and clicking it either opens
+   its detail (#88) or dismisses it. No nested × inside it. */
 .toast {
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
-  padding: 0.55rem 0.5rem 0.55rem 0.75rem;
+  text-align: left;
+  width: fit-content;
+  max-width: 100%;
+  font: inherit;
+  color: var(--text);
+  padding: 0.55rem 0.75rem;
   border: 1px solid var(--border);
   border-left: 3px solid var(--muted);
   border-radius: 8px;
@@ -1365,8 +1313,13 @@ button.active {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   font-size: 0.85rem;
   line-height: 1.45;
+  cursor: pointer;
   pointer-events: auto;
   animation: toast-in 0.12s ease-out;
+}
+
+.toast:hover {
+  border-color: var(--accent);
 }
 
 .toast.info {
@@ -1387,14 +1340,21 @@ button.active {
   overflow-wrap: anywhere;
 }
 
-.toast-x {
-  flex: 0 0 auto;
-  border: none;
-  background: none;
-  padding: 0 0.15rem;
-  color: inherit;
-  font-size: 1rem;
-  line-height: 1;
+/* The detail behind a toast (#88): the only place a long reason list is drawn, and it
+   is never written to a file or a log. */
+.toast-modal .modal {
+  width: min(560px, calc(100vw - 2rem));
+}
+
+.modal-detail {
+  margin: 0.75rem 0 0;
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 @keyframes toast-in {

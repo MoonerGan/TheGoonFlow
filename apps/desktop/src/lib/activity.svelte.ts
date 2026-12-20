@@ -3,6 +3,7 @@
 //! a blocked toolbar.
 
 import { cancelJob, listJobs, type JobInfo } from "./api";
+import { toast, type ToastKind } from "./toast.svelte";
 
 export const activity = $state<{ jobs: JobInfo[] }>({ jobs: [] });
 
@@ -36,6 +37,7 @@ async function poll() {
     const json = JSON.stringify(jobs);
     if (json !== lastJobsJson) {
       lastJobsJson = json;
+      claimViewAnswered(jobs);
       activity.jobs = jobs;
       notify();
     } else if (jobs.some((j) => !j.finished) && Date.now() - lastNotifyAt > 1500) {
@@ -81,6 +83,34 @@ export function stopJob(id: number) {
   void cancelJob(id).catch(() => {});
 }
 
+/** A run whose answer the view prints itself, because its own command returns its sentence
+ *  (#88: one answer per action). The claim is a *kind* and lives only until the job it belongs
+ *  to has been seen: a job of the same kind the app did not start - a clip from the browser
+ *  extension - is still announced by the strip, because nothing claimed it. */
+const claimedKinds = new Set<string>();
+
+/** The job ids the last snapshot held. With `announced` this is what turns a claim about a
+ *  kind into a claim about one job. */
+const seenJobs = new Set<number>();
+
+/** Spends the claims on the jobs they belong to: a job of a claimed kind that was not in the
+ *  previous snapshot is one this view started, so it is marked told before the snapshot is
+ *  published and the strip's own effect never sees it. The claim is spent on the first new job
+ *  of that kind, running or finished, so it never silences the kind for good — a later run the
+ *  app did not start is announced again.
+ *
+ *  Runs before the snapshot is published, which is the only reason the order works. */
+function claimViewAnswered(jobs: JobInfo[]): void {
+  for (const kind of [...claimedKinds]) {
+    const mine = jobs.filter((j) => j.kind === kind && !seenJobs.has(j.id));
+    if (mine.length === 0) continue;
+    for (const j of mine) announced.add(j.id);
+    claimedKinds.delete(kind);
+  }
+  seenJobs.clear();
+  for (const j of jobs) seenJobs.add(j.id);
+}
+
 /**
  * A job the UI has just asked the backend to start. While the app is idle the strip
  * is polled every ~4 s, which is fine for a job that runs for minutes and wrong for
@@ -92,15 +122,28 @@ export function stopJob(id: number) {
  *
  * This does not fake anything in the strip — every row still comes from `list_jobs`.
  * It only decides *when* to ask.
+ *
+ * `viewAnswers` is the caller saying "my own command returns this job's answer, and I
+ * print it", so the strip keeps quiet about that job (#88) - for this job, not for the kind.
  */
-export function noteJobStart(kind: string): void {
+export function noteJobStart(kind: string, viewAnswers = false): void {
+  if (viewAnswers) claimedKinds.add(kind);
   void poll();
   let tries = 0;
   const burst = setInterval(() => {
     tries += 1;
     void poll();
     const last = activity.jobs.filter((j) => j.kind === kind).at(-1);
-    if ((last !== undefined && !last.finished) || tries >= 12) clearInterval(burst);
+    if (last !== undefined && !last.finished) {
+      clearInterval(burst);
+      return;
+    }
+    if (tries < 12) return;
+    clearInterval(burst);
+    // Nothing of this kind ever showed up: the action started nothing (a refusal), or its
+    // job was over before the first poll. Either way the claim is spent or worthless, and
+    // must not outlive this action and hush some later run of the same kind.
+    claimedKinds.delete(kind);
   }, 200);
 }
 
@@ -182,10 +225,95 @@ const JOB_LABELS: Record<string, string> = {
   facts: "measuring",
 };
 
+export function jobKind(kind: string): string {
+  return JOB_LABELS[kind] ?? kind;
+}
+
 export function jobLabel(j: JobInfo): string {
-  const kind = JOB_LABELS[j.kind] ?? j.kind;
+  const kind = jobKind(j.kind);
   if (j.finished) return `${kind}: ${j.note || "done"}`;
   if (j.cancelled) return `${kind}: stopping\u2026`;
   if (j.total > 0) return `${kind} ${j.done}/${j.total}`;
   return `${kind}: ${j.note || j.current || "working"}`;
+}
+
+/**
+ * Jobs whose end has already been announced (#88). Module-level, so switching tabs
+ * does not re-toast a job that finished while another view was open: a remounted
+ * view has a fresh ActivityBar, and it must not get a say in what already happened.
+ */
+const announced = new Set<number>();
+
+/** A note this long is a report, not a line: it goes behind the click. Measured on
+ *  this app's own notes — the shortest multi-part one starts at 96 characters. */
+const LINE_MAX = 60;
+
+/** Is this note too long to be one line? */
+function isReport(note: string): boolean {
+  return note.length > LINE_MAX || note.includes(" — ");
+}
+
+/**
+ * The one line a finished run gets on screen (#88): its own sentence when that sentence
+ * is a line, and the outcome word when it is a report. The word never overstates —
+ * `stopped` is printed for a run that ended cancelled however much it got done — and the
+ * full sentence stays available behind the click.
+ */
+export function answerLine(kind: string, note: string, cancelled = false): string {
+  if (isReport(note)) return `${jobKind(kind)}: ${cancelled ? "stopped" : "done"}`;
+  return note || `${jobKind(kind)}: ${cancelled ? "stopped" : "done"}`;
+}
+
+/**
+ * The one answer a finished run gets on screen (#88): the short line, and everything long
+ * about that run — its own sentence and its per-item rows — behind the click. This is the
+ * whole rule in one place, so no view writes its own long toast line.
+ *
+ * `stopped` is whether the run ended cancelled. The command that ran it knows this and
+ * says so in its report, so callers pass it in: reading the strip's own row instead would
+ * guess from a poll that may not have refreshed yet, and a stopped run printed as `done`
+ * is a wrong answer on screen.
+ */
+function runAnswer(
+  kind: string,
+  sentence: string,
+  lines: string[],
+  tone: ToastKind,
+  stopped: boolean,
+): void {
+  const line = answerLine(kind, sentence, stopped);
+  const extra = [sentence, ...lines].filter((s) => s && s !== line);
+  toast(line, tone, 12_000, extra.length ? extra : undefined);
+}
+
+/**
+ * The answer a view prints for a job it started and waited for (#88). One answer per
+ * action: marking the job announced here is what keeps the strip from also announcing
+ * it, and `noteJobStart(kind, true)` is what keeps the order right when the poll sees
+ * the job finish before this call happens. Without `stopped`, the ledger row is the only
+ * clue that the run was cancelled — a guess this function would rather not make.
+ */
+export function answerJob(
+  kind: string,
+  note: string,
+  lines: string[] = [],
+  tone: ToastKind = "info",
+  stopped?: boolean,
+): void {
+  const j = activity.jobs.filter((x) => x.kind === kind).at(-1);
+  if (j?.finished) announced.add(j.id);
+  runAnswer(kind, note, lines, tone, stopped ?? j?.cancelled === true);
+}
+
+/** The finished jobs this session has not been told about yet, marked as told. A run the view
+ *  answered itself is already in `announced` (see `claimViewAnswered`), so it never shows up
+ *  here: the user is told once per action, not twice. */
+export function takeUnannounced(jobs: JobInfo[]): JobInfo[] {
+  const out: JobInfo[] = [];
+  for (const j of jobs) {
+    if (!j.finished || announced.has(j.id)) continue;
+    announced.add(j.id);
+    out.push(j);
+  }
+  return out;
 }

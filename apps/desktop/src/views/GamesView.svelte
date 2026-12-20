@@ -1,14 +1,8 @@
 <script lang="ts">
-  // Games view: one grammar box for the pipeline (`status:`), tags, provenance and the
-  // three #40 queues; version, updates, dupe pairing, online matches. No media concepts
-  // here beyond the file facts the grammar shares (D14 is enforced in SQL, not here).
-  //
-  // #76 stage S6: the four sidebar rails (Five pipeline stages, Sources queues, Tagged
-  // cloud, plus the client-side `filtered` hack they drove) are gone. The box is the
-  // filter, the chips are a view of the box, and the counts the rails wore live inside
-  // autocomplete rows scoped to the query minus the token being typed — the same shape
-  // the media view got in S5. The grid pages by cursor and its actions reach the whole
-  // match set, not the loaded page (rulings C).
+  // Games view: one grammar box in the sidebar drives the grid (#76), plus version,
+  // updates, dupe pairing and online matches. Media concepts stay in the media view
+  // (D14 is enforced in SQL, not here). Actions and select-all reach the whole match
+  // set, not the loaded page.
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import {
@@ -37,8 +31,6 @@
     searchItems,
     storeSelected,
     type AppStatus,
-    type BulkRefusalRow,
-    type BulkStoreNoteRow,
     type GameImportReport,
     type ItemSummary,
     type MatchSuggestion,
@@ -47,9 +39,10 @@
     type Suggestion,
     type UpdateRow,
   } from "../lib/api";
-  import { bad, info } from "../lib/toast.svelte";
+  import { bad, info, warn } from "../lib/toast.svelte";
   import { evictMedia } from "../lib/mediacache.svelte";
   import {
+    answerJob,
     jobPhase,
     jobRunning,
     jobState,
@@ -60,7 +53,6 @@
   } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
-  import ReportBar from "../components/ReportBar.svelte";
   import TileGrid from "../components/TileGrid.svelte";
 
   let { status }: { status: AppStatus } = $props();
@@ -68,9 +60,6 @@
   let items = $state<ItemSummary[]>([]);
   let thumbs = $state<Record<string, string>>({});
   let panel = $state<"library" | "updates" | "pairs" | "matches">("library");
-  let report = $state<string | null>(null);
-  let gameFailures = $state<string[]>([]);
-  let loadError = $state<string | null>(null);
   let updates = $state<UpdateRow[]>([]);
   let pairs = $state<PairSuggestion[]>([]);
   let checkingUpdates = $state(false);
@@ -100,9 +89,6 @@
    *  *Measure my files* button relies on too (it has no `disabled` at all). */
   const storeRunning = $derived(jobRunning("store"));
   const storeStopping = $derived(jobStopping("store"));
-  /** The last measurement's summary, so the job's numbers are not stranded in the
-   *  activity strip that disappears a few seconds later. */
-  let factsNote = $state<string | null>(null);
   const updateCount = $derived(updates.length);
 
   // ---------- the query box (#76 stage S6) ----------
@@ -134,8 +120,9 @@
       const next = text.trim();
       if (next === committed) return;
       committed = next;
-      // A keystroke page has no total, and it must not show the previous query's number
-      // either: the total is dropped the moment the query changes (invariant 27).
+      // A typed query is about the grid, so the queue panels give way to it (#85).
+      panel = "library";
+      // The total is dropped the moment the query changes (inv 27).
       total = null;
       needsFacts = false;
       shapes = [];
@@ -162,33 +149,6 @@
     rewrite(kept.join(" "));
   }
 
-  function insertTerm(term: string) {
-    const all = tokens();
-    if (!all.includes(term)) all.push(term);
-    rewrite(all.join(" "));
-  }
-
-  /** A preset is one click and visible in the grammar: it writes (or clears) the
-   *  predicate, it does not keep a parallel filter state of its own. These are the three
-   *  #40 queues the old Sources rail wore as badges. */
-  const PRESETS: { label: string; term: string; why: string }[] = [
-    {
-      label: "no tags",
-      term: "-has:tags",
-      why: "games with no tags at all — the queue for tagging by hand",
-    },
-    {
-      label: "local only",
-      term: "stored:local-only",
-      why: "a folder on disk and no online source — the queue for adding links and tags",
-    },
-    {
-      label: "no local file",
-      term: "-stored:disk",
-      why: "no folder in the library and nothing stored: the link is all that is left",
-    },
-  ];
-
   /** Two `status:` terms cannot both be true: `items.status` is one column, so
    *  `status:seen status:played` is an empty grid by construction, not a search that
    *  found nothing. `ext:` is not on this list — the games grammar refuses it as an
@@ -211,7 +171,7 @@
     }
     for (const [key, terms] of byKey) {
       if (terms.length > 1) {
-        return `${terms.join(" ")} cannot both be true: an item has exactly one \`${key}:\` value, so this matches nothing`;
+        return `${terms.join(" ")} cannot both be true — one ${key} value per item`;
       }
     }
     return null;
@@ -323,30 +283,26 @@
     }
   }
 
-  /** The `M` in "N matches · M total": how many games the vault holds. It is the number
-   *  the old "Everything" rail wore, and it is one statement. */
+  /** The `M` in "N matches · M in the library". */
   async function loadLibraryCount() {
     try {
       const kinds = Object.fromEntries(await getKindStats());
       libraryCount = kinds["game"] ?? 0;
     } catch (e) {
-      loadError = `games could not be counted: ${e}`;
+      bad(`games could not be counted: ${e}`);
     }
   }
 
-  /** The full read: page + total, the library count, and the update list. Called on mount
-   *  and whenever a job moves, which is how imported cards (and their covers) arrive one
-   *  by one. No facet count is loaded here at all: it is paid for inside an autocomplete
-   *  row, scoped to the query already typed (plan §5). */
+  /** The full read: page + total, the library count, the update list. Called on mount
+   *  and whenever a job moves. */
   async function load() {
-    loadError = null;
     committed = text.trim();
     await runQuery(true);
     await loadLibraryCount();
     try {
       updates = await listUpdates(100);
     } catch (e) {
-      loadError = `updates could not be read: ${e}`;
+      bad(`updates could not be read: ${e}`);
     }
   }
 
@@ -363,33 +319,17 @@
    *  view's query, so `needsFacts` is read from the vault again. */
   async function measureFilesNow() {
     try {
-      // Same as the media view: the strip must be looking while the job starts, or the
-      // row that carries its Stop control never appears on screen.
+      // The strip must be looking while the job starts, or its Stop control never shows.
       noteJobStart("facts");
-      const r = await measureFiles();
-      // The job's own sentence, plus the one thing it cannot tell from inside: whether
-      // any row is **left** un-asked. A host that refuses still answers its row, and a
-      // sweep that was stopped leaves rows behind, so "stopped early" and "this vault is
-      // still un-measured" are two statements and only `facts_status` separates them.
+      await measureFiles();
+      // The one thing the job cannot tell from inside: whether any row is left
+      // un-asked. Its own numbers are on the toast the strip raises when it ends.
       const after = await factsStatus().catch(() => null);
-      factsNote =
-        after === null
-          ? r.summaryText
-          : `${r.summaryText} — ${
-              after.pending
-                ? "rows are still waiting, and the next run resumes where this one stopped"
-                : "every row in this vault has been asked"
-            }`;
-      report = factsNote;
-      // Re-read the grid here rather than waiting for the activity poll to notice: a
-      // small vault can start and finish the job between two polls, and a card that
-      // keeps saying "not measured yet" after the sweep did finish is the lie this
-      // stage exists to remove. The subscription is still what refreshes the grid for a
-      // job started from the other view.
+      if (after?.pending) warn("rows still waiting");
+      // Re-read now instead of waiting a poll: a small vault finishes between two.
       void load();
     } catch (e) {
-      factsNote = `${e}`;
-      report = `${e}`;
+      bad(`measure failed: ${e}`);
     }
   }
 
@@ -407,17 +347,21 @@
       const ids = await searchItemIds("games", committed || undefined);
       selectedIds = new Set(ids);
     } catch (e) {
-      report = `select all failed: ${e}`;
+      bad(`select all failed: ${e}`);
     }
   }
 
-  function gamesReport(r: GameImportReport): string {
-    gameFailures = r.failures;
-    return (
+  function gamesReport(r: GameImportReport): void {
+    // One line, its counts behind the click (#88); the per-folder failures are detail
+    // too, each in the scanner's own words.
+    answerJob(
+      "games",
       `games: ${r.imported} imported (${r.withThumb} with cover)` +
-      (r.skipped ? `, ${r.skipped} already in vault` : "") +
-      (r.stopped ? ", stopped early — everything before that is stored" : "") +
-      (r.failures.length ? `, ${r.failures.length} failed (see details)` : "")
+        (r.skipped ? `, ${r.skipped} already in vault` : "") +
+        (r.stopped ? ", stopped early" : ""),
+      r.failures,
+      r.failures.length ? "bad" : "info",
+      r.stopped,
     );
   }
 
@@ -428,12 +372,13 @@
   ) {
     const path = await open(opts);
     if (typeof path !== "string") return;
-    report = null;
+    // One job of kind `games` either way (folder, zip or exe), and this view answers it (#88).
+    noteJobStart("games", true);
     try {
-      report = gamesReport(await run(path));
+      gamesReport(await run(path));
       await load();
     } catch (e) {
-      report = `${failLabel}: ${e}`;
+      bad(`${failLabel}: ${e}`);
     }
   }
 
@@ -461,14 +406,24 @@
   async function doCheckUpdates() {
     if (checkingUpdates) return;
     checkingUpdates = true;
-    info("checking each tracked game once, respecting site rate limits…");
+    // The rate limits and the cookie this run respects are the button's own tooltip, and the
+    // strip already says it is running: a toast saying both is a second message about one
+    // action (#88).
+    noteJobStart("updates", true);
     try {
       const r = await checkUpdates();
-      info(
+      // The count is the line; which games changed is the list behind the click, because a run
+      // that found six updates does not get six sentences on screen.
+      answerJob(
+        "updates",
         `checked ${r.checked} source links` +
-        (r.updated ? ` → ${r.updated} updated: ${r.updatedTitles.join(", ")}` : " → nothing new") +
-        (r.failures ? ` (${r.failures} could not be reached)` : "") +
-        (r.stopped ? " (stopped)" : ""));
+          (r.updated ? ` → ${r.updated} updated` : " → nothing new") +
+          (r.failures ? ` (${r.failures} could not be reached)` : "") +
+          (r.stopped ? " (stopped)" : ""),
+        r.updatedTitles.map((t) => `updated: ${t}`),
+        r.failures || r.stopped ? "warn" : "info",
+        r.stopped,
+      );
       await load();
     } catch (e) {
       bad(`update check failed: ${e}`);
@@ -510,70 +465,64 @@
     const ids = [...selectedIds];
     if (ids.length === 0 || refetching) return;
     refetching = true;
+    noteJobStart("enrich", true);
     try {
       const r = await reEnrichItems(ids);
-      report =
-        `re-fetched ${r.items} item(s): ${r.enriched} of ${r.sources} sources gave something` +
-        (r.failed ? `, ${r.failed} item(s) failed` : "") +
-        (r.stopped ? ", stopped early" : "");
+      answerJob(
+        "enrich",
+        `re-fetched ${r.items}: ${r.enriched} of ${r.sources} sources gave something` +
+          (r.failed ? `, ${r.failed} failed` : "") +
+          (r.stopped ? ", stopped early" : ""),
+        [],
+        r.failed || r.stopped ? "warn" : "info",
+        r.stopped,
+      );
       await load();
     } catch (e) {
-      report = `re-fetch failed: ${e}`;
+      bad(`re-fetch failed: ${e}`);
     } finally {
       refetching = false;
     }
   }
 
-  // #73 *Store selected*: one cancellable job over the whole match set. For games the
-  // honest answer is mostly refusals — a dlsite/f95 page or a local game folder is not
-  // a single file to pull — so the button states what it can fetch and why the rest is
-  // skipped, rather than pretending. It reaches the whole query because *Select all*
-  // fills `selectedIds` from `searchItemIds` (rulings C), not just the loaded page.
+  // #73 *Store selected*: one cancellable job over the whole match set — Select all
+  // fills `selectedIds` from `searchItemIds`, not just the loaded page. The run's long
+  // answer (skips, half-stored items) is the detail behind one toast line (#88).
   let storing = $state(false);
   // "A store is happening in front of me": my own invoke has not returned, or the strip
   // still holds an **unfinished** store job. A finished one re-arms this, on purpose.
   const storeBusy = $derived(storing || storeRunning);
-  /** Which phase the unfinished run is in. The examination is the first phase and the long
-   *  one — tens of seconds over a 100 000-row selection in both profiles (TESTING item
-   *  54) — and it asks for no bytes. A button reading only `storeBusy` would sit on
-   *  `Storing…` through all of it, claiming work that has not started; it names the
-   *  backend's own phase instead, the same words the strip prints. (#73) */
+  /** The examination is the first and long phase (tens of seconds over a 100 000-row
+   *  selection, TESTING item 54) and asks for no bytes, so the button names the
+   *  backend's own phase instead of claiming work that has not started. (#73) */
   const storeExamining = $derived(storeBusy && jobPhase("store") === STORE_PHASE_EXAMINING);
-  let storeRefusals = $state<BulkRefusalRow[]>([]);
-  let storeTruncated = $state(false);
-  let storeRefusalsOpen = $state(false);
-  // The other half of the run's answer, and deliberately its own block: an item whose
-  // bytes reached the vault was not skipped, so its sentence ("stored as image/png;
-  // the picture would not decode into a tile", "stored, but no first-frame thumbnail")
-  // must not join the refusal tally — and a run that stored 20 things with 3 holes
-  // must not read as 20 clean stores either. The wording is the store path's own,
-  // the same sentence the Sources panel prints for one item. (#73)
-  let storeNotes = $state<BulkStoreNoteRow[]>([]);
-  let storeNotesTruncated = $state(false);
-  let storeNotesOpen = $state(false);
   async function doBatchStore() {
     const ids = [...selectedIds];
     if (ids.length === 0 || storeBusy) return;
     storing = true;
-    storeRefusals = [];
-    storeTruncated = false;
-    storeRefusalsOpen = false;
-    storeNotes = [];
-    storeNotesTruncated = false;
-    storeNotesOpen = false;
-    noteJobStart("store");
+    // The strip stays out of this one: this command returns the run's sentence, so the
+    // answer is printed here once, short, with the sentence and the per-item lines behind
+    // the click (#88).
+    noteJobStart("store", true);
     try {
       const r = await storeSelected(ids);
-      report = r.summary;
-      storeRefusals = r.details;
-      storeTruncated = r.detailsTruncated;
-      storeRefusalsOpen = r.details.length > 0;
-      storeNotes = r.notes;
-      storeNotesTruncated = r.notesTruncated;
-      storeNotesOpen = r.notes.length > 0;
+      const detail = [
+        ...r.details.map((f) => `${f.title || f.id} — ${f.reason}`),
+        ...r.notes.map((n) => `${n.title || n.id} — ${n.note}`),
+      ];
+      if (r.detailsTruncated || r.notesTruncated)
+        detail.push("list capped; the count is the full set");
+      // the report's own `stopped`, not the strip's idea of it (#88)
+      answerJob(
+        "store",
+        r.summary,
+        detail,
+        r.details.length || r.notes.length ? "warn" : "info",
+        r.stopped,
+      );
       await load();
     } catch (e) {
-      report = `store failed: ${e}`;
+      bad(`store failed: ${e}`);
     } finally {
       storing = false;
     }
@@ -590,7 +539,7 @@
       selectMode = false;
       await load();
     } catch (e) {
-      report = `batch delete failed: ${e}`;
+      bad(`batch delete failed: ${e}`);
     }
   }
 
@@ -605,16 +554,24 @@
 
   async function doFindMatches() {
     if (matchesJob === "running") return;
-    info("searching DLsite (and f95 with a login cookie) for your local-only games…");
+    // Which sites this searches, and that f95 needs its cookie, is the button's tooltip
+    // already, and the strip says the run is going on: a toast for that is a second message
+    // about one action (#88).
+    noteJobStart("matches", true);
     try {
       const r = await findMatches();
-      info(
-        `scanned ${r.scanned} local-only game${r.scanned === 1 ? "" : "s"} → ` +
-        (r.suggestions
-          ? `${r.suggestions} suggestions for ${r.withSuggestions} game${r.withSuggestions === 1 ? "" : "s"}`
-          : "no confident matches") +
-        (r.failures.length ? ` (${r.failures.length} site problems — see below)` : "") +
-        (r.stopped ? " (stopped)" : ""));
+      answerJob(
+        "matches",
+        `scanned ${r.scanned} local-only game${r.scanned === 1 ? "" : "s"}` +
+          (r.suggestions
+            ? ` → ${r.suggestions} suggestions for ${r.withSuggestions} game${r.withSuggestions === 1 ? "" : "s"}`
+            : " → no confident matches") +
+          (r.failures.length ? ` (${r.failures.length} site problems)` : "") +
+          (r.stopped ? " (stopped)" : ""),
+        r.failures,
+        r.failures.length || r.stopped ? "warn" : "info",
+        r.stopped,
+      );
       matches = await listMatchSuggestions();
       await load();
     } catch (e) {
@@ -628,12 +585,16 @@
     try {
       await addSource(s.itemId, s.url);
       await clearItemSuggestions(s.itemId);
-      info(`linked ${s.site} to "${s.itemTitle}" — fetching its metadata…`);
+      // The link is the answer; the fetch it starts is a strip row this view waits for, so the
+      // strip does not announce that job as well (#88).
+      noteJobStart("enrich", true);
       try {
-        await reEnrichItem(s.itemId); // job: cover + title/version arrive in the strip
+        const r = await reEnrichItem(s.itemId);
+        answerJob("enrich", `linked ${s.site}: ${r.enriched} of ${r.sources} sources answered`);
       } catch {
-        // enrich job busy — the user can re-fetch from the item editor
-        info(`linked ${s.site} to "${s.itemTitle}" — press Re-fetch metadata in its editor when the queue is free`);
+        // Nothing else says the metadata did not come, so the reason stays on the line. How to
+        // retry it is the item editor's own button.
+        info(`linked ${s.site}; metadata waits for the queue`);
       }
       matches = await listMatchSuggestions();
       await load();
@@ -660,185 +621,100 @@
 </script>
 
 <div class="view-toolbar">
-  <button disabled={importJob === "running"} onclick={doImportGames} title="Scans the folder (nested layouts OK) and stores a pointer to each game">
-    + Game folder
-  </button>
-  <button disabled={importJob === "running"} onclick={doImportZip} title="Fingerprints the engine inside the zip; the zip stays where it is">
-    + Game zip
-  </button>
-  <button disabled={importJob === "running"} onclick={doImportExe} title="Point straight at the launcher; its folder becomes the game">
-    + Game .exe
-  </button>
-  <input
-    class="search-box query-box"
-    type="text"
-    placeholder='status:wishlist "summer witch" renpy -stored:disk'
-    aria-label="Query the games library"
-    aria-autocomplete="list"
-    bind:value={text}
-    oninput={(e) => {
-      retype();
-      void suggestFor(e.currentTarget.value);
-    }}
-    onkeydown={(e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        commitQuery();
-      } else if (e.key === "Escape") {
-        suggest = [];
-      }
-    }}
-    onblur={() => {
-      suggest = [];
-      if (text.trim() !== committed) commitQuery();
-    }}
-  />
+  <button disabled={importJob === "running"} onclick={doImportGames} title="scans the folder, nested layouts included">+ folder</button>
+  <button disabled={importJob === "running"} onclick={doImportZip} title="fingerprints the engine inside; the zip stays where it is">+ zip</button>
+  <button disabled={importJob === "running"} onclick={doImportExe} title="point at the launcher; its folder becomes the game">+ .exe</button>
   <span class="spacer"></span>
   {#if selectMode}
     <span class="hint">{selectedIds.size} selected</span>
-    <button onclick={() => void selectAllMatches()}>Select all</button>
+    <button onclick={() => void selectAllMatches()} title="the whole match set, not the rows on screen">Select all</button>
     <button
       disabled={storeBusy || selectedIds.size === 0}
       onclick={doBatchStore}
-      title="store the bytes for whatever the selection can fetch — a game page or a folder is not a single file, so it reports what it skipped and why; runs as one job you can stop"
+      title="one stoppable job; every skip is named with its reason"
     >
-      {storeStopping ? "stopping…" : storeBusy ? (storeExamining ? "Examining…" : "Storing…") : "Store selected"}
+      {storeStopping ? "stopping…" : storeBusy ? (storeExamining ? "Examining…" : "Storing…") : "Store"}
     </button>
-    <button disabled={refetching || selectedIds.size === 0} onclick={doBatchRefetch} title="re-fetch online info for the selection — runs as a job you can stop">
-      {refetching ? "Re-fetching…" : "Re-fetch metadata"}
+    <button disabled={refetching || selectedIds.size === 0} onclick={doBatchRefetch} title="one stoppable job">
+      {refetching ? "Re-fetching…" : "Re-fetch"}
     </button>
     <button
       class="danger"
       disabled={selectedIds.size === 0}
       onclick={() => (confirmBatchDelete = true)}
     >
-      Delete selected
+      Delete
     </button>
     <button class="ghost" onclick={() => { selectMode = false; selectedIds = new Set(); }}>Done</button>
   {:else}
     <button class="ghost" onclick={() => (selectMode = true)}>Select…</button>
   {/if}
-  {#if importJob === "running"}
-    <span class="hint">import running — other buttons stay usable, watch the strip above</span>
-  {/if}
 </div>
 
-{#if report}
-  <ReportBar
-    text={report}
-    onDismiss={() => {
-      report = null;
-      storeRefusalsOpen = false;
-      storeNotesOpen = false;
-    }}
-  />
-  {#if storeRefusalsOpen && storeRefusals.length > 0}
-    <div class="report">
-      <details class="details" open>
-        <summary>
-          why {storeRefusals.length} item{storeRefusals.length === 1 ? " was" : "s were"} skipped
-          {#if storeTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
-        </summary>
-        <ul>
-          {#each storeRefusals as f (f.id)}
-            <li>
-              <strong>{f.title || f.id}</strong> — {f.reason}
-            </li>
-          {/each}
-        </ul>
-      </details>
-    </div>
-  {/if}
-  {#if storeNotesOpen && storeNotes.length > 0}
-    <div class="report">
-      <details class="details" open>
-        <summary>
-          {storeNotes.length} stored item{storeNotes.length === 1 ? "" : "s"} with nothing to show in the grid
-          {#if storeNotesTruncated}<span class="hint">(list capped; the report's count is the full set)</span>{/if}
-        </summary>
-        <ul>
-          {#each storeNotes as n (n.id)}
-            <li>
-              <strong>{n.title || n.id}</strong> — {n.note}
-            </li>
-          {/each}
-        </ul>
-      </details>
-    </div>
-  {/if}
-  {#if gameFailures.length > 0}
-    <div class="report">
-      <details class="details">
-        <summary>details ({gameFailures.length} problems)</summary>
-        <ul>
-          {#each gameFailures as f}
-            <li>{f}</li>
-          {/each}
-        </ul>
-      </details>
-    </div>
-  {/if}
-{/if}
-{#if loadError}
-  <ReportBar text={loadError} tone="error" onDismiss={() => (loadError = null)} />
-{/if}
-
-{#if panel === "library"}
-  {#if queryError}
-    <p class="query-error">{queryError}</p>
-  {/if}
-  {#if conflict}
-    <p class="query-conflict">{conflict}</p>
-  {/if}
-
-  <div class="query-presets">
-    <span class="hint">presets</span>
-    {#each PRESETS as p (p.term)}
-      <button
-        class="preset"
-        class:on={tokens().includes(p.term)}
-        title={p.why}
-        onclick={() => (tokens().includes(p.term) ? removeTerm(p.term) : insertTerm(p.term))}
-      >
-        {p.label}
-      </button>
-    {/each}
-  </div>
-
-  {#if suggest.length > 0}
-    <div class="query-suggest">
-      {#each suggest as s (s.token)}
-        <button
-          class="suggest"
-          aria-label="use {s.token}"
-          title={s.count === null
-            ? "grammar, not a count from this vault"
-            : s.token.startsWith("-")
-              ? `${s.count} items carry this, and those are the rows that leave the grid`
-              : `${s.count} games match this on top of the query already typed`}
-          onclick={() => acceptSuggestion(s)}
-        >
-          <code>{s.token}</code>
-          <span class="suggest-count">{s.count === null ? "" : s.count}</span>
-        </button>
-      {/each}
-    </div>
-  {/if}
-
-  <div class="query-chips">
-    {#if querying}
-      <span class="hint">filters</span>
-      {#each tokens() as term (term)}
-        <button class="chip" title="click to remove this term from the box" onclick={() => removeTerm(term)}>
-          {term}<span class="chip-x" aria-hidden="true">×</span>
-        </button>
-      {/each}
-      <button class="link" onclick={() => rewrite("")}>clear</button>
-    {:else}
-      <span class="hint">no filters — the whole games library</span>
+<div class="main">
+  <nav class="sidebar">
+    <div class="section">Query</div>
+    <input
+      class="search-box query-box"
+      type="text"
+      placeholder='status:wishlist "summer witch" renpy -stored:disk'
+      aria-label="Query the games library"
+      aria-autocomplete="list"
+      title="per session, never saved to disk; tags match exactly as spelled"
+      bind:value={text}
+      oninput={(e) => {
+        retype();
+        void suggestFor(e.currentTarget.value);
+      }}
+      onkeydown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commitQuery();
+        } else if (e.key === "Escape") {
+          suggest = [];
+        }
+      }}
+      onblur={() => {
+        suggest = [];
+        if (text.trim() !== committed) commitQuery();
+      }}
+    />
+    {#if queryError}
+      <p class="query-error">{queryError}</p>
     {/if}
-    <span class="spacer"></span>
-    <span class="query-count">
+    {#if conflict}
+      <p class="query-conflict">{conflict}</p>
+    {/if}
+    {#if suggest.length > 0}
+      <div class="query-suggest">
+        {#each suggest as s (s.token)}
+          <button
+            class="suggest"
+            aria-label="use {s.token}"
+            title={s.count === null
+              ? "grammar, not a count from this vault"
+              : s.token.startsWith("-")
+                ? `${s.count} items carry this — they leave the grid`
+                : `${s.count} games match this on top of the query typed`}
+            onclick={() => acceptSuggestion(s)}
+          >
+            <code>{s.token}</code>
+            <span class="suggest-count">{s.count === null ? "" : s.count}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if querying}
+      <div class="query-chips">
+        {#each tokens() as term (term)}
+          <button class="chip" title="remove" onclick={() => removeTerm(term)}>
+            {term}<span class="chip-x" aria-hidden="true">×</span>
+          </button>
+        {/each}
+        <button class="link" onclick={() => rewrite("")}>clear</button>
+      </div>
+    {/if}
+    <div class="query-count">
       {#if total === null}
         … matches
       {:else if needsFacts && measuring}
@@ -849,10 +725,10 @@
         {total} match{total === 1 ? "" : "es"}
       {/if}
       {#if libraryCount > 0} · {libraryCount} in the library{/if}
-    </span>
+    </div>
     {#if shapes.length > 0}
       <details class="details query-diagnostic">
-        <summary>how this query ran ({shapes.length} tag term{shapes.length === 1 ? "" : "s"})</summary>
+        <summary>how this query ran</summary>
         <ul>
           {#each shapes as note (note)}
             <li><code>{note}</code></li>
@@ -860,52 +736,36 @@
         </ul>
       </details>
     {/if}
-  </div>
-{/if}
 
-<div class="main">
-  <nav class="sidebar">
-    <div class="section">Library</div>
-    <button class="nav-item" class:active={panel === "library"} onclick={() => (panel = "library")}>
-      Everything <span class="count">{libraryCount}</span>
-    </button>
-    <div class="hint">The five pipeline stages are grammar now: type <code>status:</code> in
-      the box, or pick one from the rows it offers — each row wears the count for the query
-      already typed. A stage is a term like any other, so it composes
-      (<code>status:wishlist renpy</code>), and a stage outside the five the grammar knows is
-      not a term at all.</div>
-
-    <div class="section">Keep current</div>
+    <div class="section">Queues</div>
     <button class="nav-item" class:active={panel === "updates"} onclick={() => (panel = "updates")}>
       Updates <span class="count">{updateCount}</span>
     </button>
     <button class="nav-item" class:active={panel === "pairs"} onclick={openPairs}>
       Possible dupes <span class="count">{pairs.length || ""}</span>
     </button>
+
+    <div class="section">Match</div>
     <button class="nav-item" class:active={panel === "matches"} onclick={openMatches}>
       Online matches <span class="count">{matches.length || ""}</span>
     </button>
 
     <div class="section">Vault</div>
-    <div class="vault-info">{status.vaultRoot}</div>
-    <div class="hint">The query box is per session and is never saved to disk, and it is
-      not case-folded for tags: a tag matches exactly as it is spelled.</div>
+    <div class="vault-info" title={status.vaultRoot}>{status.vaultRoot}</div>
   </nav>
 
   <main class="content">
     {#if panel === "updates"}
       <h2 class="panel-title">Updates</h2>
       <div class="row">
-        <button class="primary" disabled={updatesJob === "running" || checkingUpdates} onclick={doCheckUpdates}>
+        <button class="primary" disabled={updatesJob === "running" || checkingUpdates} onclick={doCheckUpdates} title="re-visits the pages of games you track and records version changes">
           {updatesJob === "running" ? "Checking… (see strip)" : "Check updates now"}
         </button>
-        <span class="hint">Re-visits the DLsite pages and f95 threads of games you track, and records version changes here.</span>
       </div>
       {#if updates.length === 0}
-        <div class="empty">
+        <div class="empty" title="completion is a tag, not a full stop: a Complete game still reports a new version">
           <strong>No updates recorded yet.</strong><br />
-          Clip or import a DLsite / f95 link for a game, then press <em>Check updates now</em>.
-          A game you marked Complete still shows up here — completion is a tag, not a full stop.
+          <span class="hint">Track a game, then press <em>Check updates now</em>.</span>
         </div>
       {:else}
         {#each updates as u (`${u.itemId}-${u.seenAt}`)}
@@ -929,11 +789,11 @@
 
     {:else if panel === "pairs"}
       <h2 class="panel-title">Possible duplicates</h2>
-      <p class="hint">Same title once version/engine brackets are dropped — the usual DLsite origin + f95 thread +
-        local folder triple. Nothing merges itself; you decide which entry to keep.</p>
+      <p class="hint">Same title once the version and engine brackets are dropped. Nothing merges itself.</p>
       {#if pairs.length === 0}
-        <div class="empty"><strong>No duplicates found.</strong><br />Two games whose titles match once brackets
-          (<code>[v0.12]</code>, <code>[renpy]</code>) are stripped would show up here.</div>
+        <div class="empty" title="two games whose titles match once brackets like [v0.12] or [renpy] are stripped">
+          <strong>No duplicates found.</strong>
+        </div>
       {:else}
         {#each pairs as p (`${p.aId}-${p.bId}`)}
           <div class="pair-row">
@@ -968,18 +828,17 @@
 
     {:else if panel === "matches"}
       <h2 class="panel-title">Online matches for local games</h2>
-      <p class="hint">Games tracked only by a local folder are matched against DLsite's and f95zone's own search.
-        f95 search needs its login cookie (Sources panel). Nothing links itself — you accept a match or dismiss it.</p>
       <div class="row">
-        <button class="primary" disabled={matchesJob === "running"} onclick={doFindMatches}>
+        <button class="primary" disabled={matchesJob === "running"} onclick={doFindMatches} title="games with no online source only; polite per-site rate limits; f95 search needs its cookie in Settings">
           {matchesJob === "running" ? "Searching… (see strip)" : "Find online matches"}
         </button>
-        <span class="hint">Only games with no online source yet; polite per-site rate limits apply.</span>
       </div>
+      <p class="hint">Nothing links itself: you attach a match or dismiss it.</p>
       {#if matches.length === 0}
-        <div class="empty"><strong>No open suggestions.</strong><br />Press <em>Find online matches</em> —
-          imported games are matched by title once <code>[v0.12]</code> / <code>[renpy]</code> noise is stripped,
-          and only confident hits (≥60%) are proposed.</div>
+        <div class="empty" title="matched by title once brackets are stripped; only confident hits are proposed">
+          <strong>No open suggestions.</strong><br />
+          <span class="hint">Press <em>Find online matches</em>.</span>
+        </div>
       {:else}
         {#each matches as s (`${s.itemId}-${s.site}-${s.url}`)}
           <div class="pair-row">
@@ -1003,53 +862,39 @@
       <div class="empty facts-row">
         {#if measuring}
           <strong>Measuring now.</strong><br />
-          One job is reading what each file says about itself: sizes, durations, picture
-          dimensions, the extension the file it points at carries. Its progress is in the
-          activity strip, where it can also be stopped — and both views re-read themselves
-          when it ends, because a sweep that was stopped halfway is not a library that was
-          measured.
+          <span class="hint" title="its progress and its Stop button are in the strip above; both views re-read themselves when the job ends, because a sweep stopped halfway is not a library that was measured">
+            the strip above shows its progress
+          </span>
         {:else}
           <strong>Not measured yet.</strong><br />
-          This query asks about facts the vault has never read off the files — sizes,
-          durations, picture dimensions, what extension a file calls itself. A NULL fact
-          never matches, so this is not "nothing has it", it is "nobody has looked".
+          <span class="hint" title="sizes, durations, picture dimensions, the extension a file carries. A NULL fact never matches, so this is nobody has looked — not nothing has it.">
+            this query asks for file facts this vault has not read
+          </span>
           <br /><br />
-          <button
-            onclick={measureFilesNow}
-            title="one cancellable job that reads the vault's own files, the first bytes of each file on disk, and a range request per link — never a whole body to answer a filter word"
-          >
+          <button onclick={measureFilesNow} title="one stoppable job: the vault's own files, the first bytes of each file on disk, a range request per link">
             Measure my files
           </button>
-          {#if factsNote}<span class="hint">{factsNote}</span>{/if}
         {/if}
       </div>
     {:else if items.length === 0}
-      <div class="empty">
+      <div
+        class="empty"
+        title="A stage is one word — status:wishlist — and it composes. A bare word is one tag, tag:“…” is an exact name with its namespace, a quoted phrase searches titles and circles, source:dlsite pins provenance. Tags match exactly, case and all: RenPy finds nothing where renpy does. An item has one status: value, so status:seen status:played is empty by construction."
+      >
         <strong>{queryError
-          ? "Nothing is shown: the box does not parse."
+          ? "Nothing shown: the box does not parse."
           : conflict
-            ? "Nothing is shown: the box says this cannot match."
+            ? "Nothing shown: the box says this cannot match."
             : querying
               ? `Nothing matches "${committed}".`
               : "No games in the vault."}</strong><br />
-        {#if conflict}
-          {conflict} A fact that was never measured would read *Not measured yet* instead: a
-          NULL column never matches, so an unmeasured vault is not a vault without it.
-          <br /><br />
-        {/if}
         {#if querying}
-          A stage is one word — <code>status:wishlist</code>, and it composes with the rest.
-          A bare word is one tag, <code>tag:"…"</code> is an exact name including its namespace,
-          a quoted phrase searches titles and circles, and <code>source:dlsite</code> pins
-          provenance. Tags match exactly, case and all: <code>RenPy</code> finds nothing where
-          <code>renpy</code> does. An item has exactly one <code>status:</code> value, so
-          <code>status:seen status:played</code> is empty by construction.
-          <br /><br />
+          <button class="ghost" onclick={() => rewrite("")}>clear the box</button>
+        {:else}
+          <span class="hint">
+            + folder, + zip, or + .exe. Everything imported is editable — click any card.
+          </span>
         {/if}
-        Import games with <em>+ Game folder</em> (nested layouts OK), <em>+ Game zip</em>
-        (zipped repacks), or <em>+ Game .exe</em> (point straight at the launcher).
-        <br /><br />
-        <span class="hint">Everything imported is editable — click any card to correct it.</span>
       </div>
     {:else}
       <TileGrid

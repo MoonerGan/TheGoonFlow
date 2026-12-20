@@ -52,6 +52,7 @@
   // one-shot results ("stored image/webp, 240 KB", "could not save") are toasts
   // now, so they no longer take a line inside the section they came from
   import { bad, info, toast } from "../lib/toast.svelte";
+  import { answerJob, noteJobStart } from "../lib/activity.svelte";
   import { evictMedia } from "../lib/mediacache.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import Section from "./Section.svelte";
@@ -349,7 +350,7 @@
     if (!url) return;
     try {
       const site = await addSource(item.id, url);
-      info(`linked to ${site} — press “Re-fetch metadata” to pull art/tags`);
+      info(`linked to ${site}`);
       newSource = "";
       detail = await getItem(item.id);
       onChanged();
@@ -372,6 +373,10 @@
     if (enriching) return;
     enriching = true;
     enrichReport = null;
+    // The report belongs in this dialog, where there is room for a source list, so this view
+    // answers the run and the strip keeps quiet about that job (#88). The strip still shows it
+    // *running*, with its Stop control, which is what a fetch that takes minutes needs.
+    noteJobStart("enrich", true);
     try {
       enrichReport = await reEnrichItem(item.id);
       detail = await getItem(item.id);
@@ -403,11 +408,18 @@
   async function storeImage(url: string) {
     if (storingImage) return;
     storingImage = url;
+    noteJobStart("image", true);
     try {
       const r = await storeSourceImage(item.id, url);
-      info(r.already
-        ? "the vault already had these exact bytes — stored once, deduped by content hash"
-        : `stored ${r.mime}, ${Math.max(1, Math.round(r.bytes / 1024))} KB${r.tile ? ", and it became the grid tile" : ""}`);
+      // The line is what happened to *these bytes*; why a repeat costs nothing is the
+      // explanation behind the click (#88).
+      answerJob(
+        "image",
+        r.already
+          ? "these exact bytes were already in the vault"
+          : `stored ${r.mime}, ${Math.max(1, Math.round(r.bytes / 1024))} KB${r.tile ? ", and it became the grid tile" : ""}`,
+        r.already ? ["stored once, deduped by content hash"] : [],
+      );
       evictMedia([item.id]);
       detail = await getItem(item.id);
       await loadImages();
@@ -471,12 +483,16 @@
   async function doExtract() {
     if (extracting) return;
     extracting = true;
+    noteJobStart("extract", true);
     try {
       const r = await extractGame(item.id);
-      info(
-        `extracted ${r.entries} entries → ${r.dest}` +
-        (r.sourceAdded ? " · folder linked as a source" : "") +
-        (r.note ? ` · ${r.note}` : ""));
+      // The count is the line; where the bytes went is a path, and a path is never a line.
+      answerJob(
+        "extract",
+        `extracted ${r.entries} entries` + (r.sourceAdded ? " · folder linked as a source" : ""),
+        [r.dest, ...(r.note ? [r.note] : [])],
+        r.note ? "warn" : "info",
+      );
       launchPlan = await previewLaunch(item.id);
       xplan = await extractPlan(item.id);
       detail = await getItem(item.id);
@@ -548,7 +564,7 @@
     launchingMod = m.id;
     try {
       const r = await launchMod(item.id, m.id);
-      info(`started ${m.name}` + (r.note ? ` · ${r.note}` : ""));
+      info(`started ${m.name}`, r.note ? [r.note] : undefined);
     } catch (e) {
       bad(String(e));
     } finally {
@@ -560,7 +576,7 @@
     try {
       const r = await applyMod(item.id, m.id);
       mods = await listMods(item.id);
-      info(`deployed ${m.name} — originals kept as .flowbak`);
+      info(`deployed ${m.name}`, ["originals kept as .flowbak"]);
       void r;
       onChanged();
     } catch (e) {
@@ -586,13 +602,18 @@
   async function doStoreVideo() {
     if (storing) return;
     storing = true;
-    info("storing… (watch the activity strip)");
+    // The strip shows the job running with its Stop button, so a toast announcing that the
+    // store has begun is a second message about one action (#88).
+    noteJobStart("video", true);
     try {
       const r = await storeVideo(item.id);
-      info(
+      answerJob(
+        "video",
         `stored ${mb(r.storedBytes)} in the vault` +
-        (r.thumbAdded ? " · first-frame thumbnail added" : "") +
-        (r.note ? ` · ${r.note}` : ""));
+          (r.thumbAdded ? " · first-frame thumbnail added" : ""),
+        r.note ? [r.note] : [],
+        r.note ? "warn" : "info",
+      );
       vinfo = await videoInfo(item.id);
       onChanged();
     } catch (e) {

@@ -1,0 +1,457 @@
+<script lang="ts">
+  // Settings: which sites are used, how the app reaches them, what it does when you
+  // need it gone, and how the browser extension pairs. Explanations live in tooltips
+  // (#87); the panel itself is labels and controls.
+  import { onMount } from "svelte";
+  import {
+    checkSiteCookie,
+    clearSiteCookie,
+    getChrome,
+    getPanicInfo,
+    getProxy,
+    getScrubSettings,
+    getSiteSettings,
+    getStatus,
+    knownSites,
+    nukeDrill,
+    scrubNow,
+    setChrome,
+    setPanicHotkey,
+    setProxy,
+    setScrubOnLock,
+    setSiteSetting,
+    siteStats,
+    type ChromeInfo,
+    type CompanionStatus,
+    type CookieVerdict,
+    type PanicInfo,
+    type SiteCount,
+    type SiteInfo,
+    type SiteSetting,
+  } from "../lib/api";
+  // One-shot results are toasts; persistent state (a site off, a key unarmed, a
+  // cookie stale) stays here, where it can still be read after the moment passes.
+  import { bad, info, toast, warn } from "../lib/toast.svelte";
+
+  let siteInfos = $state<SiteInfo[]>([]);
+  let siteSettings = $state<Record<string, SiteSetting>>({});
+  let cookieDraft = $state<Record<string, string>>({});
+  let cookieVerdict = $state<Record<string, CookieVerdict>>({});
+  let checking = $state<Record<string, boolean>>({});
+  let clearing = $state<Record<string, boolean>>({});
+  let counts = $state<SiteCount[]>([]);
+
+  const gameSites = $derived(siteInfos.filter((s) => s.kind === "games"));
+  const mirrorSites = $derived(siteInfos.filter((s) => s.kind.includes("repack mirror")));
+  const mediaSites = $derived(
+    siteInfos.filter((s) => s.kind === "posts" || s.kind === "galleries"),
+  );
+  const localSites = $derived(siteInfos.filter((s) => s.site === "local"));
+
+  let proxyUrl = $state<string | null>(null);
+  let proxyDraft = $state("");
+  let companion = $state<CompanionStatus | null>(null);
+  let panic = $state<PanicInfo | null>(null);
+  let panicDraft = $state("");
+  let drilling = $state(false);
+  let scrubOnLock = $state(false);
+  let scrubbing = $state(false);
+  let chrome = $state<ChromeInfo | null>(null);
+  let chromeDraft = $state("");
+
+  onMount(async () => {
+    try {
+      siteInfos = await knownSites();
+      const rows = await getSiteSettings();
+      siteSettings = Object.fromEntries(rows.map((r) => [r.site, r]));
+      counts = await siteStats();
+    } catch (e) {
+      bad(`settings unavailable: ${e}`);
+    }
+    try {
+      proxyUrl = (await getProxy()).proxyUrl;
+    } catch {}
+    try {
+      companion = (await getStatus()).companion;
+    } catch {}
+    try {
+      panic = await getPanicInfo();
+    } catch {}
+    try {
+      scrubOnLock = (await getScrubSettings()).scrubOnLock;
+    } catch {}
+    try {
+      chrome = await getChrome();
+    } catch {}
+  });
+
+  async function saveSite(
+    site: string,
+    patch: { enabled?: boolean; rateMs?: number; cookie?: string },
+  ) {
+    try {
+      const verdict = await setSiteSetting(site, patch.enabled, patch.cookie, patch.rateMs);
+      siteSettings = Object.fromEntries((await getSiteSettings()).map((r) => [r.site, r]));
+      cookieDraft[site] = "";
+      if (verdict) cookieVerdict[site] = verdict;
+    } catch (e) {
+      bad(`could not save ${site}: ${e}`);
+    }
+  }
+
+  /** One page fetch, on the polite lane. */
+  async function checkCookie(site: string) {
+    if (checking[site]) return;
+    checking[site] = true;
+    try {
+      const v = await checkSiteCookie(site);
+      cookieVerdict[site] = v;
+      siteSettings = Object.fromEntries((await getSiteSettings()).map((r) => [r.site, r]));
+    } catch (e) {
+      bad(`could not check ${site}: ${e}`);
+    } finally {
+      checking[site] = false;
+    }
+  }
+
+  async function clearCookie(site: string) {
+    if (clearing[site]) return;
+    clearing[site] = true;
+    try {
+      const had = await clearSiteCookie(site);
+      siteSettings = Object.fromEntries((await getSiteSettings()).map((r) => [r.site, r]));
+      delete cookieVerdict[site];
+      delete cookieDraft[site];
+      info(had ? `${site}: cookie forgotten` : `${site}: no cookie was saved`);
+    } catch (e) {
+      bad(`could not clear ${site}: ${e}`);
+    } finally {
+      clearing[site] = false;
+    }
+  }
+
+  /** Under the cookie box. "never checked" reads as unknown, not broken. */
+  function cookieLine(s: SiteInfo): { text: string; cls: string } {
+    if (checking[s.site]) return { text: "asking the site…", cls: "" };
+    const fresh = cookieVerdict[s.site];
+    if (fresh) return { text: fresh.note, cls: fresh.ok ? "good" : "bad" };
+    const cur = siteSettings[s.site];
+    if (!cur?.cookieSet) {
+      return {
+        text: s.needsCookie ? "no cookie — art may be refused" : "no cookie needed",
+        cls: "",
+      };
+    }
+    const when = cur.cookieCheckedAt
+      ? new Date(Number(cur.cookieCheckedAt) * 1000).toLocaleDateString()
+      : "";
+    if (cur.cookieOk === true) return { text: `accepted${when ? ` · ${when}` : ""}`, cls: "good" };
+    if (cur.cookieOk === false)
+      return { text: `refused${when ? ` · ${when}` : ""} — re-copy it`, cls: "bad" };
+    return { text: "saved — never checked", cls: "" };
+  }
+
+  async function saveProxy() {
+    try {
+      const r = await setProxy(proxyDraft.trim() || null);
+      proxyUrl = r.proxyUrl;
+      proxyDraft = "";
+      info(r.proxyUrl ? `traffic routes through ${r.proxyUrl}` : "proxy cleared");
+    } catch (e) {
+      bad(`could not set the proxy: ${e}`);
+    }
+  }
+
+  async function savePanic() {
+    try {
+      panic = await setPanicHotkey(panicDraft.trim() || null);
+      panicDraft = "";
+      info(panic.stored ? `panic key now ${panic.hotkey}` : "back to the default panic key");
+    } catch (e) {
+      bad(`could not set the panic key: ${e}`);
+    }
+  }
+
+  async function doDrill() {
+    if (drilling) return;
+    drilling = true;
+    try {
+      const r = await nukeDrill();
+      info("drill ok", [r]);
+      panic = await getPanicInfo();
+    } catch (e) {
+      bad(`drill failed: ${e}`);
+    } finally {
+      drilling = false;
+    }
+  }
+
+  async function toggleScrubOnLock() {
+    try {
+      scrubOnLock = (await setScrubOnLock(!scrubOnLock)).scrubOnLock;
+    } catch (e) {
+      bad(`could not change the scrub setting: ${e}`);
+    }
+  }
+
+  async function doScrub() {
+    if (scrubbing) return;
+    scrubbing = true;
+    try {
+      const r = await scrubNow();
+      const line = `webview ${r.webviewCleared ? "cleared" : "not cleared"} · thumbcache ${r.thumbcacheRemoved} gone`;
+      toast(line, r.webviewCleared ? "info" : "warn", 0, [
+        `${r.thumbcacheLocked} thumbnails still held by Explorer`,
+      ]);
+    } catch (e) {
+      bad(`scrub failed: ${e}`);
+    } finally {
+      scrubbing = false;
+    }
+  }
+
+  async function saveChrome() {
+    try {
+      chrome = await setChrome(chromeDraft.trim() || null);
+      info(chrome.decoy ? `window title now "${chrome.decoy}"` : "decoy cleared");
+      chromeDraft = "";
+    } catch (e) {
+      bad(`could not set the decoy title: ${e}`);
+    }
+  }
+
+  async function copy(label: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      info(`${label} copied`);
+    } catch {
+      warn("copy failed — select it by hand");
+    }
+  }
+
+</script>
+
+<h2 class="panel-title">Settings</h2>
+
+<div class="group-title" title="a site that is off has its links skipped on import and clip; stored items are never deleted">
+  Game sites
+</div>
+{#if counts.length > 0}
+  <div class="chips">
+    {#each counts as c (c.site)}
+      <span class="chip">{c.site} · {c.count}</span>
+    {/each}
+  </div>
+{/if}
+
+{#snippet siteRows(list: SiteInfo[])}
+  {#each list as s (s.site)}
+    {@const cur = siteSettings[s.site]}
+    <div class="site-row">
+      <div class="site-name">
+        <strong>{s.site}</strong>
+        <span class="hint">{s.kind}{s.mirror ? " · off by default" : ""}</span>
+      </div>
+      <label class="inline-check">
+        <input
+          type="checkbox"
+          checked={cur ? cur.enabled : !s.mirror}
+          onchange={(e) => saveSite(s.site, { enabled: e.currentTarget.checked })}
+        />
+        on
+      </label>
+      <div class="site-rate" title="delay between requests to this site">
+        <input
+          type="text"
+          inputmode="numeric"
+          value={cur ? String(cur.rateMs) : String(s.defaultRateMs)}
+          onchange={(e) => {
+            const n = Number(e.currentTarget.value);
+            if (Number.isFinite(n)) saveSite(s.site, { rateMs: Math.round(n) });
+          }}
+        />
+        <span class="hint">ms</span>
+      </div>
+      {#if s.needsCookie}
+        <div class="site-cookie">
+          <input
+            type="text"
+            placeholder={cur?.cookieSet ? "replace cookie" : "cookie"}
+            bind:value={cookieDraft[s.site]}
+            onkeydown={(e) =>
+              e.key === "Enter" && cookieDraft[s.site] && saveSite(s.site, { cookie: cookieDraft[s.site] })}
+          />
+          <button onclick={() => cookieDraft[s.site] && saveSite(s.site, { cookie: cookieDraft[s.site] })}>
+            Set
+          </button>
+          <button
+            class="ghost"
+            disabled={!cur?.cookieSet || checking[s.site]}
+            title="one page fetch"
+            onclick={() => checkCookie(s.site)}
+          >
+            {checking[s.site] ? "…" : "Check"}
+          </button>
+          <button
+            class="ghost"
+            disabled={!cur?.cookieSet || clearing[s.site]}
+            title="forget the cookie; the rate and switch stay"
+            onclick={() => clearCookie(s.site)}
+          >
+            {clearing[s.site] ? "…" : "Forget"}
+          </button>
+        </div>
+        <p class="cookie-state {cookieLine(s).cls}" title={cookieLine(s).text}>
+          {cookieLine(s).text}
+        </p>
+      {/if}
+    </div>
+  {/each}
+{/snippet}
+
+{@render siteRows(gameSites)}
+
+<div class="group-title" title="DLsite re-uploads, not new works; off by default (D8)">
+  Repack mirrors
+</div>
+{@render siteRows(mirrorSites)}
+
+<div class="group-title" title="f95 and e-hentai show art to members; see Cookie below">
+  Imageboards
+</div>
+{@render siteRows(mediaSites)}
+
+<div class="group-title" title="the folder and file side of the vault; nothing to enable">
+  Local files
+</div>
+{@render siteRows(localSites)}
+
+<div class="group-title" title="every fetch goes through it: clip, enrich, update checks, match search, video">
+  Network
+</div>
+<div class="row">
+  <input
+    type="text"
+    class="proxy-input"
+    placeholder="socks5://127.0.0.1:9150"
+    title="stored in the vault, not this machine; leave empty to go direct"
+    bind:value={proxyDraft}
+    onkeydown={(e) => e.key === "Enter" && saveProxy()}
+  />
+  <button onclick={saveProxy}>{proxyUrl ? "Replace" : "Set"}</button>
+  {#if proxyUrl}
+    <button class="ghost" onclick={() => { proxyDraft = ""; void saveProxy(); }}>Clear</button>
+  {/if}
+</div>
+
+<div class="group-title" title="what the app does when you need it gone">Privacy</div>
+
+<div class="field-label" title="global hotkey, works unfocused: a short press locks and hides, holding 3 s crypto-erases">
+  Panic key
+</div>
+{#if panic && !panic.armed}
+  <p class="error">not armed: {panic.fault ?? "registration failed"}</p>
+{/if}
+<div class="row">
+  <span class="chip">{panic?.hotkey ?? "CommandOrControl+Alt+L"}</span>
+  <input
+    type="text"
+    class="proxy-input"
+    placeholder="e.g. CommandOrControl+Alt+K"
+    bind:value={panicDraft}
+    onkeydown={(e) => e.key === "Enter" && savePanic()}
+  />
+  <button onclick={savePanic}>Set</button>
+  {#if panic?.stored}
+    <button
+      class="ghost"
+      onclick={() => {
+        panicDraft = "";
+        void setPanicHotkey(null).then((p) => (panic = p)).catch((e) => bad(`could not set the panic key: ${e}`));
+      }}
+    >
+      Default
+    </button>
+  {/if}
+  <button disabled={drilling} onclick={doDrill} title="proves the nuke destroys a throwaway vault">
+    {drilling ? "…" : "Drill"}
+  </button>
+  <span class="hint" title="last crypto-erase drill">
+    {panic?.lastDrill
+      ? new Date(Number(panic.lastDrill) * 1000).toLocaleDateString()
+      : "never drilled"}
+  </span>
+</div>
+
+<div class="field-label" title="clears what the vault never held: the webview session and Explorer thumbnails">
+  Scrubber
+</div>
+<div class="row">
+  <button disabled={scrubbing} onclick={doScrub}>{scrubbing ? "…" : "Scrub"}</button>
+  <label class="inline-check">
+    <input type="checkbox" checked={scrubOnLock} onchange={toggleScrubOnLock} />
+    on every lock
+  </label>
+</div>
+
+<div class="field-label" title="renaming the exe already works; this dresses the window title too, and lands in chrome.cfg beside the exe">
+  Decoy title
+</div>
+<div class="row">
+  <input
+    type="text"
+    class="proxy-input"
+    placeholder="e.g. Flow Notes"
+    bind:value={chromeDraft}
+    onkeydown={(e) => e.key === "Enter" && saveChrome()}
+  />
+  <button onclick={saveChrome}>Set</button>
+  {#if chrome?.decoy}
+    <button
+      class="ghost"
+      onclick={() => {
+        chromeDraft = "";
+        void setChrome(null).then((c) => (chrome = c)).catch((e) => bad(`could not clear the decoy: ${e}`));
+      }}
+    >
+      Clear
+    </button>
+  {/if}
+</div>
+
+<div class="group-title" title="for the GoonFlow Clip extension; the token is fresh every start and never leaves this machine">
+  Browser
+</div>
+{#if companion}
+  <div class="row">
+    <span class="chip">port <strong>{companion.port}</strong></span>
+    <button class="ghost" onclick={() => copy("port", String(companion.port))}>Copy</button>
+    <span class="chip token-chip">token <strong>{companion.token}</strong></span>
+    <button class="ghost" onclick={() => copy("token", companion.token)}>Copy</button>
+  </div>
+{:else}
+  <p class="hint">companion port unavailable — clipping is off this run</p>
+{/if}
+<details class="details">
+  <summary>install</summary>
+  <ol class="hint steps">
+    <li>Chrome/Edge: chrome://extensions → developer mode → <em>Load unpacked</em> → <code>extensions/goonflow-clip</code>.</li>
+    <li>Firefox: about:add-ons → gear → <em>Load Temporary Add-on</em> → <code>extensions/goonflow-clip-firefox/manifest.json</code>.</li>
+    <li>Toolbar icon → <em>Pairing</em> → paste the port and token.</li>
+  </ol>
+</details>
+
+<details class="details">
+  <summary>cookie</summary>
+  <ol class="hint steps">
+    <li>Log in in your browser first.</li>
+    <li>F12 → Network → reload → the first request.</li>
+    <li>Copy everything after <code>Cookie:</code> — one line, no quotes.</li>
+    <li>Paste above, press <em>Set</em>, then <em>Check</em>.</li>
+  </ol>
+  <p class="hint">
+    f95 wants <code>xf_session</code> and <code>xf_user</code>; e-hentai wants
+    <code>ipb_member_id</code> and <code>ipb_pass_hash</code>. The app refuses a paste that
+    cannot be a session and names the key that is missing.
+  </p>
+</details>

@@ -1,43 +1,23 @@
 <script lang="ts">
-  // Live activity strip: what is running right now, which item it is on, and a
-  // Stop button — no more frozen toolbar while something imports in the
-  // background. Finished rows linger only briefly (issue #5: they used to pile up).
-  import { onDestroy } from "svelte";
-  import { activity, jobLabel, stopJob } from "../lib/activity.svelte";
+  // Live activity strip: what is running right now, which item it is on, and a Stop
+  // button. Finished jobs are not rows here any more (#88) — they are a toast, and a
+  // toast that can be clicked for the long reason. Jobs a view answers itself are not
+  // announced here either: that answer has already been printed once.
+  import { activity, answerLine, jobLabel, stopJob, takeUnannounced } from "../lib/activity.svelte";
+  import { toast } from "../lib/toast.svelte";
 
-  const SHOW_FINISHED_MS = 12_000;
-
-  let now = $state(Date.now());
-  let timer: ReturnType<typeof setInterval> | null = null;
-
-  const live = $derived(activity.jobs.filter((j) => !j.finished));
-  const recent = $derived(
-    activity.jobs
-      .filter((j) => j.finished && now - j.finishedAt * 1000 < SHOW_FINISHED_MS)
-      .slice(-3)
-      .reverse(),
-  );
-
-  // only tick while there is something to expire
   $effect(() => {
-    if (recent.length === 0) {
-      if (timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
-      return;
+    for (const j of takeUnannounced(activity.jobs)) {
+      const line = answerLine(j.kind, j.note ?? "", j.cancelled);
+      const extra = [j.note, j.current].filter((s) => s && !line.includes(s));
+      toast(line, j.cancelled ? "warn" : "info", 12_000, extra.length ? extra : undefined);
     }
-    if (timer === null) timer = setInterval(() => (now = Date.now()), 2000);
-  });
-
-  onDestroy(() => {
-    if (timer !== null) clearInterval(timer);
   });
 </script>
 
-{#if live.length > 0 || recent.length > 0}
-  <div class="activity" class:activity-live={live.length > 0}>
-    {#each live as j (j.id)}
+{#if activity.jobs.some((j) => !j.finished)}
+  <div class="activity activity-live">
+    {#each activity.jobs.filter((j) => !j.finished) as j (j.id)}
       <div class="activity-row">
         <div class="activity-main">
           <span class="activity-label">
@@ -56,11 +36,6 @@
         <button class="danger" onclick={() => stopJob(j.id)}>
           {j.cancelled ? "stopping…" : "Stop"}
         </button>
-      </div>
-    {/each}
-    {#each recent as j (j.id)}
-      <div class="activity-row activity-done">
-        <span class="hint">{jobLabel(j)}</span>
       </div>
     {/each}
   </div>

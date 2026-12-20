@@ -1,15 +1,20 @@
 <script lang="ts">
-  // Shell only: tabs, live activity strip, lock, and the clip dialog.
-  // Games and Media are entirely separate views that share components only
-  // where it actually helps (editor, tiles) — pipeline state never leaks into
-  // media, site/tag filters never clutter games.
+  // Shell only: tabs, the live job strip, lock, and the clip dialog.
   import { onMount } from "svelte";
-  import { getKindStats, getChrome, getPanicStatus, type AppStatus, type ClipReport, type ChromeInfo, type PanicStatus } from "../lib/api";
-  import { activityTick, startWatching, stopWatching } from "../lib/activity.svelte";
+  import {
+    getChrome,
+    getKindStats,
+    getPanicStatus,
+    type AppStatus,
+    type ClipReport,
+    type ChromeInfo,
+    type PanicStatus,
+  } from "../lib/api";
+  import { activityTick, answerJob, startWatching, stopWatching } from "../lib/activity.svelte";
+  import { info } from "../lib/toast.svelte";
   import ActivityBar from "../components/ActivityBar.svelte";
   import ClipDialog from "../components/ClipDialog.svelte";
-  import ReportBar from "../components/ReportBar.svelte";
-  import SourcesPanel from "../components/SourcesPanel.svelte";
+  import SettingsPanel from "../components/SettingsPanel.svelte";
   import GamesView from "./GamesView.svelte";
   import MediaView from "./MediaView.svelte";
 
@@ -21,25 +26,13 @@
     onLock: () => Promise<void>;
   } = $props();
 
-  let tab = $state<"games" | "media" | "sources">("games");
+  let tab = $state<"games" | "media" | "settings">("games");
   let clipOpen = $state(false);
-  let clipReport = $state<string | null>(null);
   let counts = $state<Record<string, number>>({});
-  // #27: when a decoy window title is stored beside the exe, the in-app
-  // brand follows it — the forgot-to-lock case should say "Flow Notes" too.
+  // #27: a stored decoy title also dresses the in-app brand.
   let chrome = $state<ChromeInfo | null>(null);
-  // #41: if the global panic key could not be registered (another instance or
-  // program owns the combination), the app must say so instead of letting the
-  // user believe the panic path works.
+  // #41: an unregistered panic key must be said out loud.
   let panic = $state<PanicStatus | null>(null);
-
-  // report strips must be dismissable and expire on their own (#4)
-  let reportTimer: ReturnType<typeof setTimeout> | undefined;
-  function showReport(text: string) {
-    clipReport = text;
-    clearTimeout(reportTimer);
-    reportTimer = setTimeout(() => (clipReport = null), 30_000);
-  }
 
   const gamesCount = $derived(counts["game"] ?? 0);
   const mediaCount = $derived((counts["gallery"] ?? 0) + (counts["post"] ?? 0));
@@ -48,7 +41,7 @@
     try {
       counts = Object.fromEntries(await getKindStats());
     } catch {
-      // locked or busy — counts just stay stale for a moment
+      // locked or busy — counts stay stale for a moment
     }
   }
 
@@ -62,30 +55,33 @@
     void loadCounts();
     getPanicStatus()
       .then((p) => (panic = p))
-      .catch(() => {
-        // advisory only: if the app can't answer, the strip stays hidden
-      });
+      .catch(() => {});
     getChrome()
       .then((c) => (chrome = c))
-      .catch(() => {
-        // advisory: no chrome.cfg = stock brand display
-      });
+      .catch(() => {});
     return stopWatching;
   });
 
-  function clipLabel(r: ClipReport): string {
-    if (!r.created) return `already in the flow as one item (${r.site})`;
-    // The note is the *why*, and it was being thrown away here: an f95 clip that
-    // hit the login wall ("f95 answered, but this page shows its art to members
-    // only - save your f95 cookie under Sources…") or a clip where the source
-    // page offered 15 images and we stored one cover reported as a plain success
-    // (#38/#46). The backend always said it; only this label dropped it.
-    return (
-      `clipped from ${r.site}: "${r.title}"` +
-      (r.storedImage ? ", image stored" : "") +
-      (r.thumb ? ", thumbnail made" : "") +
-      (r.tags ? `, ${r.tags} tags` : "") +
-      (r.note ? ` — ${r.note}` : "")
+  /** A clip's outcome is one toast line (#88), and the reason the backend gave is the
+   *  detail behind it (#38/#46: that note used to be thrown away). */
+  function announceClip(r: ClipReport): void {
+    const parts = [
+      r.storedImage ? "image stored" : null,
+      r.thumb ? "thumbnail made" : null,
+      r.tags ? `${r.tags} tags` : null,
+    ].filter((s): s is string => s !== null);
+    if (!r.created) {
+      info(`already in the flow as one item (${r.site})`);
+      return;
+    }
+    // The clip dialog claimed this job, so the strip is quiet about it and this is the run's
+    // one answer; a clip the browser extension started is claimed by nobody, and the strip
+    // stays the answer to that one (#88).
+    answerJob(
+      "clip",
+      `clipped from ${r.site}: "${r.title}"`,
+      [...parts, ...(r.note ? [r.note] : [])],
+      r.note ? "warn" : "info",
     );
   }
 </script>
@@ -100,55 +96,35 @@
       <button class="tab" class:active={tab === "media"} onclick={() => (tab = "media")}>
         Media <span class="count">{mediaCount}</span>
       </button>
-      <button class="tab" class:active={tab === "sources"} onclick={() => (tab = "sources")}>
-        Sources
+      <button class="tab" class:active={tab === "settings"} onclick={() => (tab = "settings")}>
+        Settings
       </button>
     </nav>
     <span class="spacer"></span>
     {#if panic && !panic.armed}
-      <span class="pill danger" title={panic.fault ?? "registration failed"}>
-        panic key NOT armed
-      </span>
+      <button class="pill danger" title={panic.fault ?? panic.hotkey} onclick={() => (tab = "settings")}>
+        panic key not armed
+      </button>
     {/if}
     {#if status.companion}
-      <span class="pill" title="Companion API port">:{status.companion.port}</span>
+      <span class="pill" title="companion port">:{status.companion.port}</span>
     {/if}
-    <button class="danger" onclick={onLock} title="Closes the vault and stops every import, fetch and update check">
-      Lock
-    </button>
+    <button class="danger" onclick={onLock} title="close the vault, stop every job">Lock</button>
   </header>
 
   <ActivityBar />
-
-  {#if panic && !panic.armed}
-    <div class="report error-strip">
-      <span class="report-text">
-        the panic key ({panic.hotkey}) did not register, so pressing it does
-        nothing: {panic.fault ?? "unknown reason"}. Close the other GoonFlow
-        window/instance (or whatever else owns that combination), or pick a
-        different key under Sources → Panic &amp; privacy.
-      </span>
-    </div>
-  {/if}
-
-  {#if clipReport}
-    <ReportBar text={clipReport} onDismiss={() => (clipReport = null)} />
-  {/if}
 
   {#if tab === "games"}
     <GamesView {status} />
   {:else if tab === "media"}
     <MediaView {status} onClip={() => (clipOpen = true)} />
   {:else}
-    <main class="content sources-page">
-      <SourcesPanel />
+    <main class="content settings-page">
+      <SettingsPanel />
     </main>
   {/if}
 </div>
 
 {#if clipOpen}
-  <ClipDialog
-    onClose={() => (clipOpen = false)}
-    onDone={(r) => (clipReport = clipLabel(r))}
-  />
+  <ClipDialog onClose={() => (clipOpen = false)} onDone={announceClip} />
 {/if}
