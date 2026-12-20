@@ -283,6 +283,10 @@ pub struct AppState {
     core: Core,
     exe_dir: PathBuf,
     companion: Option<companion::CompanionInfo>,
+    /// #66: the one-click pairing offers alive right now, and what the last
+    /// paired browser said about itself. Shares its life with `companion`: no
+    /// companion port, nothing to pair against.
+    pairing: Option<Arc<companion::Pairing>>,
     locked: Arc<AtomicBool>,
     /// #23: the panic hotkey hid the window (only the hotkey brings it back).
     hidden: Arc<AtomicBool>,
@@ -320,6 +324,17 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 struct CompanionStatus {
     port: u16,
     token: String,
+    /// #66: what the last successful one-click pairing reported. None means no
+    /// browser has paired this session. It is a label, not a credential — the
+    /// string is whatever the extension said about itself (`companion.rs`).
+    paired: Option<PairedInfo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PairedInfo {
+    version: String,
+    at: u64,
 }
 
 #[derive(Serialize)]
@@ -349,6 +364,16 @@ fn app_status(state: tauri::State<'_, AppState>) -> AppStatus {
         companion: state.companion.as_ref().map(|c| CompanionStatus {
             port: c.port,
             token: c.token.clone(),
+            paired: state.pairing.as_ref().and_then(|p| {
+                p.last_seen
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|(v, at)| PairedInfo {
+                        version: v.clone(),
+                        at: *at,
+                    })
+            }),
         }),
         generation: inner.vault_gen.load(Ordering::SeqCst),
     }
@@ -362,6 +387,104 @@ fn default_vault_dir(state: tauri::State<'_, AppState>) -> String {
 #[tauri::command]
 fn list_volumes() -> Vec<goon_locator::Volume> {
     goon_locator::volumes()
+}
+
+// ---------- #66 one-click browser pairing ----------
+
+/// What one click did, in the app's own words: the offer's address, and the
+/// system's answer about opening it in a browser.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PairOfferStatus {
+    /// `http://127.0.0.1:<port>/pair/<code>`. The UI does not print it — the
+    /// card's rule is that the offer is spent, not displayed. It comes back
+    /// because a probe has to be able to ask for it, and because a person whose
+    /// browser did not open can paste the address themselves.
+    url: String,
+    /// Whether the system took the address at all.
+    opened: bool,
+    /// Its answer when it did not. `ShellExecuteW`'s own rule is that an answer
+    /// greater than 32 means it worked, so a number here is that API's failure
+    /// code reported as a number — not a cause this app invented (invariant 42).
+    /// Empty when it opened.
+    system: String,
+}
+
+/// Hand an address to the OS to open in the person's browser.
+///
+/// Declared by hand, the way `panic_mods_down` declares `GetAsyncKeyState`,
+/// rather than widening the `windows` crate's feature list for one call.
+#[cfg(windows)]
+fn open_in_browser(url: &str) -> (bool, String) {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let verb = wide("open");
+    let target = wide(url);
+    let answer = unsafe {
+        ShellExecuteW(
+            core::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            core::ptr::null(),
+            core::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if answer > 32 {
+        (true, String::new())
+    } else {
+        (false, format!("the system answered {answer}"))
+    }
+}
+
+#[cfg(not(windows))]
+fn open_in_browser(_url: &str) -> (bool, String) {
+    // There is no OS hand-off compiled into this build, and the card's fallback
+    // (paste the port + token) still works, so the answer is "I did not open
+    // anything" plus the route that does.
+    (
+        false,
+        "this build cannot open a browser — paste the port and token instead".into(),
+    )
+}
+
+/// One click: mint a single-use offer and hand its address to the OS.
+///
+/// The command takes **no URL**. The only address it can open is the one
+/// `Pairing::mint` just built on the app's own loopback port, and that is the
+/// whole reason for the missing argument: a command that accepted one would turn
+/// "open a browser" into "open whatever the page says".
+///
+/// `async` for the reason #22 measured — a plain command runs on the thread that
+/// owns the event loop, and waiting on the OS to launch another program is no
+/// work for that thread to take.
+#[tauri::command]
+async fn pair_browser(state: tauri::State<'_, AppState>) -> Result<PairOfferStatus, String> {
+    let info = state
+        .companion
+        .as_ref()
+        .ok_or("the companion API is off this run — clipping is off too")?;
+    let pairing = state
+        .pairing
+        .as_ref()
+        .ok_or("the companion API is off this run — clipping is off too")?;
+    let offer = pairing.mint(info.port)?;
+    let (opened, system) = open_in_browser(&offer.url);
+    Ok(PairOfferStatus {
+        url: offer.url,
+        opened,
+        system,
+    })
 }
 
 // ---------- vault lifecycle ----------
@@ -2835,11 +2958,11 @@ pub fn run() {
         jobs: Arc::new(Jobs::default()),
         queue: Arc::new(queue::SiteQueue::default()),
     };
-    let companion = match companion::start(locked.clone(), core.clone()) {
-        Ok(info) => Some(info),
+    let (companion, pairing) = match companion::start(locked.clone(), core.clone()) {
+        Ok(pair) => (Some(pair.0), Some(pair.1)),
         Err(e) => {
             eprintln!("companion API disabled: {e}");
-            None
+            (None, None)
         }
     };
 
@@ -2847,6 +2970,7 @@ pub fn run() {
         core,
         exe_dir,
         companion,
+        pairing,
         locked,
         hidden: Arc::new(AtomicBool::new(false)),
         panic_hold: Arc::new(AtomicBool::new(false)),
@@ -2893,6 +3017,7 @@ pub fn run() {
             open_window,
             list_windows,
             close_window,
+            pair_browser,
             default_vault_dir,
             list_volumes,
             create_vault,
@@ -3181,6 +3306,7 @@ mod integration_tests {
             },
             exe_dir: tmp.to_path_buf(),
             companion: None,
+            pairing: None,
             locked: Arc::new(AtomicBool::new(false)),
             hidden: Arc::new(AtomicBool::new(false)),
             panic_hold: Arc::new(AtomicBool::new(false)),

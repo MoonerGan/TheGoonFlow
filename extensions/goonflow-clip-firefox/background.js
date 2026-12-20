@@ -21,6 +21,58 @@ chrome.runtime.onInstalled.addListener(() => {
   for (const m of MENUS) chrome.contextMenus.create(m);
 });
 
+// #66: one-click pairing. The app opened http://127.0.0.1:<port>/pair/<code> in
+// this browser, pair.js read the code off that page and asked us to spend it.
+// The call happens here rather than on the page because it comes from this
+// extension's own origin — the only origin the companion API answers — and it is
+// the same two calls in Chromium and Firefox.
+//
+// What we get back is the app's session token for this launch, and it goes
+// exactly one place: chrome.storage.local, where the clip and cookie calls read
+// it. It is never put on a page, never sent on again, and it dies with the app's
+// next start like the rest of the session does.
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || msg.type !== "pair") return; // somebody else's message, nobody's business
+  const port = Number(msg.port) || 0;
+  const code = String(msg.code || "");
+  if (!port || !/^[0-9a-f]{32}$/.test(code)) {
+    sendResponse({ ok: false, note: "that is not a pairing offer" });
+    return;
+  }
+  pairWith(port, code).then(sendResponse);
+  return true; // the answer comes after the fetch settles
+});
+
+async function pairWith(port, code) {
+  let res;
+  try {
+    res = await fetch(`http://127.0.0.1:${port}/api/pair/${code}`, { method: "POST" });
+  } catch {
+    return { ok: false, note: "nothing answered on that port - is the desktop app running?" };
+  }
+  const v = await res.json().catch(() => ({}));
+  if (!res.ok || !v.ok || !v.token) {
+    // 404 is the app's one answer for expired, spent and never-existed, and this
+    // repeats its words rather than guessing which of the three it was.
+    return { ok: false, note: v.error || `the app refused it (http ${res.status})` };
+  }
+  await chrome.storage.local.set({ port, token: v.token, pairedAt: Date.now() });
+  // And tell the app what we are, with the token it just handed over: that is the
+  // half of the handshake that shows the Settings panel a browser really paired,
+  // and the only reason /api/pair/report is a protected route. Losing this call
+  // loses the label, not the pairing.
+  try {
+    await fetch(`http://127.0.0.1:${port}/api/pair/report`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${v.token}` },
+      body: JSON.stringify({ version: chrome.runtime.getManifest().version }),
+    });
+  } catch {
+    /* already paired; nothing to undo */
+  }
+  return { ok: true };
+}
+
 async function settings() {
   const { port, token } = await chrome.storage.local.get(["port", "token"]);
   return { port: Number(port) || 0, token: token || "" };
@@ -47,7 +99,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const { port, token } = await settings();
   if (!port || !token) {
     chrome.runtime.openOptionsPage();
-    return notify("GoonFlow", "Pair me first: open extension options and paste the app's port + token.");
+    return notify("GoonFlow", "Pair me first: press Pair a browser in GoonFlow.");
   }
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/clip`, {
@@ -66,7 +118,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       notify("GoonFlow could not clip", v.error || `http ${res.status} — is the vault unlocked?`);
     }
   } catch (e) {
-    notify("GoonFlow is not answering", "Start the desktop app (the companion port changes each launch — re-copy it under Settings).");
+    notify("GoonFlow is not answering", "Start the desktop app, then press Pair a browser in GoonFlow (its port changes every start).");
   }
 });
 

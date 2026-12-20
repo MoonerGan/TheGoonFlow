@@ -7,9 +7,19 @@ export type Volume = {
   removable: boolean;
 };
 
+export type PairedBrowser = {
+  /** What the extension said about itself when it paired. A label, not a
+   *  credential: a browser can write anything here once it holds the token. */
+  version: string;
+  at: number;
+};
+
 export type CompanionStatus = {
   port: number;
   token: string;
+  /** #66: the last browser that paired by the one-click route this run, or null
+   *  when none did. Nobody in the app trusts it — it is there to be read. */
+  paired: PairedBrowser | null;
 };
 
 export type AppStatus = {
@@ -45,6 +55,18 @@ export interface WindowInfo {
 
 export const openWindow = () => invoke<WindowInfo>("open_window");
 export const listWindows = () => invoke<WindowInfo[]>("list_windows");
+
+/** #66: what one click of "Pair a browser" did. `url` is the offer's address — the
+ *  panel does not print it, but it is here for a probe to ask for and for a person
+ *  whose browser did not open to reach by hand. `opened` is whether the system took
+ *  the address; `system` is that system's own answer when it did not. */
+export interface PairOffer {
+  url: string;
+  opened: boolean;
+  system: string;
+}
+
+export const pairBrowser = () => invoke<PairOffer>("pair_browser");
 export const createVault = (dir: string, passphrase: string) =>
   invoke<void>("create_vault", { dir, passphrase });
 export const attachVault = (dir: string) => invoke<void>("attach_vault", { dir });

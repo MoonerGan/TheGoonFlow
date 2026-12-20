@@ -46,14 +46,22 @@ addons.mozilla.org as an unlisted (public, but not listed) signing — it contai
 no code that touches the internet, review is usually fast.
 
 ## Pair (once per app launch)
-The app binds a **random local port** and mints a **fresh token every start**.
-1. In GoonFlow, open **Sources → Browser pairing**.
-2. Copy the **port** and **token**.
-3. In the extension, right-click its icon → **Manage extension → Extension
-   options** (or the details page → Extensions options) and paste both, then
-   **Test connection**.
 
-Because the token rotates on every launch, re-paste it after restarting the app.
+Press **Pair a browser** in GoonFlow, under *Settings*. The app opens a one-minute
+offer page in your default browser; this extension reads the offer from that page's
+own address and stores the port and token itself — nothing to type, nothing to
+copy. The offer is spent once, it dies after a minute, and the page never shows the
+token.
+
+The manual route is still there for a browser that did not answer: the app's
+*Settings* panel shows the **port** and **token**, and this extension's options page
+takes both.
+
+1. Right-click the extension's icon → **Manage extension → Extension options** (or
+   the details page → Extensions options), paste both, then **Test connection**.
+
+The token rotates on every app start, so a browser that paired last run has to
+pair again this run — press the button again, that is all.
 
 ## Sign-in cookies (#38)
 
@@ -83,10 +91,11 @@ this flow replaces the ritual:
   recognised. A red line names the checks that did not pass, or says the site
   answered as a guest - usually that you were logged out in this browser when you
   clicked, or that the session has since gone stale.
-- *Not paired* (http 401) means the token rotated: re-copy port + token under
-  *Sources → Browser pairing*. *Vault locked* (http 423) means unlock the app and
-  click again. *Nothing was stored* (http 422) means the app refused the paste
-  before saving it, and its note names the key that was missing.
+- *Not paired* (http 401) means the token rotated since you paired: press **Pair a
+  browser** in GoonFlow again, or re-copy port + token under *Settings*. *Vault
+  locked* (http 423) means unlock the app and click again. *Nothing was stored*
+  (http 422) means the app refused the paste before saving it, and its note names
+  the key that was missing.
 - The options page lists all three sites with what the app recorded (`set`,
   whether its own probe passed, and the last check time). **Check** asks the app
   to probe the cookie it already holds — one page fetch on that site's polite
@@ -161,4 +170,8 @@ that are actually real:
   **Send this page's sign-in cookie** button + verdict on the three login sites.
 - `options.html` / `options.js` — paste port/token, test the handshake, per-site
   cookie state read back from the app.
+- `pair.js` — the content script that runs on the app's pairing page
+  (`http://127.0.0.1/*`, `run_at: document_idle`): it reads the offer code out of
+  the page's own URL and asks the worker to spend it. Byte-identical in both
+  copies; it never sees the token.
 - `icon48.png` — toolbar/notification icon.

@@ -14,6 +14,7 @@
     getStatus,
     knownSites,
     nukeDrill,
+    pairBrowser,
     scrubNow,
     setChrome,
     setPanicHotkey,
@@ -84,6 +85,32 @@
       chrome = await getChrome();
     } catch {}
   });
+
+  /** #66: one click → the app mints a single-use offer and the OS opens it. The
+   *  answer comes back from the browser, not from this window, so the panel looks
+   *  for the report for a little while and then says what it knows instead of
+   *  spinning: the port and token underneath still pair by hand. */
+  async function doPair() {
+    try {
+      const offer = await pairBrowser();
+      if (!offer.opened) {
+        warn(
+          `no browser opened - ${offer.system || "the system took the address and gave nothing back"}. The port and token below still pair by hand.`,
+        );
+        return;
+      }
+      for (let i = 0; i < 12 && !companion?.paired; i += 1) {
+        await new Promise((r) => setTimeout(r, 1500));
+        try {
+          companion = (await getStatus()).companion;
+        } catch {}
+      }
+      if (companion?.paired) info(`paired - GoonFlow Clip ${companion.paired.version}`);
+      else info("pairing offered for a minute - if the page says the extension is not installed, paste the port and token below");
+    } catch (e) {
+      bad(`could not offer pairing: ${e}`);
+    }
+  }
 
   async function saveSite(
     site: string,
@@ -424,6 +451,21 @@
 </div>
 {#if companion}
   <div class="row">
+    <button
+      onclick={doPair}
+      title="opens a one-minute offer in your default browser; GoonFlow Clip answers it and stores the port and token itself — nothing to type, and the offer is dead once used"
+    >
+      Pair a browser
+    </button>
+    {#if companion.paired}
+      <span
+        class="chip"
+        title="what that browser's extension called itself, at {new Date(companion.paired.at * 1000).toLocaleString()}"
+        >paired · GoonFlow Clip {companion.paired.version}</span
+      >
+    {/if}
+  </div>
+  <div class="row">
     <span class="chip">port <strong>{companion.port}</strong></span>
     <button class="ghost" onclick={() => copy("port", String(companion.port))}>Copy</button>
     <span class="chip token-chip">token <strong>{companion.token}</strong></span>
@@ -437,7 +479,8 @@
   <ol class="hint steps">
     <li>Chrome/Edge: chrome://extensions → developer mode → <em>Load unpacked</em> → <code>extensions/goonflow-clip</code>.</li>
     <li>Firefox: about:add-ons → gear → <em>Load Temporary Add-on</em> → <code>extensions/goonflow-clip-firefox/manifest.json</code>.</li>
-    <li>Toolbar icon → <em>Pairing</em> → paste the port and token.</li>
+    <li>Press <em>Pair a browser</em> above, then <em>Pair</em> on the page that opens.</li>
+    <li>No page answered there? The toolbar icon's <em>Pairing</em> tab still takes the port and token above.</li>
   </ol>
 </details>
 

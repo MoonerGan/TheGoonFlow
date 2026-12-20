@@ -71,7 +71,7 @@ function showState(site, cls, text) {
 // cookie itself, so there is nothing here that could put one on screen.
 async function readState(site) {
   const { port, token } = await chrome.storage.local.get(["port", "token"]);
-  if (!port || !token) return showState(site, "", "not paired - paste the port + token above");
+  if (!port || !token) return showState(site, "", "not paired - press Pair a browser in GoonFlow");
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/cookie?site=${encodeURIComponent(site)}`, {
       headers: { authorization: `Bearer ${token}` },
@@ -96,7 +96,7 @@ async function readState(site) {
 // "re-check, do not store", so no cookie ever leaves this page in that call.
 async function recheck(site) {
   const { port, token } = await chrome.storage.local.get(["port", "token"]);
-  if (!port || !token) return showState(site, "", "not paired - paste the port + token above");
+  if (!port || !token) return showState(site, "", "not paired - press Pair a browser in GoonFlow");
   showState(site, "", `asking the site once for ${site}...`);
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/cookie`, {
