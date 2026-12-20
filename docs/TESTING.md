@@ -132,6 +132,7 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
 | `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. Both call the shared guard above before they clear, fetch or kill anything, and both exit `4` when an instance they did not start is up: measured against `DBEE20A60273…E072` with a foreign scratch copy running, each printed `not measured: the probe refused before it started (exit 4)`, named that pid, and left it alive. The layout probe has since been re-run live on that same artifact — `VERDICT: all cases OK`, 3 cases, exit 0, 0 instances left. The real-material probe has **not** been re-run: it needs the gitignored link list plus two login cookies this machine does not have, so no result is quoted from it this round (item 54) |
 | `tools\webview-range-probe.js` | #79 step 2, measured in the shipping runtime: the **debug** exe in its own scratch folder, a loopback server the probe started itself, a fixture WAV it writes from bytes, and an `<audio>` element DevTools creates in the page. Three server manners — advertises `Accept-Ranges`, sends no header but honours `Range`, ignores `Range` — and per manner the requests, the statuses and the bytes the player cost. The measured facts are item 55; the probe's own verdict line is `all cases OK` / `N case(s) broken`, it calls the same `probe-guard.js` as the rows above, and it exits `4` when an instance it did not start is up |
+| `tools\multiwindow-probe.js` | #22, two windows on one vault, in the shipping runtime: the **release** exe copied into its own scratch folder (`%TEMP%\goon-multiwindow-probe`), a throwaway vault plus two 1×1 PNGs the probe builds from bytes, a DevTools port, and the Win32 "what a person can see" count taken per process id with the same exclusions `panic-tap-test.ps1` uses. A page is chosen by **asking it its own window label**, never by DevTools target order, and a page with no `__TAURI_INTERNALS__` is not counted as a window (measured: a wedged app's second window sits on `about:blank` with an empty body). 18 checks in three states: one window before / `open_window` / two pages / the same title on every window / the second page is the app / one vault core / a row stored in one window shows in the other / view state is per-window / the shell's window count / `close_window` / locking closes the extra window / the panic tap hides both and reveals one / closing the configured window leaves the other working / a lock with no configured window reloads instead of quitting / the panic tap with no configured window / a second launch hands off and reveals it / closing the last window quits / no GoonFlow left behind. It calls the shared `probe-guard.js`, kills only the tree it started, deletes only the folder it made, and exits 0 all held, 1 one did not, 3 the probe itself broke, 4 something was not measured (item 59) |
 | `tools\clean-tree-build.ps1` | #80: does one commit build one exe? Exports HEAD with `git archive`, re-hashes every exported file against its own blob object, builds the UI and the workspace in that tree with its own `CARGO_TARGET_DIR`, and compares the frontend digest and the exe sha256 with the build `run-release.ps1` recorded. One line per question in the house's three states, `PASS` / `FAIL` / `NOT MEASURED`; exit 0 all measured questions held, 1 one did not, 4 something was not measured, 2 it refused (dirty tree, a release build holds the lock, no `node_modules` to build the UI with). It deletes the export and its target folder at the end, so it costs ~1-2 GB only while it runs (`-keep` leaves them). Measured at tips `b064f37` and `fba0477`: exit **1** both times — the export builds the identical frontend digest and never the recorded exe (item 58) |
 | `tools\scratch-census.js` | #83: how much test scratch is sitting in `%TEMP%` — entries, files, bytes, age and a per-family breakdown under one name prefix, reparse points skipped so a junction cannot inflate the total. Exit 0 measured / 4 no temp folder to read. A **census, not a gate**: a kept folder, a leaked folder and another run's live folder look the same from outside, so the gate is in the tests (`the_scratch_guard_removes_the_folder_it_made`, and `facts.rs`'s scale test asserting its own prefix empty). It reads and never deletes (item 57) |
 | `tools\codec-id.js` | #74: which codec a container declares, read out of the file's own header (Matroska `CodecID`, MP4 sample-entry fourcc), because the tile path never reads one and a matrix row can only name the container it sniffed. Read-only; a file it cannot read is named and costs the run its exit code rather than printing a guess. Exit 0 every file answered / 1 one unreadable / 4 no file named (item 56) |
@@ -2466,8 +2467,90 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         clean builds of two different tips cannot show that the comparison discriminates between
         commits, because the moment channel differs between any two builds anyway.
 
-## 4. House rules that prevent whole classes of damage
+    59. **Two windows on one vault: `tools\multiwindow-probe.js`** (#22). The card asks for
+        multi-window wiring, per-window view state, and one shared vault/job core — three
+        questions about the shipping runtime, none answerable from Rust code alone. Three runs
+        were needed, and the first two found bugs the compiler could not see.
 
+        **`open_window` on the main thread wedges the app** (m103). A plain (non-`async`) Tauri
+        command runs on the thread that owns the event loop; building a window from inside one
+        waits on that loop. Measured: after `open_window`, the next command from the page
+        (`list_windows`) got **no answer within 8 s**, the new window's page never left
+        `about:blank` (`readyState: complete`, body **0 bytes**), and the app sat there for ten
+        minutes with a window nobody could use. Making `open_window`, `list_windows` and
+        `close_window` `async` — which is what the house already does for `clip_url` and
+        `store_source_image` — is what changed the outcome: the same sequence afterwards opened
+        `flow-2` on the second screen and answered every command. Nothing was measured about
+        *why* inside Tauri, and nothing is claimed about that.
+
+        **`close_window` reported a number it could not know** (m104). It returned
+        `app_windows().len()` after asking for the close, and answered **2** while closing one of
+        two windows — the count still holding the window on its way out, one second before the app
+        had one. It now answers **how many windows it asked to close** (1) and says so in its doc;
+        the caller re-reads `list_windows` for what is open.
+
+        **Two of the failures were the probe's, not the app's** — recorded because both would have
+        been posted as app bugs. DevTools keeps **one client per page**: a second connection to a
+        page the run already holds neither opens nor fails, it waits, which hung the m103 run with
+        the app alive (one connection per target, reused, is the fix). The "is the second page the
+        app" question was asked **before any vault existed**, when both pages legitimately show
+        the same "Create your vault" screen (#80's family: a check that can only fail). And the
+        Win32 helper called `keybd_event(0x4C, UP, 0, …)` — the up-flag in the **scan** argument —
+        so it failed to compile and its exception ended the run as "probe failed" with no line for
+        the question it never answered; it is now `keybd_event(0x4C, 0, UP, …)`, a helper failure
+        is a failed line, and the helper's compile is checkable on its own.
+
+        What the run answered (m105: exe `A651F5FE96F99B608A7D40BBF4BE55331C17CD912178719B30942DC153F5DFA2`,
+        24 747 008 B, frontend digest `F47548ED5F5B0B09F65740914B56FF41A2F30033C72242CAF52CC36A234A5B97`;
+        three screens on this box — `0,0 1920×1080` primary, `1920,0 1920×1080`, `-1440,179 1440×900`):
+        **18 passed / 0 failed / 1 not measured**, exit **4**.
+
+        - one window before — `main`, 1396×899 at `262,74`, visible
+        - `open_window` makes a second window — `flow-2` at **`1960,40`**, `placed=true`,
+          monitor `{"x":1920,"y":0,"width":1920,"height":1080}`: the round-robin-to-the-next-screen
+          branch really lands on screen 2, which is the card's case
+        - two windows are two pages — 2 GoonFlow pages, `flow-2` and `main`, both `ready=complete`,
+          bodies 181 and 1358 bytes
+        - every window carries the same title — `flow-2="Flow" main="Flow"` (the #27 tell)
+        - the second page is the app, with its own label — `main` / `flow-2`, both titles "Flow",
+          brand "The Goon Flow"
+        - both windows answer for one vault core — the same `vaultRoot`, `generation 2`,
+          counts `[["game",0],["gallery",2],["post",0]]`
+        - a row stored in one window shows in the other — 2 tiles in `flow-2`, both rows made in
+          `main`
+        - view state is per-window — `main` box `"tag:zzz-no-such-tag"` → 0 tiles while `flow-2`
+          box empty → 2 tiles, at the same moment, on the same vault
+        - the shell says how many windows there are — the button reads `Window2`
+        - `close_window` closes one and the app lives — returned 1, windows 1, pages 1
+        - **locking closes the extra window** — that page carried a marker (`window.__mwprobe`)
+          before the lock; after it, 1 window and 1 page remain and page 1 shows "🔒 Vault locked".
+          This is the `end_vault_session` → `close_extra_windows` path running from the `lock`
+          command on the main thread: it does **not** wedge the app
+        - **the panic tap hides everything** — 2 visible → **0** (windows 1) → 1 visible on the
+          second tap (windows 1): the tap closes the extra window and hides the configured one, and
+          the reveal finds the window it is allowed to show even though it no longer has two
+        - closing the configured window leaves the other one working — `flow-2`, unlocked, process
+          alive
+        - **a lock with no configured window reloads the visible one instead of quitting** — the
+          marker on that page reads `undefined` afterwards (the document it was set on is gone),
+          1 window remains, and it shows "🔒 Vault locked"
+        - the panic tap works with no configured window — 1 → 0 → 1 visible
+        - a second launch hands off and reveals the surviving window — the second pid exited, the
+          first shows 1 window (this is the single-instance callback with no `main` left to find)
+        - **closing the last window quits the app** — the pid was gone within 10 s of the last
+          close, so no headless process keeps the vault open, the jobs running and the companion
+          port listening behind nothing on screen
+        - the run leaves no GoonFlow of its own — `tasklist` names none
+
+        **Not measured, and why.** *An extra window can open a native folder picker*: the dialog is
+        a native modal this probe cannot drive. `capabilities/default.json` lists `"flow-*"` beside
+        `"main"`, which is a file, not a click — that is the condition, not the measurement. Also
+        not measured here: the **cascade** placement branch (`+60,+60`) and the `placed: false`
+        branch, because this box has three screens and the OS answered every time; and two windows
+        sharing one *job queue* under load was not exercised — the run shares the vault core, which
+        is the part that holds decrypted bytes.
+
+## 4. House rules that prevent whole classes of damage
 - **A folder a test makes belongs to a value that removes it** (DEVELOPMENT invariant 43, #83):
   close the vault before deleting the folder, give the guard to whoever keeps the folder usable,
   name it per call, and never sweep `%TEMP%` for someone else's scratch.

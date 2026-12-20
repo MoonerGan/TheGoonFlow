@@ -185,13 +185,26 @@ else {
 # the same commit built two different bundles because the working copies had CRLF while
 # the blobs had LF, and `git status` stayed clean the whole time. So "clean tree" is not
 # the condition; "working copies equal their blobs" is.
+#
+# Two different questions, and m103 showed this script conflating them: `ls-files --eol`
+# reads **line endings** only, never content, and the record it produced said "working copy
+# is not their blob: 0" while `git status` listed changed files. So each question gets its
+# own line here, and neither one claims the other.
 $crlf = @((& $git -C C:\Source\TheGoonFlow ls-files --eol) | Where-Object { $_ -match ' w/(crlf|mixed)' })
 if ($crlf.Count -eq 0) {
-  Report 'step 4c tree matches its blobs' 'pass' 'no tracked working copy disagrees with its blob, so a sha can name a commit'
+  Report 'step 4c working copies are LF' 'pass' 'no tracked working copy has a CRLF or mixed working-copy line ending'
 }
 else {
-  Report 'step 4c tree matches its blobs' 'not-measured' "$($crlf.Count) tracked file(s) have a working copy that is not their blob (CRLF) - this artifact's sha describes this tree, not the commit; see #80"
+  Report 'step 4c working copies are LF' 'not-measured' "$($crlf.Count) tracked file(s) have a CRLF or mixed working-copy line ending - this artifact's sha describes this tree, not the commit; see #80"
   foreach ($l in @($crlf | Select-Object -First 6)) { "  $l" }
+}
+$notHead = @(& $git -C C:\Source\TheGoonFlow diff --name-only HEAD)
+if ($notHead.Count -eq 0) {
+  Report 'step 4c2 tracked content matches HEAD' 'pass' 'no tracked file differs from HEAD, so a sha can name this commit and not only this folder'
+}
+else {
+  $headList = ($notHead | Select-Object -First 6) -join ', '
+  Report 'step 4c2 tracked content matches HEAD' 'not-measured' "$($notHead.Count) tracked file(s) differ from HEAD ($headList) - a sha built here names this folder, not the commit; see #80"
 }
 $statusOut = @(& $git -C C:\Source\TheGoonFlow status --porcelain)
 if ($statusOut.Count -eq 0) {

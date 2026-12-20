@@ -2,10 +2,10 @@
 # it was measured: at dad7a3a a CRLF checkout built index-C3OUB6AM.js (175 894 B) where
 # the main tree built index-CJKblEjr.js (175 892 B) - the bundler copies a .svelte
 # multi-line literal verbatim, so line endings became the exe's name. `.gitattributes`
-# now says `* text=auto eol=lf`, and `verify-artifact.ps1` step 4c checks the working
-# copies equal their blobs. That is the *condition*. This is the **measurement**: it
-# builds the commit in a tree that did not exist before, and says what came out equal
-# and what did not.
+# now says `* text=auto eol=lf`, and `verify-artifact.ps1` steps 4c and 4c2 check the
+# working copies' line endings and their content against HEAD. That is the *condition*.
+# This is the **measurement**: it builds the commit in a tree that did not exist before,
+# and says what came out equal and what did not.
 #
 # How it makes a clean tree: `git archive HEAD` writes blob bytes, so the files on disk
 # are the commit's bytes with `.gitattributes` deciding line endings - not whatever the

@@ -1422,6 +1422,14 @@ tools/
     stays unasked about. What is guaranteed today, and pinned by a test, is that the spill is
     removed again on every way out of the call.
 
+    A build record is such a message too, and it went wrong the same way (measured at m103):
+    `tools\run-release.ps1` printed `tracked files whose working copy is not their blob: 0` while
+    `git status` listed 6 changed files, because `git ls-files --eol` reads **line endings** and
+    never looks at content — the #80 finding, read backwards, turning a measurement into a claim.
+    `run-release.ps1` and `verify-artifact.ps1` now answer the two questions on separate lines
+    (line endings; content against `HEAD`, as `step 4c2`) and neither line may report the other, so
+    a sha built in a changed tree says it names the folder, not the commit.
+
 43. **A folder a test makes belongs to a value that removes it** (#83). Deleting scratch at
     the end of a test body deletes it only on a run where nothing went wrong, and the run that
     leaks is the run whose author walked off to fix something: a census of `%TEMP%` on
@@ -1453,6 +1461,39 @@ tools/
     `node tools\scratch-census.js` is the outside measurement: it counts what is on disk now,
     by family, and is deliberately not a gate, because a kept folder, a leaked folder and
     another run's folder look identical from the outside.
+
+44. **Every window the app has is one app** (#22). A second window is another *page* on the same
+    vault core, job queue and companion port — so it may not be treated as a second app, and it
+    may not be forgotten either:
+
+    - **Anything that hides, clears or re-titles "the window" loops over all of them.** The
+      panic tap, the crypto-erase, the WebView2 scrub and the decoy title all named the label
+      `main`; a second window left visible after a panic tap is the deniability design undone,
+      and a second window the scrub never cleared is a window still holding cookies. The loop
+      is `app_windows(app)`; a command that reaches for one window by name is the bug.
+    - **A locked vault leaves no page behind.** The configured window stays and wipes its own
+      media cache the way the measured lock and panic flows already checked. Every other window
+      goes away with the session, because `vault-session-ended` is only trustworthy to a page
+      that is awake and a hidden page may not run its handler before the bytes matter. With no
+      configured window left, a visible one is reloaded instead — a new page, so the old page's
+      decrypted objects go with it — because closing the last window would quit the app on a
+      lock. That is one decision in one place (`close_extra_windows`, called only from
+      `end_vault_session`), so no lock route can leave a page behind.
+    - **View state lives in the page.** Nothing here is written to `localStorage` or to a file,
+      so two pages cannot clobber each other's filter, scroll or selection; and nothing that
+      should not be shared is shared — an extra window's decrypted media cache is its own,
+      which is the same reason it goes away on lock.
+
+    - **A command that touches the window layer is `async`.** A plain command runs on the thread
+      that owns the event loop, and building or querying a window from there waits on that loop.
+      Measured before the change: `open_window` left the app answering nothing (the next command
+      from the page got no reply in 8 s) and its window sat on `about:blank` with an empty body
+      (`docs/TESTING.md` item 59). `open_window`, `list_windows` and `close_window` are `async`
+      for that reason, the way `clip_url` and `store_source_image` already were.
+
+    `node tools\multiwindow-probe.js` is the tool that asks these questions of the shipping
+    runtime; `docs/TESTING.md` carries what it answered, in the three states, including anything
+    it could not answer.
 
 ## 5. Testing
 

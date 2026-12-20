@@ -62,7 +62,20 @@ try {
     $tip = "$(& $git -C $root rev-parse HEAD)".Trim()
     if (-not $tip) { $tip = 'unknown' }
     $stat = @(& $git -C $root status --porcelain -uall)
+    # Two different questions, and each line has to say which one it answered. `ls-files --eol`
+    # reads **line endings** only (the dad7a3a finding: working copies with CRLF that `git
+    # status` hid); it never looks at content. Measured at m103: this record printed
+    # "tracked files whose working copy is not their blob: 0" while `git status` listed 6
+    # changed files, because content was never the thing being counted. So the content
+    # difference against HEAD is measured on its own line, and neither line claims the other.
     $notBlob = @(@(& $git -C $root ls-files --eol) | Where-Object { $_ -match ' w/(crlf|mixed)' })
+    $notHead = @(& $git -C $root diff --name-only HEAD)
+    $eolNote = 'this counts line endings only, never content - the #80 finding'
+    if ($notHead.Count -eq 0) {
+        $headNote = "0 - so the sha above can name commit $tip, not only this folder"
+    } else {
+        $headNote = "$($notHead.Count) - so the sha above names this folder, not commit $tip ($($notHead -join ', '))"
+    }
 
     $dist = Join-Path $root 'apps\desktop\dist'
     $npm = Join-Path $env:ProgramFiles 'nodejs\npm.cmd'
@@ -152,7 +165,8 @@ try {
         "exe sha256: $sha"
         "git tip at build: $tip"
         "git status clean at build: $(if ($stat.Count -eq 0) { 'yes' } else { "NO - $($stat.Count) change(s)" })"
-        "tracked files whose working copy is not their blob: $($notBlob.Count) (0 means the sha above can name commit $tip rather than only this folder)"
+        "tracked files whose working copy has non-LF line endings: $($notBlob.Count) ($eolNote)"
+        "tracked files whose content differs from HEAD: $headNote"
         "errors: $(@($lines | Select-String -Pattern '^error|^error\[').Count)"
         "warnings: $(@($lines | Select-String -Pattern '^warning:').Count)"
         "built-at: $(Get-Date -Format 's')"
