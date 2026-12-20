@@ -9,17 +9,19 @@
 //! this library meets (H.264/HEVC MP4, VP8/VP9 WebM)" — was never measured, and
 //! the sentence built on it ("Windows has no codec for that format") shipped as
 //! a toast about a file nobody had probed. #74 is the measurement. Measured on
-//! 2026-12-20 by `first_frame_matrix` below, in this code path, on fixtures this
-//! test writes itself: a synthetic uncompressed-RGB AVI, the same file cut at
-//! 40 %, a `ftyp`-only mp4, an empty file, and an HTML page named `.mp4`.
-//! HEVC, VP8/VP9 and AV1 are **not measured** — this machine has no encoder, and
-//! a container cannot be written from bytes without one; `GOON_FF_DIR` takes a
-//! folder of real files and measures them the same way.
+//! 2026-12-20 by `first_frame_matrix` below, in this code path: on fixtures this
+//! test writes itself (a synthetic uncompressed-RGB AVI, the same file cut at
+//! 40 %, a `ftyp`-only mp4, an empty file, an HTML page named `.mp4`), and on
+//! files Windows and Visual Studio ship — three avc1 mp4s gave a frame, two of
+//! three V_VP9 mkv files gave no frame and one gave a frame. HEVC/H.265, VP8 and
+//! AV1 are **not measured**: no file supplied here carried them, and a container
+//! cannot be written from bytes without an encoder, which this machine has none
+//! of. `GOON_FF_DIR` takes a folder of real files and measures them the same way.
 //!
 //! Remote/vault videos are spilled to a temp file first (the handler takes a
 //! path), which is decrypted bytes on disk: an invariant hole #74 owns and has
-//! not closed. `video.rs::first_frame_for` removes the file on every path, and
-//! `the_temp_spill_is_gone_whether_or_not_a_frame_came_back` pins that.
+//! not closed. `video::FrameSource` removes the file on every way out of the call, and
+//! `video.rs`'s `the_temp_spill_goes_back_the_way_it_came` pins that.
 
 /// RGBA pixels of the first frame, row order top-down.
 pub struct Frame {
@@ -170,8 +172,8 @@ mod tests {
     use std::path::PathBuf;
 
     /// Scratch this test made and nothing else, removed when the test ends —
-    /// including when it panics (#83 is about leaving 2 871 scratch folders
-    /// behind, so a fixture builder that cannot clean up after itself is the bug).
+    /// including when it panics (#83's census found 3 188 `goon*` entries in `%TEMP%`, and a
+    /// fixture builder that cannot clean up after itself is part of that count, so a fixture builder that cannot clean up after itself is the bug).
     /// `GOON_FF_KEEP=1` keeps it and prints where, which is how a fixture written
     /// here can be handed to another reader (Windows Media Player, Explorer, a
     /// developer tool) to check what this test measured.
@@ -374,10 +376,21 @@ mod tests {
     /// **synthetic** rows are fixtures this test writes from bytes, so they need
     /// no encoder and carry nothing from anyone's library; they are the ones that
     /// can be re-run on any machine. The **supplied** rows are whatever files
-    /// `GOON_FF_DIR` holds — that is how HEVC, VP8/VP9 and AV1 get measured,
-    /// because none of them can be written from bytes without an encoder, and this
-    /// machine has none. A codec row that was not supplied prints as not measured;
-    /// it does not print as passing, and it does not print as failing either.
+    /// `GOON_FF_DIR` holds.
+    ///
+    /// A row prints the **container the app sniffed** (`mp4`, `webm`), not the
+    /// codec inside it — the app never reads the codec, so neither does this row.
+    /// Codec names for the supplied files came from reading each file's own header
+    /// (Matroska `CodecID`, mp4 sample entry) and are recorded beside the results
+    /// in `docs/TESTING.md` item 56. A codec no supplied file carried stays not
+    /// measured: it does not print as passing, and it does not print as failing.
+    ///
+    /// Measured 2026-12-20 with `GOON_FF_DIR` pointed at copies of files Windows
+    /// and Visual Studio ship (the Settings app's HDR/SDR/EDR calibration clips,
+    /// which declare `V_VP9`, and VS Build Tools walkthrough clips, which declare
+    /// `avc1`) — copies in this harness's own scratch folder, read there, removed
+    /// afterwards; nothing was opened inside `C:\Windows`, and nothing from the
+    /// operator's library was used.
     #[test]
     #[ignore]
     fn first_frame_matrix() {
@@ -443,9 +456,10 @@ mod tests {
             rows.len() - no_frames
         );
         println!(
-            "not measured: hevc/h265, vp8, vp9, av1 — this machine has no encoder, and \
-             those containers cannot be written from bytes. Put real files in GOON_FF_DIR \
-             and re-run to measure them."
+            "not measured: hevc/h265, vp8, av1 — no file supplied here carried them, and none \
+             can be written from bytes without an encoder. A row names the container the app \
+             sniffed, not the codec inside it; the codec of a supplied file is read from that \
+             file's own header, not from this run."
         );
 
         // The rows that must hold on any machine, whatever codecs it has.
