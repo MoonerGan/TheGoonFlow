@@ -14,9 +14,11 @@
 //! 40 %, a `ftyp`-only mp4, an empty file, an HTML page named `.mp4`), and on
 //! files Windows and Visual Studio ship — three avc1 mp4s gave a frame, two of
 //! three V_VP9 mkv files gave no frame and one gave a frame. HEVC/H.265, VP8 and
-//! AV1 are **not measured**: no file supplied here carried them, and a container
-//! cannot be written from bytes without an encoder, which this machine has none
-//! of. `GOON_FF_DIR` takes a folder of real files and measures them the same way.
+//! AV1 are **not measured**: no file supplied here carried them, a container cannot be
+//! written from bytes without an encoder and this machine has none, and reading the header of
+//! every video file found under `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)` and
+//! `C:\ProgramData` named none of them (35 files: 26 `avc1`, 6 `V_VP9`, 3 stubs naming no
+//! container). `GOON_FF_DIR` takes a folder of real files and measures them the same way.
 //!
 //! Remote/vault videos are spilled to a temp file first (the handler takes a
 //! path), which is decrypted bytes on disk: an invariant hole #74 owns and has

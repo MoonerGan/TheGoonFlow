@@ -2343,9 +2343,12 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         all three mkv files as `video/webm`. **Why those two files gave nothing was not
         measured**: this path never reads a codec, nothing here probed HDR or EDR capability, and
         the words `HDR` and `Edr` in those names come from the files' own names, not from a
-        measurement. HEVC/H.265, VP8 and AV1 stay **not measured** — none of the six files read
-        here carried them, this machine has no encoder to write them, and the other 20 mp4s the
-        scan found were never opened, so nothing here says they are absent either.
+        measurement. HEVC/H.265, VP8 and AV1 stay **not measured**: this machine has no encoder
+        to write them, and the header of every video file the scan found was then read with the
+        same tool — **35 files: 26 declare `avc1`, 6 declare `V_VP9`, and 3 are 54-byte stubs
+        under `C:\Windows\servicing\LCU` that name no container at all**. So their absence from
+        these roots is now measured rather than assumed; it says nothing about another machine,
+        and nothing about a file that was never in these four roots.
 
         **The spill, which the card owns and has not closed.** The handler takes a path, so a
         vault video's decrypted bytes are written to `%TEMP%\goon-ff-<item>.<ext>` before a
