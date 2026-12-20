@@ -234,7 +234,7 @@ Build order note: M4 extension codegen depends on site-packs (§6), which land i
   and a fixture suite for the HTML parsers (currently string-literal fixtures).
 - M2.5 landed (D14/D15): `jobs.rs` job registry (`list_jobs`/`cancel_job`
   commands, polled by `src/lib/activity.svelte.ts`); LibraryView is now a tab
-  shell over `GamesView` / `MediaView` / `SourcesPanel` with `ActivityBar`
+  shell over `GamesView` / `MediaView` / `SettingsPanel` with `ActivityBar`
   (progress + Stop) and shared `TileGrid`/`ItemEditor`/`ClipDialog`; import
   commands are async and take the vault lock per item; Lock/Nuke/forget-pointer
   cancel every job first, Nuke also wipes job history. Window default raised to
@@ -249,8 +249,8 @@ Build order note: M4 extension codegen depends on site-packs (§6), which land i
   title key, **media by shared stored-image hash**; bookmark enrich round-
   robins across sites; schema v3. Frontend: search boxes (debounced), multi-
   select + batch delete in both grids, `ConfirmDialog` (no more native
-  confirm), `ReportBar` (dismissible strips), ActivityBar expires finished
-  job rows after ~12 s. 40 workspace tests green.
+  confirm), dismissible report strips (these are the toast stack now, #88);
+  ActivityBar shows unfinished work only. 40 workspace tests green.
 - Repo is now on GitHub (`MoonerGan/TheGoonFlow`); milestones + the whole
   backlog live in GitHub Issues/Project (project 1). M2.6 items are P0;
   M3–M5 sit in Backlog. Field reports continue as issues.

@@ -237,7 +237,7 @@ apps/desktop/
   src/          Svelte 5 (runes) + Vite frontend
     views/      LibraryView (tab shell) + GamesView / MediaView (separate views)
     components/ TileGrid, ItemEditor, Viewer (#21 full-res viewer + slideshow),
-                ActivityBar, ClipDialog, SourcesPanel, ConfirmDialog, ReportBar
+                ActivityBar, ClipDialog, SettingsPanel, ConfirmDialog, Toasts
     lib/        api.ts (command bindings), activity.svelte.ts (job polling store)
   src-tauri/
     src/
@@ -640,7 +640,7 @@ tools/
    Games view; the separation is enforced by `query::Scope` inside
    `planned_where`, so no helper can be shown the other view's rows by forgetting
    an argument — which is what `list_items(…, kind, site)` used to depend on, and that
-   function is gone. `counts_by_site` still takes a `kind`, because the Sources panel
+   function is gone. `counts_by_site` still takes a `kind`, because the Settings panel
    asks a vault-wide question outside any query; the counts beside a grid are the
    query-shaped ones (`top_tags_matching`, `counts_by_site_matching`,
    `status_counts_matching`). `top_tags` is **gone** (ruling 1 of the S6 acceptance): it
@@ -797,12 +797,13 @@ tools/
     `dist\index.html` are not inside the binary.
 
 24. **A message about something that just happened is a toast; only state stays in
-    the panel (#62 and #38, 2026-11-15 review).** The two bugs the report named were
+    the panel (#62 and #38, 2026-11-15 review; the line and its click are #88,
+    2026-12-20).** The two bugs the report named were
     one structural mistake: a sentence sharing layout space with the thing it
     described. In the viewer the frame note was a flex sibling of the picture, so a
     stage showing a 6000 px frame spent its right third on the words "this build has
     no decoder for it" — and it showed for *every* picture, because that branch
-    tested `shown`, the frame's metadata row, which is always present. On Sources the
+    tested `shown`, the frame's metadata row, which is always present. On Settings the
     cookie verdict was a flex sibling of the paste box and its three buttons, so the
     box shrank to a stub and the text painted across Set/Check/Clear. Rules:
 
@@ -811,13 +812,38 @@ tools/
         for the player) go through `lib/toast.svelte.ts` — `info` / `warn` / `bad`,
         and `sticky()` for a result with numbers worth reading. They never live in a
         `*Msg` state var rendered as `<p class="report-inline">`.
+      * **a toast's line is one line.** A run's report — a sentence carrying counts, or
+        a list of per-item reasons — is not the line. The line names the outcome
+        (`bulk store: stopped`, never `stored 1 — stopped after 1 of 2 …`), and the long
+        text goes in `detail`, which is on screen only while that line is clicked. A
+        detail is never appended to another run's detail: two runs of one kind answer
+        separately, because the second run's numbers are not the first one's.
+      * **the activity strip keeps unfinished work only.** A finished job is not a row
+        that lingers and then expires; it is one answer in the stack. A view whose own
+        command returns the run's sentence prints that answer and claims the job with
+        `noteJobStart(kind, true)`. The claim marks that *job* as told on the snapshot
+        where it first appears, and dies when it is seen finished, so a run of the same
+        kind the app did not start - a clip from the browser extension - is still
+        announced by the strip, and an action that started no job (a refusal, a dedup)
+        leaves no claim behind to hush a later one. One answer per action also means no
+        view prints a "this has begun" toast beside the strip row that already says the
+        run is going on: what the pre-flight toast used to explain goes into the
+        button's tooltip instead. Measured: the bulk store's single answer is pinned by
+        `tools\bulk-store-probe.js` (*one answer in the stack, not two*), and a claimed
+        run started elsewhere is pinned by `tools\filter-ui-probe.js` (*a claimed run
+        answers once, in the stack*: two tiles, *Re-fetch*, and the stack gained the
+        view's own `re-fetched …` line with no `re-fetching: done` beside it). The kinds
+        behind a native file dialog (+ Images, + Video, + Bookmarks, + Game) and the two
+        that reach the network (update check, match search) cannot be pressed offline, so
+        those are **not measured**.
       * persistent **state** stays inline and un-dismissed: a site switched off, the
         panic key not armed, a per-site cookie verdict, a value a form refuses
         (`ClipDialog`'s `error`, `ItemEditor`'s field validation). State must still
         be readable a minute later, a toast does not have to be.
       * `endVaultSession()` calls `clearToasts()` next to `clearMediaCache()`: a
         toast can name an item, a site or a path, so it dies with the session like
-        every other decrypted string. Nothing here is persisted anywhere.
+        every other decrypted string. Nothing here is persisted anywhere. A toast's
+        detail is never written to a file or a log either.
 25. **A file request carries the referer of the origin that **names the file**,
     never the app's site key (#64, measured 2026-11-25).**
 `store_video` used to send `REFERER: https://{site}` where `site` is
@@ -1490,7 +1516,7 @@ Set-Location apps\desktop
 - **New site support**: add it in `ingest::classify` (host → `SiteRef` with a
   `Mode`) and, if it has an API or scrapeable page, `ingest::fetch_meta`
   (return a `Meta`: title / store_bytes / thumb_bytes / tags / version / note).
-  Also list it in `ingest::KNOWN_SITES` so the Sources panel can enable/disable
+  Also list it in `ingest::KNOWN_SITES` so the Settings panel can enable/disable
   it, set its cookie and its `rate_ms`. Bookmark import and "+ Clip URL" both
   go through this one path — that's deliberate, so the M4 extension needs no new
   logic. DESIGN §6 keeps the split: Rust ingestors for API-backed sites,
@@ -1601,7 +1627,7 @@ Set-Location apps\desktop
   overlaps whatever is left. That is exactly how #38's "tiny text box, buttons
   vertical, text over the buttons" looked after the first `flex-wrap: wrap` attempt —
   wrapping only decided *how* the wreckage was stacked. `app.css` now gives the
-  Sources site row real tracks: `.site-row` is a grid
+  Settings site row real tracks: `.site-row` is a grid
   (`190px max-content max-content`), `.site-cookie` and `.cookie-state` each take
   `grid-column: 1 / -1`, the paste input has `min-width: 16rem` (10 rem under 900 px
   wide), and the buttons are `flex: 0 0 auto; white-space: nowrap`. The verdict is

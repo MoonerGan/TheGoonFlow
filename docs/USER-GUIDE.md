@@ -63,10 +63,11 @@ profile behind on whatever machine it runs on. #61 tracks moving it next to the 
     but invisible app is the panic hide above.
   - If the hotkey could not be registered (another program or another GoonFlow
     instance already owns that combination), the top bar shows a red
-    **panic key NOT armed** pill and a strip saying why. That case is real —
+    **panic key NOT armed** pill; hovering it names the conflict, and *Settings*
+    says the same under the panic key. That case is real —
     it happened during testing — and the app refuses to pretend otherwise.
-- Under *Sources* you can store a custom panic key with the vault (it follows
-  the drive, not the machine). The same Sources block has the
+- Under *Settings* you can store a custom panic key with the vault (it follows
+  the drive, not the machine). The same Settings block has the
   **crypto-erase drill**: builds a throwaway vault and nukes it through the
   real nuke path, so you can verify the nuke actually destroys everything
   without gambling your real vault.
@@ -78,7 +79,7 @@ profile behind on whatever machine it runs on. #61 tracks moving it next to the 
 - **Forget pointer** (reconnect screen): deletes only the app's `flow.cfg`
   pointer — touches no vault files. The escape hatch when the pointer points
   at a moved/deleted folder and you just want the app working again.
-- **Scrubber** (Sources tab): the vault is encrypted, but *outside* it there are traces.
+- **Scrubber** (Settings tab): the vault is encrypted, but *outside* it there are traces.
   **Scrub now** clears two things: the app's web session (its own browsing data - note
   that every picture the app downloads is fetched in Rust, never through that web view,
   so fetched art is not what sits there) and **Windows Explorer's thumbnail caches**,
@@ -93,7 +94,7 @@ profile behind on whatever machine it runs on. #61 tracks moving it next to the 
   - **Rename the exe and its folder freely** (`FlowNotes.exe`, anything).
     Everything resolves relative to the exe; a renamed copy was verified to
     work fully. The pointer file (`flow.cfg`) and vault never care.
-  - **Decoy title** (Sources → *Decoy title*): store one boring line
+  - **Decoy title** (Settings → *Privacy* → *Decoy title*): store one boring line
     ("Flow Notes", "Sync Client"…) and the window/taskbar title changes from
     the neutral *Flow* to it, on every future start as well. It lives in a
     plaintext `chrome.cfg` beside the exe — safe to read, it contains nothing
@@ -107,7 +108,7 @@ profile behind on whatever machine it runs on. #61 tracks moving it next to the 
 
 ## 3. Getting things in
 
-Three tabs across the top — **Games**, **Media**, **Sources** — and each view
+Three tabs across the top — **Games**, **Media**, **Settings** — and each view
 carries only its own actions:
 
 - **Games** view: *+ Game folder / + Game zip / + Game .exe*, pipeline filters
@@ -116,7 +117,7 @@ carries only its own actions:
 - **Media** view: *+ Clip URL / + Images / + Bookmarks*, filters by **source
   site** and **tag**. No pipeline filters — a booru post has no "wishlist"
   state, so you will never be offered one.
-- **Sources**: site on/off, politeness rates, login cookies.
+- **Settings**: site on/off, politeness rates, login cookies.
 
 Everything you add becomes a normal library entry — click any card to correct it.
 
@@ -126,11 +127,15 @@ Imports run in the background as **jobs**. While one runs:
 
 - every other button stays usable — import bookmarks and edit a game at the
   same time;
-- the **activity strip** under the tabs shows what is happening: item counts
+- the **activity strip** under the tabs shows what is running: item counts
   (`bookmarks 134/812`), a progress bar, and the exact URL/folder it is on
   right now — so a slow enrich phase is visible, not a frozen window;
 - **Stop** on the strip halts a job at the current item; everything already
   imported is kept;
+- when a job ends it answers once, in the corner: a short line, `bookmarks: done`
+  or `bookmarks: stopped` if you stopped it. Click that line for what the run
+  really did — its own sentence, and one row per item it could not finish.
+  The line leaves on its own, and nothing about the run is written to a file.
 - items appear in the grid **as they are imported**, not all at the end.
 
 Only a *second job of the same kind* is refused (two simultaneous bookmark
@@ -146,11 +151,11 @@ Paste a single link and it is identified, stored, and decorated where possible:
 | `file:///D:/example/Media/clip.mp4` or `.png` | resolves as media: images are stored + thumbnailed, videos tracked by path |
 | e-hentai / exhentai gallery | title + cover (if the page isn't the IP-login gate) |
 | DLsite product, f95 thread | title, version, cover/engine tags |
-| a repack mirror (kimochi, otomi, ryuugames…) | tracked as a DLsite mirror — **off by default**, switch it on under *Sources* |
+| a repack mirror (kimochi, otomi, ryuugames…) | tracked as a DLsite mirror — **off by default**, switch it on under *Settings* |
 
 If the link is already in the vault it is not duplicated — the app tells you
 which item already holds it. If a site needs a login, the clip still stores the
-link and says so; add the cookie under *Sources* and clip again to enrich it.
+link and says so; add the cookie under *Settings* and clip again to enrich it.
 
 ### + Game folder
 Point it at the folder that contains your game folders (or at a single game
@@ -172,8 +177,8 @@ title `My Game`, version `0.12`, engine tag. The games themselves are **not
 copied into the vault** — the vault stores the path (as a `local` source) so
 you can launch/move them as usual. Re-running an import skips known folders,
 so it's safe to point at the same folder after adding games. If anything
-can't be stored, the report strip gains a **details** list naming the folder
-and the reason.
+can't be stored, the answer says how many; click its line for the folder and
+the reason.
 
 ### + Game zip
 A repacked game that still lives in a `.zip` (common with repack sites) can be
@@ -210,7 +215,7 @@ never touched either way. Nuke destroys stored videos with everything else.
 ### + Bookmarks
 Import a browser bookmarks export (Firefox: *Bookmarks → Export Bookmarks to
 HTML*; Chrome: *Bookmarks Manager → Export*). Each bookmark is classified the
-same way *+ Clip URL* classifies one link. The Sites the *Sources* tab lists come from
+same way *+ Clip URL* classifies one link. The Sites the *Settings* tab lists come from
 `ingest::KNOWN_SITES` - 21 rows, including `local` (files on this machine): gelbooru,
 rule34, e621, danbooru, safebooru, yande.re, konachan, rule34hentai, realbooru, hypnohub,
 e-hentai, exhentai, DLsite, f95zone, the five repack mirrors and 4chan. A separate host
@@ -220,14 +225,15 @@ also recognises `booru.allthefallen.moe`, which has no row to toggle yet.
 are media items, not errors - a bookmark to `file:///D:/example/Videos/clip.mp4` imports.
 Being recognised is not being understood: only **gelbooru, rule34 and e621** have a
 metadata API wired, and any other booru is stored as a bare link with the reason in the
-report. Anything unrecognised is listed in the report rather than imported.
+answer. Anything unrecognised is counted there and named in its detail rather than
+imported.
 
 **Enrich online** (checkbox, on by default): when checked, the app politely
 (one request per site at a time, honouring that site's rate) fetches
 thumbnails, full images, and tags for booru posts, cover art for DLsite and
 repack pages, and title/version/engine tags for f95 threads. e-hentai and
 login-gated sites import title+URL unless you saved a cookie for them under
-*Sources*. Unchecked = pure offline import (local files are still read and
+*Settings*. Unchecked = pure offline import (local files are still read and
 thumbnailed — they need no network). This only decorates what you import — it
 is **not** the browser integration — that's the *GoonFlow Clip* extension, below.
 
@@ -235,9 +241,9 @@ is **not** the browser integration — that's the *GoonFlow Clip* extension, bel
 > as browsing them. If that matters to you, uncheck it or run behind your
 > usual proxy.
 
-The grey report strip under the toolbar shows what happened (counts per site,
-thumbnails fetched, duplicates). **Anything that fails now says so under a
-`details` disclosure** — which URL failed, why (deleted post, age gate, HTTP
+What happened arrives as one line in the corner (counts per site, thumbnails
+fetched, duplicates). **A failure says so, and the line is clickable** — its
+detail names which URL failed and why (deleted post, age gate, HTTP
 status, network error, unrecognized site), so a failure never means silently
 scanning by hand. Imported items stick even if their online art failed to
 fetch.
@@ -263,14 +269,14 @@ Firefox are not the same animal here:
 reachable and whether the vault is locked, and **Clip this page** is one button.
 **Pairing / options** in that popup opens the pairing form. Pair once per app
 launch: the app listens on a random local port with a fresh token each start, so
-open **Sources → Browser pairing**, *Copy port* and *Copy token*, paste both in,
+open **Settings → Browser**, *Copy port* and *Copy token*, paste both in,
 and press **Test connection**. The popup then tells you what it found instead of
 you guessing.
 
 Right-click any **link, image, page, or selected URL** → *Clip … to GoonFlow*.
 It travels the exact same pipeline as *+ Clip URL*: classified, politely
-enriched, stored in the vault, and it appears in the activity strip. A desktop
-notification tells you it landed (or why it didn't).
+enriched, stored in the vault, and the app answers in the corner when it lands.
+A desktop notification from the extension tells you the same (or why it didn't).
 
 **No page can make the extension do anything.** Nothing fires on page load, at
 startup, or on a timer — every action is a click you made in the popup.
@@ -282,7 +288,7 @@ permission plus read/write access to `f95zone.to`, `e-hentai.org` and
 three sites"*). That is only there so the popup can offer **Send this page's
 sign-in cookie** on those three hosts: it reads that browser's own jar (which
 sees the `HttpOnly` session keys a hand-copy misses) and posts it to
-`127.0.0.1:port`, into the same encrypted vault the *Sources* box writes to. The
+`127.0.0.1:port`, into the same encrypted vault the *Settings* box writes to. The
 extension never sends anything to those sites and keeps no copy — the only things
 it stores are the pairing port and token. If you would rather not grant it, the
 extension's README names the lines to delete - the `cookies` permission and the three
@@ -396,17 +402,23 @@ proxy if you set one).
   **Re-fetch metadata** to visit all of the item's sources and pull in cover
   art, tags, title and version it was missing. Each source reports what it
   gave (or why it failed) right in the editor.
-- **Tagged** (sidebar): the most used tags *in the current view* (game tags
-  and media tags are kept apart); click one to filter, click again (or *clear*)
-  to unfilter.
-- **From site** (Media sidebar): filter by where the item came from — booru,
-  e-hentai, `local` for your own files — with live counts.
-- **Sources** (sidebar, both views): the *fix-my-metadata* queues, with counts —
-  **Local only** (a folder/file and no online link yet: add the DLsite/f95 page
-  or the post link, then Re-fetch), **No local file** (games whose folder is
-  gone or was never linked) and **No tags** (bare imports and unresolved file
-  links). Click one to filter the grid to exactly that queue; it stacks with
-  search, tag and site filters, and **Everything** / *clear* drops it again.
+- **Query** (sidebar, both views): one box, one grammar. A bare word is one tag
+  (`renpy`); `tag:"…"` is an exact name with its namespace; a quoted phrase
+  searches titles and circles; `source:` is provenance (`source:dlsite`,
+  `source:local`); `status:` is a pipeline stage (games); `has:thumb`, `has:tags`,
+  `stored:disk`, `stored:local-only`, `size>` and `length>` ask the facts the app
+  has already read. Any term can be negated with `-`. Autocomplete offers the
+  grammar and what each term answers on top of what is typed; the typed terms show
+  as chips under the box with one *clear*, and the line under them counts the whole
+  match set, not the rows on screen. The query is this session only: it is never
+  written to disk. The queues that were sidebar buttons are typed now — **Local
+  only** is `stored:local-only`, **No local file** is `-stored:disk`, **No tags**
+  is `-has:tags`.
+- **Queues** (sidebar): *Updates* (Games) and *Possible dupes*, with their counts.
+  They open a panel under the grid; they never filter it.
+- **Match** (Games sidebar): *Online matches* — local folders matched by title
+  against DLsite and f95zone.
+- **Vault** (sidebar): the vault this window has open.
 - **Updates** (Games view): re-visits the DLsite pages and f95 threads of games
   you track and records version changes. A game marked Complete still surfaces
   here — completion is a tag, not a full stop.
@@ -427,11 +439,12 @@ proxy if you set one).
   proposed, up to three per game, each with a score. **Attach + fetch** links
   that page as a source and pulls its cover/title/version; **Dismiss** throws
   the proposal away. Nothing ever links itself. f95 search runs only with your
-  saved f95 cookie (Sources tab); without it, DLsite matching still works.
-- **Sources** (tab): grouped, top to bottom — *Network* (proxy), *Panic &
-  privacy* (panic key, crypto-erase drill, scrubber, decoy title), *Game sites*,
-  *Repack mirrors*, *Imageboards and galleries*, *Local files*, *Browser
-  pairing*, and a *Getting a cookie* how-to. Per site: turn it on or off, set how
+  saved f95 cookie (Settings tab); without it, DLsite matching still works.
+- **Settings** (tab): grouped, top to bottom — *Game sites*, *Repack mirrors*,
+  *Imageboards*, *Local files*, *Network* (proxy), *Privacy* (panic key, the
+  crypto-erase drill, the scrubber, the decoy title) and *Browser* (the clip
+  extension’s pairing). The *cookie* and *install* how-tos are collapsed rows.
+  Per site: turn it on or off, set how
   polite it should be (ms between requests), paste a **cookie** for sites that
   need a login, and see how many items each site currently accounts for. The
   rate box starts at that site's own default - 10 500 ms for e-hentai and Exhentai,
@@ -449,7 +462,7 @@ proxy if you set one).
     4. Under **Request Headers**, find the line starting `cookie:` and copy
        **everything after the colon** — one long line, keep the `=` and `;`,
        don't include the word `cookie:`.
-    5. Sources → that site → Cookie → **Set**. The app sends exactly what you
+    5. Settings → that site → Cookie → **Set**. The app sends exactly what you
        pasted as the `Cookie` header, so one line is what it wants.
 
     You no longer have to judge the paste yourself (#38):
@@ -503,11 +516,11 @@ proxy if you set one).
     the extension hand-off is a copy you chose to make, and the extension's
     README names the lines to delete if you would rather not grant them - the
     `cookies` permission plus three `https://…` host entries, four lines. Cookies expire;
-    when a session goes stale the fetch says so out loud, in the
-    strip under the tabs
+    when a session goes stale the fetch says so out loud, as a
+    clickable line in the corner
     (*"f95 answered, but this page shows its art to members only — save your f95
-    cookie under Sources and re-fetch this item to pull the images"*) instead of
-    importing nothing quietly. The same strip also tells you when a page offered more
+    cookie under Settings and re-fetch this item to pull the images"*) instead of
+    importing nothing quietly. Its detail also names a page that offered more
     art than was stored (*"15 attachment image(s) on the page — they stay links, only
     the cover was downloaded"*); **Sources → "N pictures this page offered"** lists
     them with a **Store** button each (#53): one picture per deliberate press, nothing
@@ -519,7 +532,7 @@ proxy if you set one).
     177 497 B). The cookie only matters for Exhentai, and there it buys nothing this
     app can use yet: that site answers this client with an empty page even for a
     valid session, so an Exhentai clip stays a title-and-links entry and says so.
-- **Proxy** (top of the Sources tab): route *every* outbound request — clip
+- **Proxy** (top of the Settings tab): route *every* outbound request — clip
   fetches, enrich, update checks, match search, video downloads — through one
   proxy address, e.g. `http://127.0.0.1:7890` or a **Tor** SOCKS endpoint.
   With the Tor Browser running, `socks5://127.0.0.1:9150` hides which
@@ -534,8 +547,9 @@ proxy if you set one).
 - **Remove from vault:** deletes the entry (and vault-stored images) — your
   game folders on disk are never touched. Destructive actions ask in an
   in-app dialog, not a system popup.
-- Report strips (the grey lines under the toolbar) have an **×** and expire
-  on their own; finished jobs leave the activity strip after a few seconds.
+- The corner messages expire on their own; a running job stays in the activity
+  strip until it ends. Clicking a message opens its detail, **Close** or **Esc**
+  shuts it, and no report is ever written to a file or a log.
 - The `:port` pill shows the companion API port (used by the future browser
   extension; it listens on 127.0.0.1 only).
 
@@ -556,20 +570,21 @@ proxy if you set one).
 | "Reconnect your vault" screen | Plug in the drive; if the folder moved, browse to it once — the pointer updates. |
 | "that folder is not a goonflow vault" | You picked the wrong folder (e.g. the parent). Pick the one containing `vault.marker`. |
 | Wrong passphrase loop | No recovery — that's crypto, not a bug. Restore from a backup or nuke & restart. |
-| Import found 0 games | The scan goes 5 levels deep; the game folder itself must contain the engine files. A Ren'Py game is recognized even when it ships only compiled `game/*.rpa` files — if a folder still isn't recognized, the report now **tells you exactly what it saw**: folders checked, archives found (7z/rar must be extracted first; a .zip game goes through *+ Game zip*), folders that almost matched, and the picked folder's top-level contents. Selecting the game's folder directly always works. |
+| Import found 0 games | The scan goes 5 levels deep; the game folder itself must contain the engine files. A Ren'Py game is recognized even when it ships only compiled `game/*.rpa` files — if a folder still isn't recognized, the import's answer **names the counts and its
+  detail tells you exactly what it saw**: folders checked, archives found (7z/rar must be extracted first; a .zip game goes through *+ Game zip*), folders that almost matched, and the picked folder's top-level contents. Selecting the game's folder directly always works. |
 | Bookmark import feels slow | It's probably the *enrich online* fetch, which is deliberately polite (one request per site, several seconds apart for some sites). The activity strip shows exactly which link it's on. Hit **Stop** any time — everything imported so far is kept — and re-run with enrich off (or import again later with just the new bookmarks); duplicates are skipped automatically. |
-| Clip says "…is disabled — enable it under Sources" | That site is switched off (repack mirrors ship off). Turn it on in *Sources* and clip again. |
+| Clip says "…is disabled — enable it under Settings" | That site is switched off (repack mirrors ship off). Turn it on in *Settings* and clip again. |
 | Clip says "can't identify that link" | It is not a media file and not a site the app knows yet. Site support grows over time; the link text itself is never lost if you keep it in your browser. |
 | Local `file:///…` item has no thumbnail | The file was moved, renamed, or the drive is unplugged — the item is still tracked by path. Re-clip from the new location to store a copy. |
-| Booru clip stored the link but no art | Deleted post, video post (videos stay links), or the site needs a login cookie. The reason is in the report strip's *details*. A link that names a file (`wimg.rule34.xxx/images/…jpeg?9000003`) is fetched from the file host and the picture lands; its tags usually cannot be read, because that site's metadata api answers a Cloudflare bot check to every client identity - the item says so instead of pretending to have tags. e621 is the one booru whose api still answers, so its post pages keep their tags. Old items can be retried with **Re-fetch metadata** in the item editor. |
+| Booru clip stored the link but no art | Deleted post, video post (videos stay links), or the site needs a login cookie. The reason is in the answer's detail: click the line. A link that names a file (`wimg.rule34.xxx/images/…jpeg?9000003`) is fetched from the file host and the picture lands; its tags usually cannot be read, because that site's metadata api answers a Cloudflare bot check to every client identity - the item says so instead of pretending to have tags. e621 is the one booru whose api still answers, so its post pages keep their tags. Old items can be retried with **Re-fetch metadata** in the item editor. |
 | e-hentai clip stored a title and no picture | Clip the **gallery** link (`/g/<gid>/<key>/`) or a **page** link (`/s/<imgkey>/<gid>-<n>`) - both work, and no cookie is needed for either (measured). The gallery page has no `<img>` for its previews any more: it names one sprite sheet and the box inside it, so the cover is cut out of that sheet. A `/g/<gid>/` link with the key missing is an error the site states in words, and the item now says what the site answered instead of the old bare `http 404 Not Found`. Every page of the gallery is listed under **Sources** with a **Store** button; the clip never pulls all 20. |
-| Exhentai clip gives a title, or nothing at all | Measured: this client is answered with an empty page (HTTP 200, 0 bytes) even with a valid session cookie, and with a redirect to the forums login page without one. The item says which happened. Until that changes, an Exhentai gallery is a bookmark with its tags, not a picture, and the Sources cookie line refuses to claim the session works. |
+| Exhentai clip gives a title, or nothing at all | Measured: this client is answered with an empty page (HTTP 200, 0 bytes) even with a valid session cookie, and with a redirect to the forums login page without one. The item says which happened. Until that changes, an Exhentai gallery is a bookmark with its tags, not a picture, and the Settings cookie line refuses to claim the session works. |
 | f95 card has no tile but the item shows real art | That item was clipped before AVIF decoding landed (#52): f95 serves its cover as AVIF, the vault kept the bytes and no thumbnail was ever made. Open the item → **Re-fetch metadata** and the card gets its tile. Newly clipped items need nothing. HEIF/HEIC is still a format this build cannot decode - those store fine and the item says the thumbnail is missing, out loud. |
-| Clip stored the picture but no tags/source | The link pointed straight at a file with **no post id anywhere in it** (`img3.gelbooru.com/images/2b/34/….jpg`). The image is stored anyway and the item says *"no post could be identified"*. Where the site can look a file up by hash, the app matches it back to its post — but only when the post's md5 **and** file size both match the bytes it downloaded, so it never guesses a wrong post. Fix the rest by hand: open the item, paste the real post page into **Sources**, then **Re-fetch metadata**. Find these in bulk under **Sources → No tags** in the sidebar. |
+| Clip stored the picture but no tags/source | The link pointed straight at a file with **no post id anywhere in it** (`img3.gelbooru.com/images/2b/34/….jpg`). The image is stored anyway and the item says *"no post could be identified"*. Where the site can look a file up by hash, the app matches it back to its post — but only when the post's md5 **and** file size both match the bytes it downloaded, so it never guesses a wrong post. Fix the rest by hand: open the item, paste the real post page into **Sources**, then **Re-fetch metadata**. Find them in bulk by typing `-has:tags` in the query box. |
 | ▶ next to MTool started the tool but the game did not open | Recent MTool builds (NW.js `MToolClient`) accept **no** game on the command line — their list is drag-and-drop, so nothing was ever going to start. The app now uses the game's own `StartWithTool.bat` / `MTool_Game.exe` when the repack ships one, otherwise it opens MTool and puts the game's exe path **on your clipboard** for you to drop in (the message under the mod list says which happened and shows the path). |
 | Extension icon does nothing / only *Pin · Manage* | Out of date load: remove the add-on and load it again (temporary Firefox add-ons never pick up manifest changes on their own). The Chrome folder also cannot work in Firefox — use `extensions/goonflow-clip-firefox`. The popup says what it sees: *Nothing on port N* = the app isn't running or its port changed (re-copy port + token), *vault is LOCKED* = unlock it first. |
 | A *Possible dupes* pair is not actually a dupe | **Keep both**. It records a dismissal in the vault (both entries stay untouched) and that pair never comes back. |
 | The window disappeared but the app is still using the exe (a rebuild or delete fails with *"failed to remove file GoonFlow.exe"*) | A hidden instance is still running — that is the panic-key state: a short press locks **and hides** the window. Run the app again: it reveals the existing window instead of starting a second copy (or press the panic key again), then close it with the window's X or **Lock**. |
-| The panic key does nothing when pressed | Look at the top bar: a red **panic key NOT armed** pill means the combination could not be registered (another program, or an older GoonFlow instance, already owns it). The strip under the bar says exactly what conflicted; close it or set a different key under Sources → Panic & privacy. |
+| The panic key does nothing when pressed | Look at the top bar: a red **panic key NOT armed** pill means the combination could not be registered (another program, or an older GoonFlow instance, already owns it). Hover the pill for what conflicted; *Settings* says the same under the panic key, where you can set a different one. |
 | An old item shows site "i" or "wimg" | Fixed automatically: on the next unlock, a schema (v3) migration renames those mislabeled sources to their real site (`4chan`, `rule34`, …). |
 | White/blank window at launch | WebView2 runtime missing — install "Microsoft Edge WebView2 Runtime". |

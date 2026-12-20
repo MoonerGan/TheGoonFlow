@@ -19,7 +19,7 @@ node tools\char-audit.js                                              # encoding
 node tools\lost-calls.js apps\desktop\src\components\ItemEditor.svelte <rev before> HEAD
 node tools\probe-guard-check.js                                         # the probe guard's own self-check (no vault, no exe, no window): quote the line it printed, "6/6 guard cases OK", same rule as char-audit - a guard check that ran zero cases is not a pass
 cmd /c "cargo test -p goon-core audit -- --nocapture"        # the privacy guard, with the coverage line it printed
-node tools\plan-refs.js                                              # citation drift (#80): every path:line claim in a markdown file is opened and judged in four counted states - definition-in-range, name-in-range, FAILED, NOT MEASURED - exiting 0/1/4 like tools/check-report.ps1. Quote all four counts, never a verdict. Measured on the merged tree: docs/plan = 17 definition-in-range, 16 name-in-range, 112 FAILED, 209 NOT MEASURED (exit 1), and checked against origin/main exactly 2 of those 112 are this branch's doing, the other 110 were already wrong. Naming the files your branch touched is the run a reviewer can act on: this branch's own text = 49 definition-in-range, 24 name-in-range, 0 FAILED, 111 NOT MEASURED (exit 4 - nothing failed, and every NOT MEASURED one is a citation carrying no symbol claim, or a basename four crates share). A bare :NNNN is not a citation to this tool: it names no file, so there is no claim it could check
+node tools\plan-refs.js                                              # citation drift (#80): every path:line claim in a markdown file is opened and judged in four counted states - definition-in-range, name-in-range, FAILED, NOT MEASURED - exiting 0/1/4 like tools/check-report.ps1. Quote all four counts, never a verdict. Measured 2026-12-20 on the working tree (the #85-#91 UI round applied): docs/plan = 16 definition-in-range, 16 name-in-range, 113 FAILED, 209 NOT MEASURED (exit 1). The same run in a clean worktree of `origin/main` (`43e9538`) printed the same four counts, and the two FAILED lists differ in one place only - the *printed hint* of a citation that was already wrong, whose real definition moved (`keyword_of`, `query.rs:632` to `:636`). So nothing drifted into being wrong this round, and none of the 113 is this round's text: no file under `docs/plan` was edited. Naming the files your branch touched is the run a reviewer can act on. A bare :NNNN is not a citation to this tool: it names no file, so there is no claim it could check
 ```
 
 **The formatting gate is rustfmt over the files your change touched, not
@@ -124,8 +124,8 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\panic-hold-test.ps1` | holding 3 s escalates to the crypto-erase path |
 | `tools\panic-stale-test.ps1` | a stale erase marker from an old run does not fire (and the watcher really notices a fresh one) |
 | `tools\window-probe.ps1` | enumerates every window a running instance owns, with styles + pixel proof — how the 16×16 hand-off window was shown to paint nothing |
-| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: chip row *above* the grid, `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the `ext:gif ext:mp4` conflict hint, the *not measured yet* row for an unprobed fact, the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), the games presets writing `-has:tags`, chip clicks editing the box, and a sidebar that is only *Library* / *Keep current* / *Vault*, so a rail that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
-| `tools\bulk-store-probe.js` | the #73 bulk *Store selected* in a live session: a copy of the **debug** exe of the tree it lives in, at `%TEMP%\goon-bulk-store-probe` with its own throwaway vault, real DOM clicks on the button, and a loopback fixture host as the only source. Two cases: a two-row selection read **before / during / after a Stop** (the button's four states, the ledger row's `cancelled`/`finished`, and the 12 s window in which the strip has dropped the row while `list_jobs` still holds it — the case that cost the button for a session under the old rule), and a 4000-row selection whose files were never written, so the **examination** is measured mid-pass with a Stop pressed inside it and the fixture host's own request counter proving nothing was fetched. Compares its run against the tracked `docs\probes\bulk-store-probe.md` in the same three states as the row above (item 54) |
+| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: one sidebar query box that owns its suggestions, its chips and its count line (#85 #86), `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the *not measured yet* row for an unprobed fact, a finished run answering as one short toast line whose click holds its sentence (#88), the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), typing `-has:tags` where a preset used to be, chip clicks editing the box, and sidebars that are only *Query* / *Queues* / *Vault* and *Query* / *Queues* / *Match* / *Vault* (#85), so a rail or a preset that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
+| `tools\bulk-store-probe.js` | the #73 bulk *Store* (select mode) in a live session: a copy of the **debug** exe of the tree it lives in, at `%TEMP%\goon-bulk-store-probe` with its own throwaway vault, real DOM clicks on the button, and a loopback fixture host as the only source. Two cases: a two-row selection read **before / during / after a Stop** (the button's four states, the ledger row's `cancelled`/`finished`, and the window after the run's one-line answer has left the corner on its own while `list_jobs` still holds the cancelled-and-finished row — the case that cost the button for a session under the old rule), and a 4000-row selection whose files were never written, so the **examination** is measured mid-pass with a Stop pressed inside it and the fixture host's own request counter proving nothing was fetched. Compares its run against the tracked `docs\probes\bulk-store-probe.md` in the same three states as the row above (item 54) |
 | `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read, **or whose reply does not carry the `PROBE-GUARD-OK` sentinel that proves the query ran** — makes the caller refuse and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions, and a refusal exits `4` (*not measured*), not `1` (item 54) |
 | `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
 | `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. Both call the shared guard above before they clear, fetch or kill anything, and both exit `4` when an instance they did not start is up: measured against `DBEE20A60273…E072` with a foreign scratch copy running, each printed `not measured: the probe refused before it started (exit 4)`, named that pid, and left it alive. The layout probe has since been re-run live on that same artifact — `VERDICT: all cases OK`, 3 cases, exit 0, 0 instances left. The real-material probe has **not** been re-run: it needs the gitignored link list plus two login cookies this machine does not have, so no result is quoted from it this round (item 54) |
@@ -161,7 +161,7 @@ the board's *In review* column is the current list.
 2. Viewer (#21): click media cards — ←/→ through the grid, `+`/`−`/`0` zoom, space
    slideshow, big stored video falls back to its poster, `i` opens the editor.
 3. Extension (#19): `chrome://extensions` → Load unpacked →
-   `extensions/goonflow-clip`; paste port + token from *Sources → Browser pairing*;
+   `extensions/goonflow-clip`; paste port + token from *Settings → Browser*;
    right-click-clip a rule34/gelbooru post → it lands and notifies.
 4. Extract (#17): game tracked by a loose zip → *Extract zip…* → folder linked →
    ▶ Launch works.
@@ -175,9 +175,9 @@ the board's *In review* column is the current list.
    returns; run the crypto-erase drill on a throwaway vault; store a custom key and
    try both; tick scrub-on-lock and watch the counts.
 8. Deniability (#27): copy the exe to a boring name → works; set a *Decoy title* in
-   Sources → taskbar title changes at once, brand returns after re-lock; check
+   Settings → taskbar title changes at once, brand returns after re-lock; check
    `chrome.cfg` reads like nothing sensitive (D21).
-9. Sources rates (#28): enable a site that was never touched → its ms box starts at
+9. Settings rates (#28): enable a site that was never touched → its ms box starts at
    that site's own default, not one shared number. `ingest::default_rate_ms` says
    **10 500** for e-hentai and Exhentai, **1 200** for the five repack mirrors (kimochi,
    otomi, ryuugames, nagadoki, hentaihaven) and **700 for everything else — every booru
@@ -196,7 +196,7 @@ the board's *In review* column is the current list.
     the screen, first Esc leaves fullscreen, second Esc closes the viewer.
 14. File links (#39) + queues (#40) + batch (#36): import a browser bookmark
     export → bare booru image links store the picture (with a *no post could be
-    identified* note where that is the case); sidebar *Sources → No tags* lists
+    identified* note where that is the case); typing `-has:tags` lists
     exactly those; select all → **Re-fetch metadata** fixes what the sites can
     identify, and Stop works mid-run.
 15. Hidden instance + unarmed key (#41): panic-tap to hide, then run the exe again →
@@ -215,7 +215,7 @@ the board's *In review* column is the current list.
     working set in Task Manager - it should plateau near 200 MB, not climb; press the
     panic key mid-load, tap again, re-unlock → the viewer refetches and shows nothing
     from the previous vault session.
-18. f95 and e-hentai art (#46 #50 #54): with the f95 cookie set under *Sources*, *Re-fetch
+18. f95 and e-hentai art (#46 #50 #54): with the f95 cookie set under *Settings*, *Re-fetch
      metadata* on a thread stores the post-#1 cover **and** its tile, and the note names
      the attachment count; an
     `e-hentai.org/s/...` link still finds its gallery; a gated page says *members only*
@@ -223,15 +223,15 @@ the board's *In review* column is the current list.
 19. Batch counters (#47 #49): start an extract or a batch re-fetch and watch the job
     row - `done` climbs while files appear, and the *Possible dupes* list holds no
     `mmnz-game` pairs.
-20. Cookie truth (#38): *Sources* has a cookie box only for f95, E-hentai and
+20. Cookie truth (#38): *Settings* has a cookie box only for f95, E-hentai and
     Exhentai (no box anywhere else). Paste something with no `xf_session` → the app
     refuses it, names the missing key, and the vault keeps the cookie it had. Paste
     a live one → the line under the box says the site answered as a signed-in
     member, with the time. Press **Check** after logging out in the browser → that
     line goes red and says the site answered as a guest. Clip an f95 thread while
-    the cookie is dead → the clip report strip says *members only* in the site's own
-    words (the reason belongs to the report, not the item: `items.notes` is your own
-    notes field and no fetch writes into it) and the Sources line marks the cookie
+    the cookie is dead → the app answers in the corner with *members only* in the site's own
+    words (the reason belongs to the answer, not the item: `items.notes` is your own
+    notes field and no fetch writes into it) and the Settings line marks the cookie
     stale without being asked.
 21. AVIF thumbnails (#52): an f95 item clipped **before #52** (m13 or older) has no
     tile while the viewer still shows the real art — the vault always held the
@@ -241,27 +241,30 @@ the board's *In review* column is the current list.
     stores fine and still says out loud that this build cannot thumbnail that format.
 22. Full cover, not only the tile (#54): an f95 item clipped with **m14 or m15** kept
     only the 360 px tile, so its viewer showed a soft, upscaled version of the cover.
-    **Re-fetch metadata** with this build → the report strip says *image stored,
+    **Re-fetch metadata** with this build → the app answers *image stored,
     thumbnail made* and the viewer shows the real preview-size art (59 478 bytes of
     AVIF in the measured thread). Items clipped before #52, or clipped with this
     build, already hold the original.
 23. Login-walled fetches mark the cookie that failed (#55): paste an e-hentai cookie
-    under *Sources* (and later make it dead, or wait for the session to expire). Clip an
-    `e-hentai.org/g/…` link → the item says the gate was hit **and** the Sources line
+    under *Settings* (and later make it dead, or wait for the session to expire). Clip an
+    `e-hentai.org/g/…` link → the item says the gate was hit **and** the Settings line
     for e-hentai turns red by itself, with the time. Exhentai keeps its own separate
     verdict: one site dying must not mark the other stale, and a site with **no** cookie
     saved is never shown as refused (there is no cookie there to be stale). f95 has worked
     this way since #38; the EH pair did not until now.
 24. Search privacy (#56): with no f95 cookie saved, *Find online matches* must not
     contact f95zone.to at all — the report carries one line, *f95: search skipped — no
-    login cookie saved (Sources)*, and the run is faster because no f95 lane slot is spent
+    login cookie saved (Settings)*, and the run is faster because no f95 lane slot is spent
     on a request that cannot work. With a cookie, f95 suggestions appear (live probe:
     `f95 hits with cookie: 3`). A refused cookie now says so differently from having none.
 25. Clips obey the politeness lane (#57): set e-hentai's rate high (its default is
     10 500 ms) and clip two gallery links in a row → the second waits roughly 10 s before
     the site is touched at all, instead of firing immediately while a re-fetch job queues
-    politely behind it. Press **Lock** during that wait → no item appears and the strip
-    says *the vault was locked before ehentai could answer — the link was not clipped*.
+    politely behind it. Press **Lock** during that wait → no item appears. Whether the
+    clip's own sentence (*the vault was locked before ehentai could answer — the link was
+    not clipped*) is still on screen afterwards is **not measured this round**: #88 moved
+    it into the toast stack, and `endVaultSession()` clears that stack with the session, so
+    the claim needs a fresh live check. The job's note is readable in `list_jobs` either way.
     A **first** clip to a quiet site never waits, and clipping the same link twice costs no
     lane slot (the dedup answers before the queue is asked).
 26. A clip is a job now (#58 #60): *+ Clip URL* on a slow site (e-hentai at its 10 500 ms
@@ -291,7 +294,7 @@ the board's *In review* column is the current list.
      app's honest UA, for a browser UA and for no UA at all, while the file host answers the
      same link at `200 image/jpeg 678 634 B`). A rule34 **post page** still goes to the api,
      and e621 keeps its api path - its api and its file host both answer 200.
- 29. Sources, cookie controls (#38): **Set** checks a paste before storing it, **Check**
+ 29. Settings, cookie controls (#38): **Set** checks a paste before storing it, **Check**
      re-asks the site exactly one page, **Clear** takes the paste back out - and the rate
      box and the on/off switch must survive that. What the sites answer decides the
      sentence: e-hentai's marker is `favorites.php` (a guest is bounced to
@@ -332,7 +335,7 @@ the board's *In review* column is the current list.
      **toast** in the corner that disappears by itself, and the picture's space is
      never reduced by a sentence — the stage text is an overlay, so a 6000 px frame is
      still laid out across the whole stage with a note floating over it.
- 33. Sources, the same row again (#38, second kick-back). At a normal window width
+ 33. Settings, the same row again (#38, second kick-back). At a normal window width
      every site row shows: name / **enabled** / rate box on one line, then the cookie
      paste box with **Set · Check · Clear** beside it on **one** line — never stacked —
      and the cookie verdict on **its own line below**, never across the buttons. The
@@ -1035,24 +1038,29 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
        2026-11-27: **13 cases / 16 recorded states, `VERDICT: all cases OK`**, exit 0.
        Stage S6 added the games grid to the same run (item 50); stage S7 added the paging
        pages, the facts card and the sampled *Measure my files* run. The current measurement
-       is **37 recorded states (23 media, 14 games), `VERDICT: all cases OK`**, exit 0.
+       is **41 recorded states, `VERDICT: all cases OK`**, exit 0 (#85 #86 #88 added the
+       toast cases, and the case that a run a view answers itself is answered once, in the
+       stack; the transient toast and strip fields print only in the cases that
+       drive them, because whether a nine-second message is still up at the next sample
+       is a timing question and a tracked report cannot be one).
        The states it recorded are **tracked** as `docs/probes/filter-ui-probe.md`
-       (706 lines: the box text, the count line, the chips, presets, autocomplete rows,
-       the paging controls and hint, the inline error and conflict sentences, the shape
-       note, the facts card with its control, the tile count and the layout booleans, per
-       case). Paths, ports, pids and pixel
+       (the box text, the count line, the chips, autocomplete rows, the paging controls
+       and hint, the inline error and conflict sentences, the shape note, the facts card
+       with its control, the tile count, the toast stack and its modal in the cases that
+       drive them, the sidebar ownership booleans and the sidebar section list, per case). Paths, ports, pids and pixel
        positions are left out of it on purpose: a file that cannot be reproduced on another
        machine cannot be reviewed on another machine. So are the facts job's **digits** — its
-       counts and seconds are printed to the console and asserted by case 20's booleans
-       (a `measuring` row appeared, it had a Stop control, the card said "Measuring now.",
-       no second sweep was offered, the count line refused a number), because a wall clock
-       cannot be diffed across machines. A plain run of the probe **compares**
+       counts and seconds are printed to the console and asserted by the run case's
+       booleans (a `measuring` strip row with a Stop control appeared while it ran, the
+       card said "Measuring now." and stopped offering a second sweep, and the finished
+       run answered as one toast line whose click held the sentence), because a wall
+       clock cannot be diffed across machines. A plain run of the probe **compares**
        itself against that file and exits 2 with a printed diff if the app renders anything
        else; rewriting it takes `--write-report`, so evidence cannot drift by silence.
-       Measured both ways on 2026-11-28, after the S7 facts cases went in: the write run
-       exits 0, and the run after it prints
-       "report reproduces docs/probes/filter-ui-probe.md byte for byte (706 lines,
-       34 257 bytes)" and exits 0. `tools\filter-ui-probe.log` still keeps the raw snapshots.
+       Measured both ways on 2026-12-20, after the #85 #86 #88 UI round went in: the write
+       run exits 0, and the run after it prints
+       "report reproduces docs/probes/filter-ui-probe.md byte for byte (749 lines,
+       24 443 chars)" and exits 0. `tools\filter-ui-probe.log` still keeps the raw snapshots.
       - *the number on the grid belongs to the query on screen.* Typing `big_breasts`
         without pressing Enter renders `… matches · 3 in the library` over a grid of 2,
         with `showing 2 (press Enter for the total)`; Enter renders
@@ -1074,16 +1082,17 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         still there 1.5 s later, it is not a toast, and the grid goes empty rather than
         leave rows under a sentence that says the query is broken (invariant 24).
       - *an unsatisfiable conjunction is named, not rendered as an empty grid.*
-        `status:played status:wishlist` says "cannot both be true: an item has exactly one
-        `status:` value, so this matches nothing" and the empty state repeats it. **This
+        `status:played status:wishlist` says "cannot both be true — one status value per
+        item" and the empty state repeats it. **This
         case used to be about `ext:gif ext:mp4` on the media grid, and stage S7 deleted
         that hint** rather than keeping it: its premise ("an item has exactly one `ext:`
         value") stopped being true the moment the writers tagged every file an import
         stores, and a warning that contradicts the vault's own data is worse than no
         warning. Two `ext:` terms are now a plain honest zero there (item 52).
-      - *autocomplete, presets and chips all write text into the box.* `has:` offers
-        `has:thumb` / `has:tags`; the `no tags` preset puts `-has:tags` in the box and
-        that grammar answers `1 match` for the one untagged import; clicking the
+      - *autocomplete and chips both write text into the box.* `has:` offers
+        `has:thumb` / `has:tags`, and each row says what it answers on top of what is
+        already typed (#89); typing `-has:tags` answers `1 match` for the one untagged
+        import; clicking the
         `big_breasts` chip out of `big_breasts -anal` leaves `-anal` in the box, which
         answers `2 matches`. A candidate count is labelled for what it measures: a
         negated row reads "300 items carry this, and those are the rows that leave the
@@ -1102,15 +1111,17 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         `big_breasts: 2 of 3 items -> row probe` and `-anal: 1 of 3 items -> row
         probe`: decision 13's fourth condition, carried on `SearchPage.shapes` and
         pinned at the wire by `the_page_carries_each_tag_terms_chosen_shape_printed`.
-      - *invariant 24 measured rather than assumed.* In all seventeen grid states that
-        carry a chip row - the media cases and the games cases of item 50 - the chip row's
-        bottom edge is above the grid's top edge, its parent computes to `flex/column`,
-        and no control is labelled like a page number - a keyset-paged grid has *Load
-        more* and *Back to start* (invariant 31). The pixel numbers themselves are in the
-        console and the raw log, not in the tracked report: they are machine-specific.
-      - *what S5 promised to keep.* The sidebar's sections are *Everything*, *Possible
-        dupes* and *Vault*; *Possible dupes* still opens ("No duplicates found." on the
-        throwaway vault) and the Vault section names the throwaway path.
+      - *invariant 24 measured rather than assumed.* In every grid state the probe
+        samples - the media cases and the games cases of item 50 - the query box, its
+        suggestion list, its chips and its count line sit inside the sidebar, the sidebar
+        is left of the grid, and no control is labelled like a page number: a keyset-paged
+        grid has *Load more* and *Back to start* (invariant 31). Booleans are what the
+        report prints; pixel positions move with window size and DPI, so they stay in the
+        console and the raw log.
+      - *what the rail deletion promised to keep.* The media sidebar is exactly *Query*,
+        *Queues*, *Vault* (#85), so a facet rail that came back would be caught;
+        *Possible dupes* still opens ("No duplicates found." on the throwaway vault) and
+        the Vault section names the throwaway path.
       - *honest limits, stated by the probe itself.* As written for S5/S6, *Measure my
         files* was inert until S7, so the `needs_facts` row was pinned only here, and
         `ext:` could not be exercised as a **filter** because `db::set_item_extension_tag`
@@ -1137,8 +1148,8 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
        2026-11-27: **10 more recorded states, `VERDICT: all cases OK`**, exit 0.
       - *the empty box is the whole view*: 3 tiles, `3 matches · 3 in the library`,
         `showing 3 of 3`, one exhausted-result control ("That is all of it", disabled) and
-        nothing labelled like a page number; the sidebar is exactly the three sections
-        *Library*, *Keep current*, *Vault*, so the deleted rails are absent rather than
+        nothing labelled like a page number; the games sidebar is exactly *Query*,
+        *Queues*, *Match*, *Vault* (#85), so the deleted rails are absent rather than
         merely unused, and *Possible dupes* still opens with the Vault section naming the
         throwaway path.
       - *`status:` is a term like any other*: `status:wishlist` selects the one game on
@@ -1153,8 +1164,8 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         keyword is simultaneously a parse error (the parser names the five) and a request
         for those rows, which is what invariant 37 means in practice: there is no stage
         badge on the grid to be right or wrong.
-      - *the games presets write grammar*: *no tags* puts `-has:tags` in the box, shows
-        itself active, and the grid is the one game with no tags.
+      - *the queue that used to be a preset is typed grammar*: `-has:tags` in the box
+        answers the one game with no tags, and it arrives as a chip like any other term.
       - *composition and chip removal both go through the text*: `status:played probe-tag`
         answers `1 match` over one tile; clicking the `status:played` chip off leaves
         `probe-tag` in the box, the uncommitted query renders `… matches` with
@@ -1507,7 +1518,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         `the_motion_marker_reopens_only_for_a_reader_that_has_learned_a_format` pins — including
         that a `done:` written by a **newer** reader stays closed.
 
-    54. **A bulk *Store selected* is measured as a classification first, a loop second**
+    54. **A bulk *Store* is measured as a classification first, a loop second**
         (#73). DEVELOPMENT invariant 41 is the rule; this item is the evidence. The default
         set is 27 cases, `cmd /c "cargo test -p goonflow-desktop --lib bulkstore"`; the two
         expensive ones are `#[ignore]`d and are quoted below **with their profile**, because
@@ -1705,7 +1716,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         `stored_at` NULL; the next press calls the item applicable **for the first named file**;
         `store_selected` then refuses `host` with the host's own `http 403 Forbidden`, because the
         fixture answers a guest that way — and the case **asserts the Re-fetch's own note** ("f95
-        gates its art behind a login: save your f95 cookie under Sources and re-fetch",
+        gates its art behind a login: save your f95 cookie under Settings and re-fetch",
         `ingest.rs:1609-1613`, carried into `EnrichReport::notes` at `ingest.rs:2725-2727`) names
         that same state, instead of assuming it. The cookie then goes in through
         `db::set_site_setting` (`db.rs:2660`), the store every fetch reads back with
@@ -1815,8 +1826,12 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         them, both in `docs/plan/76-map.md` (lines 215 and 263) and both into `ingest.rs`:
         `direct_media` (`ingest.rs:1917`) used to fall inside the cited 1776-1886, and
         `store_bytes_in` (`ingest.rs:546`) used to fall inside the cited 515-545. The other 110
-        were already wrong on `origin/main`. No plan file is edited here — a plan document records
-        the state it surveyed — so those two are reported with the numbers they should carry.
+        were already wrong on `origin/main`. No plan file is edited here - a plan document records
+        the state it surveyed - so those two are reported with the numbers they should carry.
+
+        Re-measured 2026-12-20 on the tree with the #85-#91 UI round: **16 / 16 / 113 / 209**,
+        exit 1 - and a clean worktree of `origin/main` (`43e9538`) counts the same 16 / 16 /
+        113 / 209, so this round moved no citation into the failed set.
 
         **The other shape that sentence had to hold.** An e-hentai Re-fetch remembers slideshow
         **page** links, not file links (`eh_gallery`, `ingest.rs:1146`, keeps `g.slides` `:1185`,
@@ -1916,7 +1931,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         `store_bytes_in` always writes its own note when it returns `None` — so the live video
         sentence is `ingest.rs:563-568` and those two are dead code.
         **Every neighbouring sentence, answered.** `cookie` ("exhentai needs a login cookie — add it
-        under Sources first", `bulkstore.rs:172`) is delivered by the door every fetch reads:
+        under Settings first", `bulkstore.rs:172`) is delivered by the door every fetch reads:
         `set_site_setting` (`api.ts:474` → `db::set_site_setting`, `db.rs:2660`) is what
         `db::site_cookie` reads back, and
         `exhentai_without_a_cookie_is_refused_before_a_doomed_fetch` (`bulkstore.rs:1606-1655`)
@@ -2052,11 +2067,11 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         has the same three states as `filter-ui-probe.js` — `byte-for-byte`,
         `ok-eol-normalised`, mismatch — because `* text=auto eol=lf` is a property of this
         repo (#80), and a CRLF working copy is never quietly called a reproduction. Case 1:
-        `Store selected`/enabled before the press; `Storing…`/disabled with an unfinished
+        `Store`/enabled before the press; `Storing…`/disabled with an unfinished
         ledger row and a live strip row during it; `stopping…`/disabled after Stop while the
-        cancelled job is still unfinished; `Store selected`/enabled once its row finished and
-        the view has its answer; still enabled 12 s later, after its row left the strip while
-        `list_jobs` still holds the cancelled-and-finished row — and the old derivation,
+        cancelled job is still unfinished; `Store`/enabled once the run answered and the
+        view had its answer; still enabled after that one-line answer left the corner on its
+        own, while `list_jobs` still holds the cancelled-and-finished row — and the old derivation,
         evaluated live on that same held row, still calls it busy. Case 2 is the examination:
         4000 video paths whose files were never written (a clip whose file moved away is the
         operator's own shape, and none of those rows is fetchable, so the case measures the
@@ -2155,11 +2170,11 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         rather than as a refusal, and `bulk-store-probe.js` is the other way round. Then, with
         nothing alive, both probes ran clean **from the merged tip**, which is the part that
         matters for the rewire: `filter-ui-probe.js` printed `report reproduces
-        docs/probes/filter-ui-probe.md byte for byte (706 lines, 34257 chars)` and
+        docs/probes/filter-ui-probe.md byte for byte (733 lines, 23 930 chars)` and
         `VERDICT: all cases OK; evidence: ok` (exit 0) against #80's comparison code, with its
         tracked report left untouched — no `--write-report` was used anywhere in this item;
         `bulk-store-probe.js` printed `report reproduces docs/probes/bulk-store-probe.md byte
-        for byte (104 lines, 9026 bytes)` and `VERDICT: all cases OK; evidence: byte-for-byte`
+        for byte (120 lines, 10 440 bytes)` and `VERDICT: all cases OK; evidence: byte-for-byte`
         (exit 0).
         The branch's own copy of `filter-ui-probe.js` had **no** guard before that merge, which
         is how one run made from it closed every GoonFlow on the box by image name; whether
