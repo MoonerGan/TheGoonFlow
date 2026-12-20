@@ -608,8 +608,12 @@ pub fn parse_suggestion(input: &str, scope: Scope) -> Option<SuggestCtx> {
     }
     let base = parse_terms(&tokens, scope).ok()?;
     let (negated, rest) = match token.strip_prefix('-') {
-        Some(rest) if !rest.is_empty() => (true, rest),
-        _ => (false, token.as_str()),
+        // A lone `-` is a negation being typed. The minus is the whole token, so the
+        // value is empty and every keyword and tag is on offer — with the minus still
+        // in front of it (#89: it used to fall through as the value `-`, which nothing
+        // starts with, so the exclude queue had no candidates at all).
+        Some(rest) => (true, rest),
+        None => (false, token.as_str()),
     };
     // The same left-of-operator rule the parser uses, so a token cannot be a
     // keyword here and a tag name there.
@@ -3796,6 +3800,23 @@ mod tests {
         let s = parse_suggestion("size:>10", Scope::Media).unwrap();
         assert_eq!(s.keyword, Some("size"));
         assert_eq!(s.value, "10");
+    }
+
+    #[test]
+    fn a_lone_minus_offers_the_vocabulary_with_the_minus_still_in_front() {
+        // #89: the exclude queue has to be typeable from the list. A bare `-` used to
+        // fall through as the *value* `-`, which no keyword and no tag starts with, so
+        // the box went blank at exactly the moment the user decided to exclude.
+        let s = parse_suggestion("-", Scope::Media).unwrap();
+        assert!(s.negated);
+        assert_eq!(s.value, "", "the minus is the whole token: no value yet");
+        assert_eq!(s.keyword, None);
+        assert!(s.base.is_empty());
+
+        let s = parse_suggestion("source:ehentai -", Scope::Media).unwrap();
+        assert!(s.negated);
+        assert_eq!(s.value, "");
+        assert_eq!(s.base.terms.len(), 1, "the query before the minus stands");
     }
 
     #[test]

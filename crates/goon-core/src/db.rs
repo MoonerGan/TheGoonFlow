@@ -5250,6 +5250,26 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_minus_offers_the_grammar_and_the_tags_with_the_minus_on() {
+        // #89: typing `-` is how the exclude queue gets written, so it has to answer
+        // with candidates instead of an empty box.
+        let conn = query_fixture();
+        let rows = suggestions(&conn, "-", Scope::Media);
+        assert!(
+            rows.iter().all(|r| r.0.starts_with('-')),
+            "the minus stays on every candidate: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.1 == "keyword"),
+            "the grammar is on offer: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.1 == "tag" && r.0 == "-big_breasts"),
+            "and the vault's own tags: {rows:?}"
+        );
+    }
+
+    #[test]
     fn an_extension_completion_reads_the_tag_the_grammar_reads() {
         let conn = query_fixture();
         set_item_extension_tag(&conn, "q_big", "https://eh.example/fixture/1.gif").unwrap();
