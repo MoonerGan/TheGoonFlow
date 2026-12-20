@@ -446,7 +446,270 @@ fn lock(state: tauri::State<'_, AppState>, app: tauri::AppHandle) {
 /// counter cannot.
 fn end_vault_session(app: &tauri::AppHandle) {
     use tauri::Emitter;
+    // #22: a second window is another page, and a page holds its own decrypted bytes. The
+    // event is the polite way to tell it; a window that is hidden may not run its handler
+    // before the bytes matter, so the page itself goes away as well. The configured window
+    // stays — the measured lock and panic flows (panic-tap-test, close-exit-test) are
+    // written against it, and it wipes its own cache the way they checked.
+    let gone = close_extra_windows(app);
+    if gone > 0 {
+        eprintln!("vault session ended: closed {gone} extra window(s)");
+    }
     let _ = app.emit("vault-session-ended", ());
+}
+
+// ---------- windows (#22): more than one window on one vault ----------
+//
+// One process, so one vault core, one job queue, one companion port: an extra window is
+// another *view*. It shares everything the first window has and holds only what a view holds
+// — its own scroll, filter, selection and media cache, which live in its own page (this app
+// keeps no view state in a file or in localStorage, so two pages cannot clobber each other).
+//
+// What follows from that: anything that hides, clears or re-titles "the window" has to reach
+// **every** window. A second window left visible after a panic tap is the deniability design
+// undone, and a second window left open on a locked vault is decrypted bytes in a page nobody
+// is looking at. So the panic, lock, nuke and chrome paths below work on this list and never
+// on the label "main".
+
+/// Every webview window the app has, ordered so the one the config created sorts first.
+fn app_windows(app: &tauri::AppHandle) -> Vec<tauri::WebviewWindow> {
+    use tauri::Manager;
+    let mut ws: Vec<tauri::WebviewWindow> = app.webview_windows().values().cloned().collect();
+    ws.sort_by(|a, b| a.label().cmp(b.label()));
+    ws
+}
+
+/// Closes every window but the configured one and says how many went. This is the only place
+/// that decides a window may be closed on the vault's behalf, and `end_vault_session` is the
+/// only caller — the one lock/nuke path, so no lock route can leave a page behind.
+///
+/// The configured window stays: the measured lock and panic flows (`panic-tap-test.ps1`,
+/// `close-exit-test.ps1`) are written against it, and it wipes its own media cache when the
+/// session ends. An extra window goes away with the session because the `vault-session-ended`
+/// event is only trustworthy to a page that is awake, and a hidden page may not run its
+/// handler before the bytes matter.
+///
+/// One edge: if the user has already closed the configured window, closing every remaining one
+/// would quit the app on a lock. So then a window the person can **see** is reloaded instead —
+/// a new page, so the old page's decrypted objects go with it, and it lands on the lock screen
+/// like any other window on a locked vault — and only a hidden one is closed. Which of the two
+/// happened is printed, and `tools/multiwindow-probe.js` measures both.
+fn close_extra_windows(app: &tauri::AppHandle) -> usize {
+    let ws = app_windows(app);
+    let has_main = ws.iter().any(|w| w.label() == "main");
+    let mut gone = 0;
+    for w in ws {
+        if w.label() == "main" {
+            continue;
+        }
+        if !has_main && w.is_visible().unwrap_or(false) {
+            match w.eval("location.reload()") {
+                Ok(_) => {
+                    eprintln!(
+                        "window {}: reloaded on lock — no configured window left to keep",
+                        w.label()
+                    );
+                    continue;
+                }
+                Err(e) => eprintln!(
+                    "window {}: reload refused ({}), closing it instead",
+                    w.label(),
+                    e
+                ),
+            }
+        }
+        if w.close().is_ok() {
+            gone += 1;
+        } else {
+            eprintln!("window {}: close refused", w.label());
+        }
+    }
+    gone
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MonitorRef {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowInfo {
+    label: String,
+    title: String,
+    visible: bool,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    /// the screen this window answers as being on, as the OS reported it
+    monitor: Option<MonitorRef>,
+    /// false when the OS refused to say where the window is: a window in an unknown
+    /// place is a fact the caller can act on, not a failure to report
+    placed: bool,
+}
+
+fn window_info(w: &tauri::WebviewWindow) -> WindowInfo {
+    let monitor = w.current_monitor().ok().flatten().map(|m| MonitorRef {
+        x: m.position().x,
+        y: m.position().y,
+        width: m.size().width,
+        height: m.size().height,
+    });
+    WindowInfo {
+        label: w.label().to_string(),
+        title: w.title().unwrap_or_default(),
+        visible: w.is_visible().unwrap_or(false),
+        x: w.outer_position().map(|p| p.x).unwrap_or(0),
+        y: w.outer_position().map(|p| p.y).unwrap_or(0),
+        width: w.outer_size().map(|s| s.width).unwrap_or(0),
+        height: w.outer_size().map(|s| s.height).unwrap_or(0),
+        monitor,
+        placed: w.outer_position().is_ok(),
+    }
+}
+
+/// The next free label. `main` is the config window; extras are `flow-2`, `flow-3`, …
+fn next_window_label(app: &tauri::AppHandle) -> String {
+    use std::collections::HashSet;
+    use tauri::Manager;
+    let taken: HashSet<String> = app.webview_windows().keys().cloned().collect();
+    let mut n = 2usize;
+    loop {
+        let label = format!("flow-{n}");
+        if !taken.contains(&label) {
+            return label;
+        }
+        n += 1;
+    }
+}
+
+/// The window to place the next one relative to: the focused one if the OS will say which
+/// that is, otherwise the first window the app has.
+fn placement_anchor(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    let ws = app_windows(app);
+    ws.iter()
+        .find(|w| w.is_focused().unwrap_or(false))
+        .or_else(|| ws.first())
+        .cloned()
+}
+
+/// Open another window on the same vault core.
+///
+/// `async` is load-bearing, not style: a plain (non-async) command runs on the thread that owns
+/// the event loop, and building a window from there waits on that same loop — measured on the
+/// first run, `open_window` left the app answering nothing afterwards (the next command from the
+/// page, `list_windows`, got no answer in 8 s) and the new window's page never left
+/// `about:blank` (`readyState: complete`, body 0 bytes). Off the main thread it works. The same
+/// reason covers the other two window commands.
+///
+/// Where it lands, in the order tried: the screen **after** the one holding the anchor
+/// window, wrapping round — that is the card's case, browsing on the second monitor; then a
+/// cascade step from the anchor's own position, for a single-screen box; then nowhere, which
+/// lets the OS place it and reports `placed: false` rather than pretending it worked.
+#[tauri::command]
+async fn open_window(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<WindowInfo, String> {
+    let anchor = placement_anchor(&app);
+    let label = next_window_label(&app);
+
+    // Same size as the window that asked, so a second screen gets the same working area.
+    // No clamping here: the OS decides what fits, and `list_windows` reports what it gave.
+    let (w0, h0) = anchor
+        .as_ref()
+        .and_then(|w| w.inner_size().ok())
+        .map(|s| (s.width as f64, s.height as f64))
+        .unwrap_or((1180.0, 760.0));
+
+    let mut spot: Option<(f64, f64)> = None;
+    let mut screen = false;
+    if let Some(a) = anchor.as_ref() {
+        let monitors = a.available_monitors().unwrap_or_default();
+        let here = a.current_monitor().ok().flatten();
+        if let Some(cur) = &here {
+            if monitors.len() > 1 {
+                let idx = monitors
+                    .iter()
+                    .position(|m| m.position() == cur.position() && m.size() == cur.size())
+                    .unwrap_or(0);
+                let next = &monitors[(idx + 1) % monitors.len()];
+                spot = Some((
+                    next.position().x as f64 + 40.0,
+                    next.position().y as f64 + 40.0,
+                ));
+                screen = true;
+            } else if let Ok(p) = a.outer_position() {
+                // One screen: a cascade step, so the new window is not exactly on top of the
+                // one that asked and the user can see both.
+                spot = Some((p.x as f64 + 60.0, p.y as f64 + 60.0));
+            }
+        }
+    }
+
+    let built = {
+        let mut b = tauri::WebviewWindowBuilder::new(
+            &app,
+            &label,
+            tauri::WebviewUrl::App("index.html".into()),
+        )
+        .title(read_chrome(&state.exe_dir).unwrap_or_else(|| "Flow".to_string()))
+        .inner_size(w0, h0)
+        .min_inner_size(900.0, 520.0)
+        .resizable(true)
+        .visible(true);
+        if let Some((x, y)) = spot {
+            b = b.position(x, y);
+        }
+        b.build()
+    };
+    let w = built.map_err(err)?;
+    let mut info = window_info(&w);
+    // `placed` is the honest answer: the OS told us where the window is, and (if it did)
+    // whether we knew which screen that was.
+    info.placed = info.placed && (screen || spot.is_some());
+    eprintln!(
+        "window {}: opened on {},{} {}x{} (screen={}, asked-by={:?})",
+        label,
+        info.x,
+        info.y,
+        info.width,
+        info.height,
+        screen,
+        anchor.as_ref().map(|a| a.label().to_string())
+    );
+    Ok(info)
+}
+
+/// Every window the app has, in the same order `app_windows` gives. The UI shows what is
+/// open; a probe measures it. Async for the same reason as `open_window`: the position and
+/// monitor of a window is something the event loop has to answer.
+#[tauri::command]
+async fn list_windows(app: tauri::AppHandle) -> Vec<WindowInfo> {
+    app_windows(&app).iter().map(window_info).collect()
+}
+
+/// Close one window by label. The vault does not care which window is looking; this is the
+/// only window-closing command, and `close_extra_windows` is the only automatic one.
+///
+/// It answers **how many windows it asked to close**, which is the only number this call can
+/// know: the close is a request, so a `list_windows` taken immediately after can still count the
+/// window on its way out (measured: `close_window` on `flow-2` answered 2, the count still
+/// holding it, while a second later the app had one window). Whoever asked re-reads
+/// `list_windows` for what is open now.
+#[tauri::command]
+async fn close_window(app: tauri::AppHandle, label: String) -> Result<usize, String> {
+    use tauri::Manager;
+    let w = app
+        .get_webview_window(&label)
+        .ok_or_else(|| format!("no window named {label}"))?;
+    w.close().map_err(err)?;
+    Ok(1)
 }
 
 /// The lock half of #23 lives here so the panic hotkey and the Lock button
@@ -506,11 +769,12 @@ fn scrub_cache_dir(dir: &Path) -> (usize, usize) {
 }
 
 fn do_scrub(app: &tauri::AppHandle) -> ScrubReport {
-    use tauri::Manager;
     let mut r = ScrubReport::default();
-    if let Some(w) = app.get_webview_window("main") {
-        r.webview_cleared = w.clear_all_browsing_data().is_ok();
-    }
+    // Every window answers for the same WebView2 profile, so this is one clearing repeated
+    // per view — and it has to be repeated, because "main" is not the only window any more
+    // (#22) and a window the app never cleared is a window still holding cookies.
+    let ws = app_windows(app);
+    r.webview_cleared = !ws.is_empty() && ws.iter().all(|w| w.clear_all_browsing_data().is_ok());
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let explorer = Path::new(&local)
             .join("Microsoft")
@@ -586,16 +850,23 @@ fn sanitize_chrome(s: &str) -> Option<String> {
 }
 
 fn apply_chrome(app: &tauri::AppHandle, exe_dir: &Path) {
-    use tauri::Manager;
     // The tauri.conf default is already neutral ("Flow"); the decoy only
-    // needs to be pushed when one is actually stored.
+    // needs to be pushed when one is actually stored. Every window gets it —
+    // a second window wearing the brand is the same tell (#27, #22).
     if let Some(title) = read_chrome(exe_dir) {
-        match app.get_webview_window("main") {
-            Some(w) => {
-                let r = w.set_title(&title);
-                eprintln!("decoy chrome: {:?} -> set_title {:?}", title, r.is_ok());
-            }
-            None => eprintln!("decoy chrome: window not created yet, will retry at Ready"),
+        let ws = app_windows(app);
+        if ws.is_empty() {
+            eprintln!("decoy chrome: no window yet, will retry at Ready");
+            return;
+        }
+        for w in &ws {
+            let r = w.set_title(&title);
+            eprintln!(
+                "decoy chrome: {:?} -> set_title {:?} on {}",
+                title,
+                r.is_ok(),
+                w.label()
+            );
         }
     }
 }
@@ -623,7 +894,6 @@ fn set_chrome(
     app: tauri::AppHandle,
     title: Option<String>,
 ) -> Result<ChromeInfo, String> {
-    use tauri::Manager;
     let decoy = match title {
         Some(t) => Some(
             sanitize_chrome(&t)
@@ -636,14 +906,14 @@ fn set_chrome(
         Some(t) => std::fs::write(&path, format!("{t}\n")).map_err(err)?,
         None => {
             let _ = std::fs::remove_file(&path);
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_title("Flow"); // the stock neutral title
-            }
         }
     }
-    if let Some(t) = &decoy {
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.set_title(t);
+    // Push it to every window: a title the user just changed must not survive on the
+    // window they are not looking at (#27, #22).
+    let want = decoy.clone().unwrap_or_else(|| "Flow".to_string()); // the stock neutral title
+    for w in app_windows(&app) {
+        if let Err(e) = w.set_title(&want) {
+            eprintln!("decoy chrome: {:?} refused on {}: {}", want, w.label(), e);
         }
     }
     Ok(ChromeInfo { decoy })
@@ -734,7 +1004,7 @@ fn panic_event(
                 st.panic_hold.store(false, Ordering::SeqCst);
                 let _ = nuke_core(&st, None, &app2);
                 do_scrub(&app2);
-                if let Some(w) = app2.get_webview_window("main") {
+                for w in app_windows(&app2) {
                     let _ = w.hide();
                 }
                 st.hidden.store(true, Ordering::SeqCst);
@@ -753,20 +1023,24 @@ fn panic_event(
         return; // no live episode = duplicate release
     }
 
-    // tap behavior
-    let win = app.get_webview_window("main");
+    // tap behavior — every window, not just the one the config made (#22)
+    let ws = app_windows(app);
     if state.hidden.load(Ordering::SeqCst) {
-        eprintln!("panic tap: revealing window");
-        if let Some(w) = win {
+        eprintln!("panic tap: revealing {} window(s)", ws.len());
+        for w in &ws {
             let _ = w.show();
+        }
+        if let Some(w) = ws.last() {
             let _ = w.set_focus();
         }
         state.hidden.store(false, Ordering::SeqCst);
     } else {
         eprintln!("panic tap: locking + hiding");
         let scrub = scrub_on_lock_flag(&state.core);
+        // lock_core ends the vault session, and that is what closes the extra windows: their
+        // pages hold decrypted bytes, so they go away rather than wait for a poll.
         lock_core(&state.core, &state.locked, app);
-        if let Some(w) = win {
+        for w in app_windows(app) {
             let _ = w.hide();
         }
         state.hidden.store(true, Ordering::SeqCst);
@@ -2588,9 +2862,14 @@ pub fn run() {
         // clears the hidden flag, instead of starting a second app that could
         // never register the panic key because the first one owns it.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
+            // Reveal every window this instance has, not only the config one: after
+            // #22 a second window may be the only thing the user left open.
+            let ws = app_windows(app);
+            for w in &ws {
                 let _ = w.unminimize();
                 let _ = w.show();
+            }
+            if let Some(w) = ws.last() {
                 let _ = w.set_focus();
             }
             if let Some(st) = app.try_state::<AppState>() {
@@ -2611,6 +2890,9 @@ pub fn run() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             app_status,
+            open_window,
+            list_windows,
+            close_window,
             default_vault_dir,
             list_volumes,
             create_vault,

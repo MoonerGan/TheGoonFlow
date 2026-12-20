@@ -5,13 +5,16 @@
     getChrome,
     getKindStats,
     getPanicStatus,
+    listWindows,
+    openWindow,
     type AppStatus,
     type ClipReport,
     type ChromeInfo,
     type PanicStatus,
+    type WindowInfo,
   } from "../lib/api";
   import { activityTick, answerJob, startWatching, stopWatching } from "../lib/activity.svelte";
-  import { info } from "../lib/toast.svelte";
+  import { info, warn } from "../lib/toast.svelte";
   import ActivityBar from "../components/ActivityBar.svelte";
   import ClipDialog from "../components/ClipDialog.svelte";
   import SettingsPanel from "../components/SettingsPanel.svelte";
@@ -33,6 +36,26 @@
   let chrome = $state<ChromeInfo | null>(null);
   // #41: an unregistered panic key must be said out loud.
   let panic = $state<PanicStatus | null>(null);
+  // #22: how many windows this app has. A second window shares the vault, the jobs and the
+  // companion port, and keeps its own filters, scroll and viewer — the page holds all of
+  // that, so opening one hands nothing over and takes nothing back.
+  let windows = $state<WindowInfo[]>([]);
+  let opening = $state(false);
+
+  async function openAnotherWindow() {
+    opening = true;
+    try {
+      const w = await openWindow();
+      windows = await listWindows();
+      // A window the app cannot place is still a window the user has to find, so the
+      // uncertainty is said rather than swallowed.
+      if (!w.placed) warn(`opened ${w.label} — the app cannot tell where it is`);
+    } catch (e) {
+      warn(String(e));
+    } finally {
+      opening = false;
+    }
+  }
 
   const gamesCount = $derived(counts["game"] ?? 0);
   const mediaCount = $derived((counts["gallery"] ?? 0) + (counts["post"] ?? 0));
@@ -59,7 +82,21 @@
     getChrome()
       .then((c) => (chrome = c))
       .catch(() => {});
-    return stopWatching;
+    listWindows()
+      .then((w) => (windows = w))
+      .catch(() => {});
+    // A window count that nobody refreshes is a wrong number waiting to be read: another
+    // window can open or close while this one is not looking, so the count is re-read
+    // whenever this window is looked at again.
+    const recount = () =>
+      listWindows()
+        .then((w) => (windows = w))
+        .catch(() => {});
+    window.addEventListener("focus", recount);
+    return () => {
+      window.removeEventListener("focus", recount);
+      stopWatching();
+    };
   });
 
   /** A clip's outcome is one toast line (#88), and the reason the backend gave is the
@@ -109,6 +146,19 @@
     {#if status.companion}
       <span class="pill" title="companion port">:{status.companion.port}</span>
     {/if}
+    <!-- #22: no key binding is claimed here. Ctrl+Shift+N is the obvious chord, and whether
+         the webview runtime hands that chord to the page at all has never been measured, so
+         this is a button and nothing else until it is. -->
+    <button
+      class="pill"
+      title="open another window on this vault"
+      disabled={opening}
+      onclick={openAnotherWindow}
+    >
+      Window{#if windows.length > 1}
+        <span class="count">{windows.length}</span>
+      {/if}
+    </button>
     <button class="danger" onclick={onLock} title="close the vault, stop every job">Lock</button>
   </header>
 

@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default capability for the main window","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}
+{"default":{"identifier":"default","description":"Default capability for the main window and every window opened on it (#22) — an extra window is the same app on the same vault, so it gets the same permissions, not a narrower set that fails when it reaches for a folder picker","local":true,"windows":["main","flow-*"],"permissions":["core:default","dialog:default"]}}

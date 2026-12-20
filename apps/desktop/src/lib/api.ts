@@ -27,6 +27,24 @@ export type AppStatus = {
 export const getStatus = () => invoke<AppStatus>("app_status");
 export const getDefaultVaultDir = () => invoke<string>("default_vault_dir");
 export const listVolumes = () => invoke<Volume[]>("list_volumes");
+
+/** #22: another window on the same vault core. `placed` is the app's own report that the OS
+ *  said where the window is and that it chose that place — false means the window opened
+ *  somewhere nobody could confirm, which the button says out loud rather than hiding. */
+export interface WindowInfo {
+  label: string;
+  title: string;
+  visible: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  monitor: { x: number; y: number; width: number; height: number } | null;
+  placed: boolean;
+}
+
+export const openWindow = () => invoke<WindowInfo>("open_window");
+export const listWindows = () => invoke<WindowInfo[]>("list_windows");
 export const createVault = (dir: string, passphrase: string) =>
   invoke<void>("create_vault", { dir, passphrase });
 export const attachVault = (dir: string) => invoke<void>("attach_vault", { dir });
