@@ -47,7 +47,7 @@ that ran the probe.
   claim more than a run that was stopped did.
 - what that click holds for items that were stored and still have nothing to draw,
   read off the DOM with the item titles dropped:
-  `stored, but no first-frame thumbnail — Windows has no codec for that format`
+  `stored, but no first-frame thumbnail — Windows gave no frame for these bytes`
   Each sentence is the store path's own — the one the Sources door prints for one
   item. It is behind the click rather than on the line, so the hole is not visible
   until the line is opened; the count of them is in the sentence. It is not counted
@@ -103,7 +103,7 @@ that ran the probe.
 - ok   labelled "stopping..." while cancelled but unfinished: stopping… / disabled=true
 - ok   stopped run keeps what it stored and names the boundary: stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected); 1 is in the vault with no tile (see details)
 - ok   the run answered with one line, and its sentence is behind that click: line "bulk store: stopped", clickable=true, its detail's first line is the ledger's own sentence=true
-- ok   the stored item with nothing to draw is named in the answer, in the store path's own words: its click holds ["stored, but no first-frame thumbnail — Windows has no codec for that format"] next to the run's sentence
+- ok   the stored item with nothing to draw is named in the answer, in the store path's own words: its click holds ["stored, but no first-frame thumbnail — Windows gave no frame for these bytes"] next to the run's sentence
 - ok   re-armed with the run answered once and the strip done with it: Store / disabled=false / no finished row left on the strip / one answer in the stack, not two: [{"label":"2 tracked, 0 skipped","clickable":false},{"label":"bulk store: stopped","clickable":true}]
 - ok   still armed after the answer left the screen, and the ledger still holds the run: Store / disabled=false / the answer left by itself / ledger row cancelled=true finished=true
 - ok   the old rule still calls that held row busy, and the button does not: old rule on the held row: busy=true / button Store, disabled=false

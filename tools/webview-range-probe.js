@@ -26,8 +26,9 @@
 //   node tools/webview-range-probe.js --keep       # leave the scratch folder alone
 //   node tools/webview-range-probe.js --kill-foreign
 //
-// Exit codes: 0 every case passed; 1 a case broke; 3 the probe itself failed; 4 **not
-// measured** - it refused before anything started.
+// Exit codes: 0 every case passed; 1 a case broke, or the run left a GoonFlow instance
+// of its own running; 3 the probe itself failed; 4 **not measured** - it refused before
+// anything started.
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -142,6 +143,20 @@ function freePort() {
       s.close(() => resolve(p));
     });
   });
+}
+
+/** How many GoonFlow processes are alive right now, whatever started them. The probe
+ *  guard already refuses to run when one exists that this probe did not start, so any
+ *  number here after teardown is this probe's own leak — and a leaked instance makes
+ *  every other probe on this box refuse to run, which is how today's #79 run broke the
+ *  bulk-store probe. Counting it is cheaper than discovering it later. */
+function goonflowInstances() {
+  try {
+    const out = execSync('tasklist /FI "IMAGENAME eq GoonFlow.exe" /NH', { encoding: 'utf8' });
+    return out.split('\n').filter((l) => /goonflow\.exe/i.test(l)).length;
+  } catch {
+    return -1;
+  }
 }
 
 // ---------- the page side: an element the app never creates ----------
@@ -296,6 +311,7 @@ async function main() {
 
   let ws;
   let failures = 0;
+  let leaked = 0;
   try {
     let target = null;
     for (let i = 0; i < 60 && !target; i += 1) {
@@ -364,12 +380,19 @@ async function main() {
     }
   } finally {
     if (ws) ws.close();
+    // Windows has no process groups, so `process.kill(-pid)` is a no-op here. It used to
+    // be the whole teardown, and the instance this probe started stayed up afterwards —
+    // which then made every other probe refuse to run (correctly), until someone killed
+    // it by hand. Kill the tree this probe spawned, by its pid, and say what is left.
     try {
-      process.kill(-proc.pid);
+      execSync(`taskkill /T /F /PID ${proc.pid}`, { stdio: 'ignore' });
     } catch {
       /* already gone */
     }
     srv.server.close();
+    await new Promise((r) => setTimeout(r, 700));
+    leaked = goonflowInstances();
+    console.log(`instances left after teardown: ${leaked}`);
     if (!process.argv.includes('--keep')) {
       try {
         fs.rmSync(SCRATCH, { recursive: true, force: true });
@@ -378,7 +401,7 @@ async function main() {
       }
     }
   }
-  return failures;
+  return failures + (leaked > 0 ? 1 : 0);
 }
 
 main()

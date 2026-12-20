@@ -1184,10 +1184,16 @@ async function main() {
         // The item this run stored is in the vault with no first frame, and the store path
         // said so in a sentence. Whether the batch swallowed that sentence or showed it is
         // a question about the screen, so it is read off the DOM, inside the answer's click.
+        // #74: the sentence used to name a cause ("Windows has no codec for that format")
+        // that nothing had measured. It now states what the handler did plus what the bytes
+        // sniff as - and these bytes are 3 x 8 bytes of `ftyp` header, which is a storable
+        // body the vault path accepts but not one whose brand parses, so the measured sentence
+        // says "these bytes". The crate's own unit case, whose fixture is a complete
+        // `ftyp isom` box, says "this mp4" for the same rule.
         name: 'the stored item with nothing to draw is named in the answer, in the store path\'s own words',
         ok:
           afterRun.itemLines.length === 1 &&
-          afterRun.itemLines[0] === 'stored, but no first-frame thumbnail — Windows has no codec for that format',
+          afterRun.itemLines[0] === 'stored, but no first-frame thumbnail — Windows gave no frame for these bytes',
         detail: `its click holds ${JSON.stringify(afterRun.itemLines)} next to the run's sentence`,
       },
       {
