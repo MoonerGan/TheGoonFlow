@@ -1,20 +1,12 @@
-# Agent Rules
+# Project Rules
 
-## Prose
+`AGENTS.md` here holds only what is specific to this repo. Writing rules are global.
 
-Humans do not like to read. Prefer tables, diagrams and lists over sentences.
-
-| Place | Rule |
+| Rule | Where it is written |
 | --- | --- |
-| Session reply | Only what is needed to know. Details on request. |
-| Commit message | 5 words or fewer. |
-| Code comment | Rare exception. Code documents itself; comment only when intent cannot be shown. |
-| UI text | One short line. Long explanation becomes a tooltip, or is deleted. |
-| GitHub comment | Same as a session reply. Long context goes in a collapsible block: `<details><summary>…</summary>…</details>`. |
-| Tables / diagrams | Do not count as prose. Use them. |
-
-## Verdicts
-
-Every measured line says **passed**, **failed**, or **not measured**. Exit `0` / `1` / `4`.
-A skipped half is never green. A note never names a cause that was not measured.
-Full rule: `docs/DEVELOPMENT.md` invariant 42; text standard: `docs/STYLE.md`.
+| UI text standard, worked examples | `docs/STYLE.md` |
+| Honest verdicts: one line per check, exit `0`/`1`/`4`, skipped is never green, no unmeasured cause named | `docs/DEVELOPMENT.md` invariant 42 |
+| Dev env before any cargo command: `. tools\dev-env.ps1` | `docs/DEVELOPMENT.md` |
+| Never round-trip a non-ASCII file through PowerShell | `docs/TESTING.md` §4 |
+| A test deletes only the folder it made; scratch lives in `%TEMP%\goon-*` | `docs/DEVELOPMENT.md` invariant 43 |
+| A probe stops only the processes it started | `tools/probe-guard.js` |
