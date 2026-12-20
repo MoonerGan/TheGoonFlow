@@ -132,7 +132,7 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
 | `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. Both call the shared guard above before they clear, fetch or kill anything, and both exit `4` when an instance they did not start is up: measured against `DBEE20A60273…E072` with a foreign scratch copy running, each printed `not measured: the probe refused before it started (exit 4)`, named that pid, and left it alive. The layout probe has since been re-run live on that same artifact — `VERDICT: all cases OK`, 3 cases, exit 0, 0 instances left. The real-material probe has **not** been re-run: it needs the gitignored link list plus two login cookies this machine does not have, so no result is quoted from it this round (item 54) |
 | `tools\webview-range-probe.js` | #79 step 2, measured in the shipping runtime: the **debug** exe in its own scratch folder, a loopback server the probe started itself, a fixture WAV it writes from bytes, and an `<audio>` element DevTools creates in the page. Three server manners — advertises `Accept-Ranges`, sends no header but honours `Range`, ignores `Range` — and per manner the requests, the statuses and the bytes the player cost. The measured facts are item 55; the probe's own verdict line is `all cases OK` / `N case(s) broken`, it calls the same `probe-guard.js` as the rows above, and it exits `4` when an instance it did not start is up |
-| `tools\clean-tree-build.ps1` | #80: does one commit build one exe? Exports HEAD with `git archive`, re-hashes every exported file against its own blob object, builds the UI and the workspace in that tree with its own `CARGO_TARGET_DIR`, and compares the frontend digest and the exe sha256 with the build `run-release.ps1` recorded. One line per question in the house's three states, `PASS` / `FAIL` / `NOT MEASURED`; exit 0 all measured questions held, 1 one did not, 4 something was not measured, 2 it refused (dirty tree, a release build holds the lock, no `node_modules` to build the UI with). It deletes the export and its target folder at the end, so it costs ~1-2 GB only while it runs (`-keep` leaves them) |
+| `tools\clean-tree-build.ps1` | #80: does one commit build one exe? Exports HEAD with `git archive`, re-hashes every exported file against its own blob object, builds the UI and the workspace in that tree with its own `CARGO_TARGET_DIR`, and compares the frontend digest and the exe sha256 with the build `run-release.ps1` recorded. One line per question in the house's three states, `PASS` / `FAIL` / `NOT MEASURED`; exit 0 all measured questions held, 1 one did not, 4 something was not measured, 2 it refused (dirty tree, a release build holds the lock, no `node_modules` to build the UI with). It deletes the export and its target folder at the end, so it costs ~1-2 GB only while it runs (`-keep` leaves them). Measured at tips `b064f37` and `fba0477`: exit **1** both times — the export builds the identical frontend digest and never the recorded exe (item 58) |
 | `tools\scratch-census.js` | #83: how much test scratch is sitting in `%TEMP%` — entries, files, bytes, age and a per-family breakdown under one name prefix, reparse points skipped so a junction cannot inflate the total. Exit 0 measured / 4 no temp folder to read. A **census, not a gate**: a kept folder, a leaked folder and another run's live folder look the same from outside, so the gate is in the tests (`the_scratch_guard_removes_the_folder_it_made`, and `facts.rs`'s scale test asserting its own prefix empty). It reads and never deletes (item 57) |
 | `tools\codec-id.js` | #74: which codec a container declares, read out of the file's own header (Matroska `CodecID`, MP4 sample-entry fourcc), because the tile path never reads one and a matrix row can only name the container it sniffed. Read-only; a file it cannot read is named and costs the run its exit code rather than printing a guess. Exit 0 every file answered / 1 one unreadable / 4 no file named (item 56) |
 
@@ -2418,6 +2418,53 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         What this does not close: `%TEMP%\goon-ff-<item>.<ext>`, a video tile's spilled vault
         bytes on a **shipping** code path (item 56, #74's open invariant hole), and probe scratch,
         which is kept on purpose and prints where it is.
+
+    58. **Does one commit build one exe? `tools\clean-tree-build.ps1`, and what the two exes
+        actually say** (#80). The tool exports HEAD with `git archive`, re-hashes every exported
+        file against its own blob object, and builds the UI and the workspace in that export with
+        its own `CARGO_TARGET_DIR`. Run at two tips, both against the release build of the same
+        tip, both exit **1**:
+
+        - tip `b064f37` (against m100): 136 files re-hashed, none differs; the export's
+          `npm run build` produced the identical frontend digest `9BE16054…`; the exes differed —
+          24 579 584 B / `A265BF6D…` in-tree against 24 580 096 B / `01297B75…` clean, first
+          difference at offset 60.
+        - tip `fba0477` (against m102, `C945F5D5…`): **6 passed / 1 failed / 0 not measured** —
+          138 files re-hashed, none differs; same frontend digest from the export; cargo exit 0;
+          the recorded build names its commit; the embedded UI is re-derivable from the commit;
+          and the exe is **not** — 24 579 584 B against 24 580 096 B, first difference at
+          offset `272`.
+
+        Why, read out of the kept files (`-keep` leaves them; the run that made them removes them
+        afterwards): each exe carries 17 025 printable strings of ten characters or more and
+        **14 differ**. **13 of them are the same string with a different build folder** — identical
+        last 60 bytes, `C:\Source\TheGoonFlow\target\release\build\openssl-sys-…` against
+        `%TEMP%\goon-clean-tree-build\target\release\build\openssl-sys-…`, **34 bytes longer each**,
+        13 × 34 = 442 B, which is exactly the measured total string growth (1 789 B against
+        2 231 B). All thirteen are OpenSSL's: compiled-in `OPENSSLDIR`, `MODULESDIR`, `ENGINESDIR`
+        and its own source file names. The needle `C:\Source\TheGoonFlow` hits 13 times in the
+        in-tree exe and 0 in the clean one, and the other way round for `goon-clean-tree-build`.
+        The **14th** is not a path: it is OpenSSL's `built on:` stamp, a different clock. All 512
+        bytes are `.rdata` (virtual 5 071 778 → 5 071 906, raw 5 071 872 → 5 072 384, one
+        file-alignment step, every later section shifted with it); `.text` and `SizeOfImage` are
+        equal. **How 442 B of string growth becomes 128 B of virtual growth is not measured.** The
+        linker's `REPRO` debug entry (type 13, 1 044 B) differs between the two folders
+        (`407823A8…` against `9A45E39F…`) and holds no absolute path in either, so the folder
+        reaches it by a route this reading cannot see.
+
+        Separating the folder from the clock, same folder and same commit, `lib.rs` touched with no
+        content change, `cargo build --release --workspace` exit 0: the two exes are **the same
+        length** and differ in **28 bytes in 7 places** — the COFF `TimeDateStamp` at `0x110`
+        (`0x6b27f5b8` = 15:35:20Z against `0x6b27f94e` = 15:50:38Z), the `TimeDateStamp` of each of
+        the three debug-directory entries (codeview/PDB, type 12, REPRO) at `0x14720e4`,
+        `0x1472100`, `0x147211c`, 16 bytes straight after an ASCII `RSDS` signature at `0x1473e50`,
+        and 4 bytes inside the `built on:` string at `0x137d170`. `.text`, `SizeOfImage`, the REPRO
+        bytes and the 13 path strings did not move. So **the moment moves 28 bytes; the folder
+        moves size and content** — a release sha names commit + build folder + moment, and the
+        frontend digest is the part re-derivable from the commit alone. Nothing here pins the
+        timestamp or the OpenSSL prefix, so no claim of byte-reproducibility is made, and the two
+        clean builds of two different tips cannot show that the comparison discriminates between
+        commits, because the moment channel differs between any two builds anyway.
 
 ## 4. House rules that prevent whole classes of damage
 

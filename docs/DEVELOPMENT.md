@@ -1792,14 +1792,21 @@ memory; `verify-artifact.ps1` step 4c asks whether the working copies equal thei
 whether the tree is clean, and 4e whether the record's own tip is still the tree's tip. A
 sign-off therefore has to be run-release + verify with nothing committed in between: after a
 new commit, 4e says **not measured** rather than pretending. Whether one commit really builds
-one exe is a separate question and gets its own measurement —
+one exe has now been run at two tips —
 `tools\clean-tree-build.ps1` exports HEAD with `git archive` (blob bytes, so `.gitattributes`
 decides line endings, not the operator's editor), proves the export file-by-file against its
-blob objects, builds the UI and the workspace there with its own `CARGO_TARGET_DIR`, and
-answers three questions in the three states the house uses: is the embedded UI re-derivable
-from the commit, and is the exe byte-identical to the recorded one. Until that has run at a
-tip, a card may quote "the frontend digest" and "the exe that passed these checks"; it may
-not quote "this commit builds these bytes".
+blob objects, builds the UI and the workspace there with its own `CARGO_TARGET_DIR`, and answers
+its questions in the three states the house uses. The answer is **no, measured**: the export
+builds the **identical frontend digest** and never the recorded exe (512 B apart, both times).
+Reading the two files says where: 13 strings whose only difference is the build-folder prefix —
+all OpenSSL's compiled-in paths, 34 bytes longer each — plus the linker's timestamps and OpenSSL's
+`built on:` stamp, and the linker's `REPRO` entry, which differs between folders without holding
+a path. Rebuilding the same commit in the same folder at a later moment moves **28 bytes and
+nothing else**: four timestamp fields, 16 bytes of the CodeView identifier, four bytes of that
+stamp; `.text` unchanged. So **a release sha names commit + build folder + moment**, and the
+frontend digest is the part that is re-derivable from the commit alone. A card may quote "the
+frontend digest" and "the exe that passed these checks"; it may not quote "this commit builds
+these bytes" unless the timestamp and the build prefix are pinned, which nothing here does.
 
 Outputs:
 
