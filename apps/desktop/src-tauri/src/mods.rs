@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn mtool_recipe_passes_game_exe_as_argument() {
-        let b = std::env::temp_dir().join("goon-mods-mtool");
+        let b = crate::Scratch::named("goon-mods-mtool");
         let _ = std::fs::remove_dir_all(&b);
         std::fs::create_dir_all(&b).unwrap();
         let tool = b.join("MTool.exe");
@@ -574,7 +574,7 @@ mod tests {
     /// through the clipboard.
     #[test]
     fn nwjs_mtool_recipe_never_fakes_a_target() {
-        let b = std::env::temp_dir().join("goon-mods-nwjs");
+        let b = crate::Scratch::named("goon-mods-nwjs");
         let _ = std::fs::remove_dir_all(&b);
         let tool_dir = b.join("Tool");
         let game_dir = b.join("Princess of Light");
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn other_recipe_expands_game_placeholder() {
-        let b = std::env::temp_dir().join("goon-mods-other");
+        let b = crate::Scratch::named("goon-mods-other");
         let _ = std::fs::remove_dir_all(&b);
         std::fs::create_dir_all(&b).unwrap();
         let tool = b.join("patcher.exe");
@@ -646,7 +646,7 @@ mod tests {
 
     #[test]
     fn dead_or_wrong_paths_explain_themselves() {
-        let b = std::env::temp_dir().join("goon-mods-dead");
+        let b = crate::Scratch::named("goon-mods-dead");
         let _ = std::fs::remove_dir_all(&b);
         std::fs::create_dir_all(&b).unwrap();
         let dir = b.join("toolfolder");
@@ -666,7 +666,7 @@ mod tests {
     /// restores them and removes files the mod added.
     #[test]
     fn apply_revert_roundtrip_folder_payload() {
-        let b = std::env::temp_dir().join("goon-mods-apply");
+        let b = crate::Scratch::named("goon-mods-apply");
         let _ = std::fs::remove_dir_all(&b);
         let game = b.join("game");
         let payload = b.join("modfiles");
@@ -697,7 +697,7 @@ mod tests {
     /// the deployed bytes (clobber detection will use it).
     #[test]
     fn apply_zip_payload_records_hashes() {
-        let b = std::env::temp_dir().join("goon-mods-zip");
+        let b = crate::Scratch::named("goon-mods-zip");
         let _ = std::fs::remove_dir_all(&b);
         let game = b.join("game");
         std::fs::create_dir_all(&game).unwrap();
@@ -724,7 +724,7 @@ mod tests {
     /// A zip-slip entry aborts the whole apply before anything is written.
     #[test]
     fn apply_refuses_escaping_entries() {
-        let b = std::env::temp_dir().join("goon-mods-slip");
+        let b = crate::Scratch::named("goon-mods-slip");
         let _ = std::fs::remove_dir_all(&b);
         let game = b.join("game");
         std::fs::create_dir_all(&game).unwrap();
@@ -749,7 +749,7 @@ mod tests {
     /// A mod file that would overwrite an existing *directory* aborts clean.
     #[test]
     fn apply_refuses_directory_collisions() {
-        let b = std::env::temp_dir().join("goon-mods-dircol");
+        let b = crate::Scratch::named("goon-mods-dircol");
         let _ = std::fs::remove_dir_all(&b);
         let game = b.join("game");
         std::fs::create_dir_all(game.join("Data")).unwrap();

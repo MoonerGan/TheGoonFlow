@@ -187,24 +187,63 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// A scratch folder this crate made and has to remove (#83). Both tests here used a bare
+    /// fixed name with a delete at the end of the body: an assertion that failed before that
+    /// line left the folder in `%TEMP%` forever, and the next run's `remove_dir_all` at the
+    /// *top* was the only sweep — which never ran, because the test failed the same way again.
+    /// The desktop crate has `Scratch`; it is not reachable from here, so the rule is repeated
+    /// rather than skipped.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("{name}-{}-{n}", std::process::id()));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Scratch(p)
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = std::path::Path;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if std::env::var("GOON_KEEP_SCRATCH").is_ok_and(|v| v == "1") {
+                println!("kept scratch: {}", self.0.display());
+                return;
+            }
+            if let Err(e) = fs::remove_dir_all(&self.0) {
+                if self.0.exists() {
+                    eprintln!(
+                        "left a test folder behind in %TEMP% — {}: {e}",
+                        self.0.display()
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn pointer_roundtrip_on_temp_vault() {
         // Build a fake vault in a temp dir (on some real volume), then resolve it.
-        let dir = std::env::temp_dir().join("goonloc-test-vault");
-        fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new("goonloc-test-vault");
         fs::write(dir.join(VAULT_MARKER), "goonflow-vault v1\n").unwrap();
 
         let pointer = make_pointer(&dir).expect("pointer for temp path");
         let resolved = resolve(&pointer);
-        assert_eq!(resolved.as_deref(), Some(dir.as_path()));
-
-        fs::remove_dir_all(&dir).ok();
+        assert_eq!(resolved.as_deref(), Some(&*dir));
     }
 
     #[test]
     fn save_load_clear_around_exe_dir() {
-        let exe_dir = std::env::temp_dir().join("goonloc-test-exe");
-        fs::create_dir_all(&exe_dir).unwrap();
+        let exe_dir = Scratch::new("goonloc-test-exe");
         let p = Pointer {
             version: 1,
             volume_label: Some("GOONBUS".into()),
@@ -215,6 +254,5 @@ mod tests {
         assert_eq!(load(&exe_dir), Some(p));
         clear(&exe_dir);
         assert_eq!(load(&exe_dir), None);
-        fs::remove_dir_all(&exe_dir).ok();
     }
 }

@@ -1125,7 +1125,7 @@ mod tests {
 
     #[test]
     fn detects_renpy_and_rpgm_layouts() {
-        let base = std::env::temp_dir().join("goon-import-test");
+        let base = crate::Scratch::named("goon-import-test");
         let _ = fs::remove_dir_all(&base);
 
         let renpy = base.join("Some Game [v0.5]");
@@ -1176,7 +1176,7 @@ mod tests {
 
     #[test]
     fn find_game_dirs_handles_nested_library_layouts() {
-        let base = std::env::temp_dir().join("goon-nest-test");
+        let base = crate::Scratch::named("goon-nest-test");
         let _ = fs::remove_dir_all(&base);
 
         // root/by-engine/renpy/Game A/ and root/JP/Deep/Game B/
@@ -1220,7 +1220,7 @@ mod tests {
     /// 0 games because the fingerprint only knew the source layout.
     #[test]
     fn detects_compiled_renpy_release_layout() {
-        let base = std::env::temp_dir().join("goon-renpy-release-test");
+        let base = crate::Scratch::named("goon-renpy-release-test");
         let _ = fs::remove_dir_all(&base);
         let g = base.join("Summer Witch [renpy] [English]");
         fs::create_dir_all(g.join("game").join("gui")).unwrap();
@@ -1239,7 +1239,7 @@ mod tests {
     /// A scan that finds nothing must say what it saw instead.
     #[test]
     fn empty_scan_reports_what_it_saw() {
-        let base = std::env::temp_dir().join("goon-empty-scan-test");
+        let base = crate::Scratch::named("goon-empty-scan-test");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         fs::write(base.join("Summer Witch.7z.001"), "packed").unwrap();

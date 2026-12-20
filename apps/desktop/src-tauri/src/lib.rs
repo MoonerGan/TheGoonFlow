@@ -104,22 +104,154 @@ pub(crate) fn probe_url(var: &str, what: &str) -> Option<String> {
     }
 }
 
+/// Scratch a test made, and its own teardown (#83).
+///
+/// The suite used to leave its scratch behind: a census of `%TEMP%` on 2026-12-20 found
+/// 3 188 `goon*` entries (1 392 MiB), 1 608 of them vaults from `scratch_core` below, and
+/// none of it reclaimed itself. A test that deletes its own folder in its body stops
+/// deleting the moment it panics — which is precisely when someone walks away to go fix
+/// something. So the folder belongs to a value, and the value removes it on every way out
+/// of the scope that made it: normal end, early `?`, or unwind.
+///
+/// It removes **only the one folder this call created, by its own name**. Sweeping
+/// `%TEMP%` for anything that looks like scratch would delete a concurrent run's work, and
+/// that is a worse bug than the one this closes.
+///
+/// `GOON_KEEP_SCRATCH=1` keeps the folder and prints where it is — the same escape the
+/// live probes use — so a scratch vault can be opened by hand after a failing run.
+#[cfg(test)]
+pub(crate) struct Scratch {
+    dir: PathBuf,
+    /// The vault this folder holds, when it holds one. On Windows a folder that still
+    /// contains an open file cannot be removed — "the process cannot access the file
+    /// because it is being used by another process" — and that is exactly the error this
+    /// suite used to throw away with `let _ =`, which is how eight ~24 MB vaults sat in
+    /// `%TEMP%` weeks after the runs that made them (`facts.rs` wrote that lesson down in
+    /// the #76 review, in the file-local guard this one replaces). So the guard closes the
+    /// vault before it deletes rather than deleting and hoping.
+    vault: Option<Arc<Mutex<Inner>>>,
+}
+
+#[cfg(test)]
+impl Scratch {
+    /// A fresh folder named `<prefix>-<tag>-<pid>-<n>`. The pid alone does not keep two
+    /// vaults apart — tests run in parallel inside one process, and #38 hit exactly that,
+    /// one test deleting a directory another was still using ("file is not a database") —
+    /// so the sequence number makes each folder belong to exactly one call.
+    pub(crate) fn new(prefix: &str, tag: &str) -> Scratch {
+        Self::named(&format!("{prefix}-{tag}"))
+    }
+
+    /// A folder named after whoever is asking, with the pid and sequence number on the end:
+    /// `goon-mods-mtool-4112-7`. Several helpers used a bare fixed name
+    /// (`goon-mods-mtool`, `goon-import-test`), which two tests running in parallel in one
+    /// process could both hand to themselves — each one's "start clean" delete was the other
+    /// one's floor dropping out. A name that is unique per call costs nothing and cannot
+    /// collide.
+    pub(crate) fn named(name: &str) -> Scratch {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self::at(&std::env::temp_dir().join(format!("{name}-{}-{n}", std::process::id())))
+    }
+
+    fn at(dir: &std::path::Path) -> Scratch {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        Scratch {
+            dir: dir.to_path_buf(),
+            vault: None,
+        }
+    }
+
+    /// This folder holds the vault inside `core`: take it down before deleting, or Windows
+    /// refuses the delete and the vault becomes residue again.
+    pub(crate) fn holding_vault(mut self, core: &Core) -> Scratch {
+        self.vault = Some(core.inner.clone());
+        self
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// Close the vault, then remove the folder — callable, so a test can *assert* its own
+    /// scratch is gone instead of trusting the guard. Idempotent: a folder that is already
+    /// away is the success case. `Drop` calls this and prints when it fails, because a
+    /// delete that quietly failed is the defect #83 is about.
+    pub(crate) fn cleanup(&mut self) -> Result<(), String> {
+        if let Some(inner) = self.vault.take() {
+            // Releasing the connection is what makes the delete possible: while the
+            // SQLCipher file is open Windows refuses to remove the folder that holds it.
+            // The lock goes first so nothing is held across the file calls.
+            let opened = {
+                let Ok(mut guard) = inner.lock() else {
+                    return Err(format!(
+                        "{}: the vault lock was poisoned",
+                        self.dir.display()
+                    ));
+                };
+                guard.opened.take()
+            };
+            drop(opened);
+        }
+        if !self.dir.exists() {
+            return Ok(());
+        }
+        match std::fs::remove_dir_all(&self.dir) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(format!("{}: {e}", self.dir.display())),
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for Scratch {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.dir
+    }
+}
+
+#[cfg(test)]
+impl AsRef<std::path::Path> for Scratch {
+    /// Helpers take `impl AsRef<Path>`, which deref coercion does not reach, so the guard
+    /// says out loud what it is: a path that cleans itself up.
+    fn as_ref(&self) -> &std::path::Path {
+        &self.dir
+    }
+}
+
+#[cfg(test)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if std::env::var("GOON_KEEP_SCRATCH").is_ok_and(|v| v == "1") {
+            // Only says where it is if it is still there: a test that already called
+            // `cleanup()` has nothing to keep, and printing a path that does not exist would
+            // be the same kind of sentence invariant 42 is about.
+            if self.dir.exists() {
+                println!("kept scratch: {}", self.dir.display());
+            }
+            return;
+        }
+        if let Err(why) = self.cleanup() {
+            // Printed, not swallowed: a delete that fails is the bug #83 is about, and a
+            // guard that says nothing is how the count stayed at 1 608 folders.
+            eprintln!("left scratch behind in %TEMP% — {why}");
+        }
+    }
+}
+
 /// A scratch vault for tests: a real encrypted vault in a temp folder, unlocked,
 /// with the schema applied, inside a `Core` built the way the app builds one.
 /// Both `companion` (#19 clips) and `ingest` (#38/#52 live rehearsals) need it,
 /// and there is deliberately one copy: a hand-rolled second version of the app
 /// state is how a test starts passing against something the app is not.
+///
+/// The folder comes back as a [`Scratch`], so a test that forgets about it still cleans
+/// up after itself (#83).
 #[cfg(test)]
-pub(crate) fn scratch_core(tag: &str, unlocked: bool) -> (Core, PathBuf) {
-    // Tests run in parallel inside one process, so the pid alone does not keep
-    // two vaults apart: #38 hit exactly that, one test deleting the directory
-    // another was still using ("file is not a database").
-    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp =
-        std::env::temp_dir().join(format!("goonflow-scratch-{tag}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
+pub(crate) fn scratch_core(tag: &str, unlocked: bool) -> (Core, Scratch) {
+    let tmp = Scratch::new("goonflow-scratch", tag);
     let vault = tmp.join("vault");
     let (conn, key) = if unlocked {
         let key = goon_vault::create_keyfile(&vault, "hunter2").unwrap();
@@ -141,7 +273,10 @@ pub(crate) fn scratch_core(tag: &str, unlocked: bool) -> (Core, PathBuf) {
         jobs: Arc::new(Jobs::default()),
         queue: Arc::new(queue::SiteQueue::default()),
     };
-    (core, tmp)
+    // The guard borrows the core to learn which vault to close, and the borrow has to end
+    // before the core moves into the tuple — so it is bound here rather than inlined.
+    let owned = tmp.holding_vault(&core);
+    (core, owned)
 }
 
 pub struct AppState {
@@ -2580,13 +2715,113 @@ pub fn run() {
 mod integration_tests {
     use super::*;
 
+    /// #83: the guard's own teardown, measured instead of promised. The whole fix rests on
+    /// one claim — a folder a test made goes away on every way out of the test — so that
+    /// claim is tested here rather than left to prose, and `tools\scratch-census.js` is the
+    /// outside check on it.
+    #[test]
+    fn the_scratch_guard_removes_the_folder_it_made() {
+        // `GOON_KEEP_SCRATCH=1` is the guard's own escape hatch: it keeps folders on purpose,
+        // so in that run the assertions about a folder being *gone* cannot hold. They are
+        // skipped there and printed as skipped — a kept folder is not a passing check, and
+        // printing nothing would let the hatch report green for a rule it switched off.
+        let kept = std::env::var("GOON_KEEP_SCRATCH").is_ok_and(|v| v == "1");
+        if kept {
+            println!("SKIP the gone-assertions: GOON_KEEP_SCRATCH=1 keeps scratch on purpose");
+        }
+        let record = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+
+        // Normal end of scope.
+        let left;
+        {
+            let s = Scratch::new("goonflow-guard", "scope");
+            left = s.path().to_path_buf();
+            assert!(left.is_dir(), "the guard makes the folder it promises");
+        }
+        if !kept {
+            assert!(!left.exists(), "the folder goes when the guard goes");
+        }
+
+        // Early return, the shape the suite actually uses: a helper hands the folder to its
+        // caller, and the caller stops at `?` instead of reaching its last line.
+        {
+            fn stops_early(
+                rec: &std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
+            ) -> Result<(), String> {
+                let s = Scratch::new("goonflow-guard", "early");
+                *rec.lock().unwrap() = Some(s.path().to_path_buf());
+                let stop: Result<(), String> = Err(String::from("stop here on purpose"));
+                stop?;
+                Ok(())
+            }
+            let err = stops_early(&record).unwrap_err();
+            assert_eq!(err, "stop here on purpose");
+        }
+        if !kept {
+            let early = record
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("the early-return folder was made");
+            assert!(
+                !early.exists(),
+                "an early `?` still removes its scratch: {early:?}"
+            );
+        }
+
+        // The panic path, which is the one the census counted: a *failing* test is the run
+        // whose folder used to stay. Panics on purpose inside the scope and catches it, so the
+        // unwind is measured rather than assumed. The `guard-probe` line this prints in the log
+        // is the test working, not a test failing.
+        {
+            let probe = record.clone();
+            *probe.lock().unwrap() = None;
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let s = Scratch::new("goonflow-guard", "unwind");
+                *probe.lock().unwrap() = Some(s.path().to_path_buf());
+                panic!("guard-probe: this panic is on purpose, it measures the unwind path");
+            }))
+            .is_err();
+            assert!(
+                panicked,
+                "the probe really panicked, so the drop really ran"
+            );
+        }
+        if !kept {
+            let was = record
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("the panicking folder was made");
+            assert!(
+                !was.exists(),
+                "a panicking test still removes its scratch: {was:?}"
+            );
+        }
+
+        // `cleanup()` is callable, so a test can *assert* its own scratch is gone rather than
+        // trusting `Drop` — and calling it twice is not an error, because an already-absent
+        // folder is the success case. It removes whatever it is given, hatch or no hatch: the
+        // hatch is about `Drop`, and a test that asks for its folder back gets it.
+        let mut s = Scratch::new("goonflow-guard", "cleanup");
+        let p = s.path().to_path_buf();
+        assert!(
+            p.is_dir(),
+            "cleanup is asked to remove a folder that exists"
+        );
+        s.cleanup().expect("cleanup reports success");
+        assert!(
+            !p.exists(),
+            "cleanup removes the folder it was asked to remove"
+        );
+        s.cleanup().expect("and is idempotent");
+    }
+
     /// #27: the decoy chrome file round-trips and sanitizes on read, so a
     /// hand-edited chrome.cfg can never smuggle junk into a window title.
     #[test]
     fn chrome_cfg_roundtrip_and_sanitizing() {
-        let d = std::env::temp_dir().join(format!("goonflow-chrome-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = Scratch::new("goonflow-chrome", "cfg");
 
         assert_eq!(read_chrome(&d), None, "no file = no decoy");
         std::fs::write(chrome_path(&d), "Flow Notes\nonly first line counts\n").unwrap();
@@ -2616,9 +2851,7 @@ mod integration_tests {
     /// #23: the scrubber removes exactly thumbcache_*.db and nothing else.
     #[test]
     fn scrubber_only_touches_thumbcache_files() {
-        let d = std::env::temp_dir().join(format!("goonflow-scrub-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        let d = Scratch::new("goonflow-scrub", "thumbcache");
         for f in [
             "thumbcache_1.db",
             "thumbcache_99.db",
@@ -2641,8 +2874,7 @@ mod integration_tests {
     /// The grid reads through the query engine now, so the round trip is measured there.
     #[test]
     fn import_then_list_roundtrip_on_real_vault() {
-        let tmp = std::env::temp_dir().join(format!("goonflow-it-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = Scratch::new("goonflow-it", "roundtrip");
         let vault = tmp.join("vault");
         let games = tmp.join("games");
 
@@ -2665,7 +2897,7 @@ mod integration_tests {
                 jobs: Arc::new(Jobs::default()),
                 queue: Arc::new(queue::SiteQueue::default()),
             },
-            exe_dir: tmp.clone(),
+            exe_dir: tmp.to_path_buf(),
             companion: None,
             locked: Arc::new(AtomicBool::new(false)),
             hidden: Arc::new(AtomicBool::new(false)),
@@ -2674,6 +2906,11 @@ mod integration_tests {
             nuked: Arc::new(AtomicBool::new(false)),
             panic_fault: Arc::new(Mutex::new(None)),
         };
+        // The vault inside this folder is open by the time the test finishes, and Windows
+        // will not remove a folder that still holds an open file — so the guard is told
+        // whose vault it is holding (#83). Bound with an underscore because the test reads
+        // nothing from the folder after this: its whole job is the teardown.
+        let _scratch = tmp.holding_vault(&state);
 
         let job = state.jobs.start("games", "games folder").unwrap();
         let report =
@@ -2718,8 +2955,6 @@ mod integration_tests {
             "and the other view still cannot see it: D14 is enforced in the SQL"
         );
         drop(inner);
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// v10 (#76) backfills `media.bytes = length(data)` and every `size>` query
@@ -2728,8 +2963,7 @@ mod integration_tests {
     /// big enough to span many SQLCipher pages, on a real encrypted vault.
     #[test]
     fn encrypted_media_length_equals_the_plaintext_length() {
-        let tmp = std::env::temp_dir().join(format!("goonflow-bytes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+        let tmp = Scratch::new("goonflow-bytes", "length");
         let vault = tmp.join("vault");
 
         let key = goon_vault::create_keyfile(&vault, "hunter2").unwrap();
@@ -2777,9 +3011,8 @@ mod integration_tests {
             })
             .unwrap();
         assert_eq!(stored, blob, "the bytes themselves round-trip");
-
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&tmp);
+        // No manual delete: `conn` drops first (reverse declaration order closes the vault
+        // file), and the guard removes the folder (#83).
     }
 
     /// #76 S4: the wire helper that turns `view:` + box text into a plan. This is

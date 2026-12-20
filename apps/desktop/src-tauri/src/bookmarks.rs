@@ -430,10 +430,10 @@ mod tests {
         s
     }
 
-    fn test_state(tag: &str) -> (crate::Core, std::path::PathBuf) {
-        let tmp = std::env::temp_dir().join(format!("goonflow-bm-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+    /// The vault these bookmark tests run against, in a folder owned by a guard that
+    /// removes it on the way out (#83 — 510 of these used to be left behind).
+    fn test_state(tag: &str) -> (crate::Core, crate::Scratch) {
+        let tmp = crate::Scratch::new("goonflow-bm", tag);
         let vault = tmp.join("vault");
         let key = goon_vault::create_keyfile(&vault, "hunter2").unwrap();
         let conn = goon_vault::open_db(&vault, &key).unwrap();
@@ -447,7 +447,8 @@ mod tests {
             jobs: Arc::new(Jobs::default()),
             queue: Arc::new(crate::queue::SiteQueue::default()),
         };
-        (state, tmp)
+        let owned = tmp.holding_vault(&state);
+        (state, owned)
     }
 
     /// The reported bug: bookmarks pointing at local .mp4/.png files and at

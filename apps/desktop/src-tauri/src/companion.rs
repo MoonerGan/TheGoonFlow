@@ -319,12 +319,20 @@ async fn require_token(State(shared): State<Shared>, req: Request, next: Next) -
 mod tests {
     use super::*;
 
-    fn temp_core(tag: &str, unlocked: bool) -> (Core, std::path::PathBuf) {
+    fn temp_core(tag: &str, unlocked: bool) -> (Core, crate::Scratch) {
         crate::scratch_core(tag, unlocked)
     }
 
-    async fn serve(locked: bool, unlocked: bool) -> (reqwest::Client, CompanionInfo) {
-        let (core, _tmp) = temp_core(if unlocked { "open" } else { "shut" }, unlocked);
+    /// A live companion server over a scratch vault. The guard travels out with the client:
+    /// the router holds the `Core`, and the server task keeps using the vault after this
+    /// function returns, so a guard dropped here would delete a live vault out from under the
+    /// test — which is what the first version of #83 did, and why every request after the
+    /// first answered 423 (the vault was closed, then gone).
+    async fn serve(
+        locked: bool,
+        unlocked: bool,
+    ) -> (reqwest::Client, CompanionInfo, crate::Scratch) {
+        let (core, tmp) = temp_core(if unlocked { "open" } else { "shut" }, unlocked);
         let info = Arc::new(CompanionInfo {
             port: 0, // tests don't dial by port; the caller holds the client
             token: "testtoken".into(),
@@ -341,12 +349,12 @@ mod tests {
             .unwrap();
         let mut info = (*info).clone();
         info.port = addr.port();
-        (client, info)
+        (client, info, tmp)
     }
 
     #[tokio::test]
     async fn auth_ladder_handshake_ping_clip() {
-        let (client, info) = serve(true, false).await;
+        let (client, info, _vault) = serve(true, false).await;
         let base = format!("http://127.0.0.1:{}", info.port);
 
         // handshake: public, no secrets
@@ -492,7 +500,7 @@ mod tests {
 
     #[tokio::test]
     async fn unreachable_clip_stores_bare_and_second_is_duplicate() {
-        let (client, info) = serve(false, true).await;
+        let (client, info, _vault) = serve(false, true).await;
         let base = format!("http://127.0.0.1:{}", info.port);
         let auth = format!("Bearer {}", info.token);
         // D10 spirit: a dead link still lands (bare entry), the fetch failure
@@ -523,7 +531,7 @@ mod tests {
 
     #[tokio::test]
     async fn cookie_hand_off_refuses_junk_and_never_shows_the_cookie() {
-        let (client, info) = serve(false, true).await;
+        let (client, info, _vault) = serve(false, true).await;
         let base = format!("http://127.0.0.1:{}", info.port);
         let auth = format!("Bearer {}", info.token);
 
@@ -602,7 +610,7 @@ mod tests {
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 
         // locked vault: unknown, not "no cookie stored"
-        let (client, info) = serve(true, false).await;
+        let (client, info, _vault) = serve(true, false).await;
         let base = format!("http://127.0.0.1:{}", info.port);
         let r = client
             .get(format!("{base}/api/cookie?site=f95"))

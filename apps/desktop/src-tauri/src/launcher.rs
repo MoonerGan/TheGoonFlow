@@ -265,11 +265,12 @@ pub fn launch(plan: &LaunchPlan) -> Result<LaunchPlan, String> {
 mod tests {
     use super::*;
 
-    fn temp_base(tag: &str) -> PathBuf {
-        let b = std::env::temp_dir().join(format!("goon-launch-{tag}"));
-        let _ = std::fs::remove_dir_all(&b);
-        std::fs::create_dir_all(&b).unwrap();
-        b
+    /// A scratch folder the test cannot leave behind (#83). The name used to be
+    /// `goon-launch-{tag}` with no pid: two tests asking for the same tag in one process
+    /// would be handed the same folder, and each one's "start clean" delete pulled the floor
+    /// out from under the other.
+    fn temp_base(tag: &str) -> crate::Scratch {
+        crate::Scratch::named(&format!("goon-launch-{tag}"))
     }
 
     #[test]

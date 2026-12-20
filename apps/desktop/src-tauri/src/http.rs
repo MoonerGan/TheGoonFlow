@@ -312,9 +312,7 @@ mod wiring_tests {
             });
         }
 
-        let tmp = std::env::temp_dir().join(format!("goonflow-proxy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = crate::Scratch::new("goonflow-proxy", "vault");
         let vault = tmp.join("vault");
         let key = goon_vault::create_keyfile(&vault, "hunter2").unwrap();
         let conn = goon_vault::open_db(&vault, &key).unwrap();
@@ -330,6 +328,12 @@ mod wiring_tests {
             jobs: Arc::new(Jobs::default()),
             queue: Arc::new(crate::queue::SiteQueue::default()),
         };
+
+        // The folder holds the open vault: without this the delete at the end of the scope
+        // fails on Windows, which is how 150 of these folders got left behind (#83). Bound
+        // with a leading underscore because nothing reads it after this — its job is the
+        // teardown, and it has to stay alive until the test ends to do it.
+        let _vault = tmp.holding_vault(&state);
 
         let client = client_for(&state, 5).expect("client");
         // No DNS needed: an HTTP proxy receives the whole URL in its request
@@ -350,7 +354,6 @@ mod wiring_tests {
             hit.load(Ordering::SeqCst),
             "the stored proxy was never contacted — client_for ignored proxy_url"
         );
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

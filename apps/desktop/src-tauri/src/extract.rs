@@ -248,11 +248,11 @@ fn game_folder(dest: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn temp_base(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("goon-extract-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    /// Scratch this test writes, owned by a guard that removes it on the way out
+    /// (#83). The name carries the pid and a sequence number, so two tests in one
+    /// process cannot be handed the same folder.
+    fn temp_base(tag: &str) -> crate::Scratch {
+        crate::Scratch::new("goon-extract", tag)
     }
 
     /// Build a small zip: (entry name, bytes). Names with '/' create paths.

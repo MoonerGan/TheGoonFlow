@@ -1222,18 +1222,12 @@ mod tests {
 
     // ---------- the disk path ----------
 
-    fn temp_vault_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "goonflow-facts-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A folder for these tests, owned by [`crate::Scratch`], which closes the vault and
+    /// removes the folder on every way out of the test (#83). The name keeps the shape
+    /// `stale_temp_dirs` below looks for, so the sweep still finds the folders of a run that
+    /// was killed part-way rather than a run that ended.
+    fn temp_vault_dir(tag: &str) -> crate::Scratch {
+        crate::Scratch::new("goonflow-facts", tag)
     }
 
     fn file_url(path: &std::path::Path) -> String {
@@ -1314,51 +1308,20 @@ mod tests {
 
     // ---------- the job: counters, and resume without double work ----------
 
-    /// A temp folder a test owns, deleted when the test ends — **after** the vault in it
+    /// A temp folder a test owns, removed when the test ends — **after** the vault inside it
     /// is closed. On Windows a directory still holding an open file cannot be deleted:
-    /// `remove_dir_all` returns "the process cannot access the file because it is being
-    /// used by another process", which is exactly the error this suite used to throw away
-    /// with `let _ =`, and exactly why eight ~24 MB folders were sitting in `%TEMP%`
-    /// weeks after the runs that made them (#76 S7 review). Closing the SQLCipher
-    /// connection is the part that was missing; deleting the folder was always there.
-    struct VaultDir {
-        inner: Arc<Mutex<Inner>>,
-        path: std::path::PathBuf,
-    }
-
-    impl VaultDir {
-        /// Close the vault, then delete the folder. Idempotent, and callable: the scale
-        /// test calls it in its own body so it can *assert* the folder is gone, and every
-        /// other test gets it from `Drop`.
-        fn cleanup(&mut self) -> Result<(), String> {
-            // Assignment drops `OpenedVault`, which drops the connection, which releases
-            // the file handle. Locked and released here so the delete below does not
-            // happen while the mutex is held.
-            let opened = {
-                let mut inner = self.inner.lock().unwrap();
-                inner.opened.take()
-            };
-            drop(opened);
-            if !self.path.exists() {
-                return Ok(());
-            }
-            match std::fs::remove_dir_all(&self.path) {
-                Ok(()) => Ok(()),
-                Err(e) => Err(format!("{}: {e}", self.path.display())),
-            }
-        }
-    }
-
-    impl Drop for VaultDir {
-        fn drop(&mut self) {
-            if let Err(why) = self.cleanup() {
-                // Printed rather than returned: a Drop cannot propagate, and a silent
-                // failure here is the bug being fixed. A test that cares asserts in its
-                // own body, through [`VaultDir::cleanup`].
-                eprintln!("left a test folder behind in %TEMP% — {why}");
-            }
-        }
-    }
+    /// `remove_dir_all` answers "the process cannot access the file because it is being used
+    /// by another process", which is exactly the error this suite used to throw away with
+    /// `let _ =`, and exactly why eight ~24 MB folders were sitting in `%TEMP%` weeks after
+    /// the runs that made them (#76 S7 review). Closing the SQLCipher connection is the part
+    /// that was missing; deleting the folder was always there.
+    ///
+    /// #83 moved that rule into [`crate::Scratch`], because the same lesson applies to every
+    /// scratch folder the suite makes and not just this file's: 1 608 of them were being left
+    /// behind, and one file-local guard was how a fix kept being re-invented per module. The
+    /// name stays, since these tests read better with it, and the scale test still calls
+    /// `cleanup()` in its own body to *assert* the folder is gone rather than trusting `Drop`.
+    type VaultDir = crate::Scratch;
 
     /// Every stale test folder matching `goonflow-facts-{tag}-*` still in `%TEMP%`:
     /// left by an earlier run of this suite whose delete failed, or by a run that was
@@ -1415,7 +1378,8 @@ mod tests {
             jobs: Arc::new(Jobs::default()),
             queue: Arc::new(SiteQueue::default()),
         };
-        (core, VaultDir { inner, path: dir })
+        let owned = dir.holding_vault(&core);
+        (core, owned)
     }
 
     fn add_item(conn: &rusqlite::Connection, id: &str, kind: &str, title: &str) {
@@ -1429,7 +1393,11 @@ mod tests {
 
     /// One row of each shape: bytes in the vault, a file on disk, a link that
     /// honours `Range`, a link that says 404, and an item with nothing to ask.
-    fn seed(core: &Core, link_url: &str) -> std::path::PathBuf {
+    /// The folder the seed rows point at comes back as a [`crate::Scratch`] rather than a
+    /// bare path (#83): a helper that hands out a path with nobody responsible for the
+    /// folder behind it is how the residue got to 1 608 directories. The caller binds it, so
+    /// the folder lives as long as the test and goes when the test ends.
+    fn seed(core: &Core, link_url: &str) -> crate::Scratch {
         let dir = temp_vault_dir("seed");
         let stored = core.inner.lock().unwrap();
         let conn = &stored.opened.as_ref().unwrap().conn;
@@ -1481,6 +1449,8 @@ mod tests {
             .unwrap();
         drop(media);
         drop(stored);
+        // The guard travels with the path: the seeded folder has to outlive this call, so
+        // the caller holds it and the folder goes when the *test* ends (#83).
         dir
     }
 

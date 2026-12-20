@@ -313,16 +313,64 @@ fn build_keyfile(passphrase: &str) -> Result<(DataKey, KeyFileRecord), VaultErro
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let mut suffix = String::new();
-        let mut raw = [0u8; 8];
-        OsRng.fill_bytes(&mut raw);
-        for b in raw {
-            suffix.push_str(&format!("{b:02x}"));
+    /// A vault folder this test made, with its own teardown (#83).
+    ///
+    /// The desktop crate has the same rule as `Scratch` in its `lib.rs` and cannot be reached
+    /// from here, so it is repeated rather than skipped: a folder that only gets cleaned up
+    /// when the test reaches the end of its body is cleaned up exactly when nothing went
+    /// wrong, and the residue census found these folders by the name of the test that
+    /// panicked. `GOON_KEEP_SCRATCH=1` keeps one on purpose, the way the probes keep theirs.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let mut suffix = String::new();
+            let mut raw = [0u8; 8];
+            OsRng.fill_bytes(&mut raw);
+            for b in raw {
+                suffix.push_str(&format!("{b:02x}"));
+            }
+            let p = std::env::temp_dir().join(format!("goonvault-test-{tag}-{suffix}"));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Scratch(p)
         }
-        let p = std::env::temp_dir().join(format!("goonvault-test-{tag}-{suffix}"));
-        let _ = fs::remove_dir_all(&p);
-        p
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = std::path::Path;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl AsRef<std::path::Path> for Scratch {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if std::env::var("GOON_KEEP_SCRATCH").is_ok_and(|v| v == "1") {
+                println!("kept scratch: {}", self.0.display());
+                return;
+            }
+            if let Err(e) = fs::remove_dir_all(&self.0) {
+                if self.0.exists() {
+                    // Printed rather than swallowed: a folder that would not go is the
+                    // residue #83 counts, and saying nothing is how it stayed invisible.
+                    eprintln!(
+                        "left a test vault behind in %TEMP% — {}: {e}",
+                        self.0.display()
+                    );
+                }
+            }
+        }
+    }
+
+    fn temp_dir(tag: &str) -> Scratch {
+        Scratch::new(tag)
     }
 
     #[test]

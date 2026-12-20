@@ -3348,7 +3348,7 @@ mod tests {
 
     #[test]
     fn local_file_image_reads_and_thumbs() {
-        let dir = std::env::temp_dir().join("goon-clip-test");
+        let dir = crate::Scratch::named("goon-clip-test");
         std::fs::create_dir_all(&dir).unwrap();
         let img = dir.join("sub zero.png");
         // 1x1 png via base64 (desktop crate has no image dep; goon-core makes the thumb)
