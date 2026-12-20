@@ -19,7 +19,9 @@ node tools\char-audit.js                                              # encoding
 node tools\lost-calls.js apps\desktop\src\components\ItemEditor.svelte <rev before> HEAD
 node tools\probe-guard-check.js                                         # the probe guard's own self-check (no vault, no exe, no window): quote the line it printed, "6/6 guard cases OK", same rule as char-audit - a guard check that ran zero cases is not a pass
 cmd /c "cargo test -p goon-core audit -- --nocapture"        # the privacy guard, with the coverage line it printed
-node tools\plan-refs.js                                              # citation drift (#80): every path:line claim in a markdown file is opened and judged in four counted states - definition-in-range, name-in-range, FAILED, NOT MEASURED - exiting 0/1/4 like tools/check-report.ps1. Quote all four counts, never a verdict. Measured 2026-12-20 on the working tree (the #85-#91 UI round applied): docs/plan = 16 definition-in-range, 16 name-in-range, 113 FAILED, 209 NOT MEASURED (exit 1). The same run in a clean worktree of `origin/main` (`43e9538`) printed the same four counts, and the two FAILED lists differ in one place only - the *printed hint* of a citation that was already wrong, whose real definition moved (`keyword_of`, `query.rs:632` to `:636`). So nothing drifted into being wrong this round, and none of the 113 is this round's text: no file under `docs/plan` was edited. Naming the files your branch touched is the run a reviewer can act on. A bare :NNNN is not a citation to this tool: it names no file, so there is no claim it could check
+node tools\plan-refs.js                                              # citation drift (#80): every path:line claim in a markdown file is opened and judged in four counted states - definition-in-range, name-in-range, FAILED, NOT MEASURED - exiting 0/1/4 like tools/check-report.ps1. Quote all four counts, never a verdict. Measured 2026-12-20 on the working tree (the #85-#91 UI round applied): docs/plan = 16 definition-in-range, 16 name-in-range, 113 FAILED, 209 NOT MEASURED (exit 1). The same run in a clean worktree of `origin/main` (`43e9538`) printed the same four counts, and the two FAILED lists differ in one place only - the *printed hint* of a citation that was already wrong, whose real definition moved (`keyword_of`, `query.rs:632` to `:636`). So nothing drifted into being wrong this round, and none of the 113 is this round's text: no file under `docs/plan` was edited. Naming the files your branch touched is the run a reviewer can act on. A bare :NNNN is not a citation to this tool: it names no file, so there is no claim it could check. Measured again after the #83/#74 doc round: **354 citations - 15 definition-in-range, 16 name-in-range, 114 FAILED, 209 NOT MEASURED** (exit 1). One FAILED above the 113 above, no FAILED citation names a file this round edited, and no file under `docs/plan` was edited; the extra citation is **not attributed**
+node tools\scratch-census.js                                          # #83: what test scratch is still in %TEMP% (entries, bytes, age, by family). A census, not a gate - exit 0 measured, 4 no temp folder. Measured 2026-12-20: 3 190 entries, 557.7 MiB, oldest 0.1 d
+node tools\codec-id.js <file>                                         # #74: the codec a container declares, read from its own header, never from the extension. Read-only; exit 0 answered / 1 unreadable / 4 no file named
 ```
 
 **The formatting gate is rustfmt over the files your change touched, not
@@ -131,6 +133,8 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. Both call the shared guard above before they clear, fetch or kill anything, and both exit `4` when an instance they did not start is up: measured against `DBEE20A60273…E072` with a foreign scratch copy running, each printed `not measured: the probe refused before it started (exit 4)`, named that pid, and left it alive. The layout probe has since been re-run live on that same artifact — `VERDICT: all cases OK`, 3 cases, exit 0, 0 instances left. The real-material probe has **not** been re-run: it needs the gitignored link list plus two login cookies this machine does not have, so no result is quoted from it this round (item 54) |
 | `tools\webview-range-probe.js` | #79 step 2, measured in the shipping runtime: the **debug** exe in its own scratch folder, a loopback server the probe started itself, a fixture WAV it writes from bytes, and an `<audio>` element DevTools creates in the page. Three server manners — advertises `Accept-Ranges`, sends no header but honours `Range`, ignores `Range` — and per manner the requests, the statuses and the bytes the player cost. The measured facts are item 55; the probe's own verdict line is `all cases OK` / `N case(s) broken`, it calls the same `probe-guard.js` as the rows above, and it exits `4` when an instance it did not start is up |
 | `tools\clean-tree-build.ps1` | #80: does one commit build one exe? Exports HEAD with `git archive`, re-hashes every exported file against its own blob object, builds the UI and the workspace in that tree with its own `CARGO_TARGET_DIR`, and compares the frontend digest and the exe sha256 with the build `run-release.ps1` recorded. One line per question in the house's three states, `PASS` / `FAIL` / `NOT MEASURED`; exit 0 all measured questions held, 1 one did not, 4 something was not measured, 2 it refused (dirty tree, a release build holds the lock, no `node_modules` to build the UI with). It deletes the export and its target folder at the end, so it costs ~1-2 GB only while it runs (`-keep` leaves them) |
+| `tools\scratch-census.js` | #83: how much test scratch is sitting in `%TEMP%` — entries, files, bytes, age and a per-family breakdown under one name prefix, reparse points skipped so a junction cannot inflate the total. Exit 0 measured / 4 no temp folder to read. A **census, not a gate**: a kept folder, a leaked folder and another run's live folder look the same from outside, so the gate is in the tests (`the_scratch_guard_removes_the_folder_it_made`, and `facts.rs`'s scale test asserting its own prefix empty). It reads and never deletes (item 57) |
+| `tools\codec-id.js` | #74: which codec a container declares, read out of the file's own header (Matroska `CodecID`, MP4 sample-entry fourcc), because the tile path never reads one and a matrix row can only name the container it sniffed. Read-only; a file it cannot read is named and costs the run its exit code rather than printing a guess. Exit 0 every file answered / 1 one unreadable / 4 no file named (item 56) |
 
 Safety rules for this group:
 
@@ -2309,13 +2313,39 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         handler refusing 2-frame files was **not measured**: Windows Media Player automation
         never left `Connecting...` for either file, so it gave no independent verdict.
 
-        **Not measured, and printed as not measured by the same run:** HEVC/H.265, VP8, VP9
-        and AV1. Those containers cannot be written from bytes without an encoder, this machine
-        has none, and no video file exists anywhere on it to read (`C:\Windows` holds no
-        `.mp4`/`.wmv`/`.avi`/`.webm`). The matrix takes them from `GOON_FF_DIR=<folder>` and
-        measures them the same way as soon as such files are supplied; the card's own 2026-11-25
-        run is the only positive control that a real avc1 mp4 does get a frame
-        (275x360 RGBA) through this path on this machine.
+        **Corrected 2026-12-20: the claim above about this machine was wrong, and the codec rows
+        are now partly measured.** The run used to print `not measured: … vp9 …` beside a
+        sentence saying no video file exists anywhere on this box to read. A scan of
+        `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)` and `C:\ProgramData` found
+        9 `.mkv` (8.5 MiB: the Settings app's `HDRSample`, `SDRSample` and `EdrCalibration`,
+        each also present under a `WinSxS` copy), 26 `.mp4` (12.7 MiB: VS Build Tools' Guide
+        walkthrough clips), nothing in `C:\Program Files` or `C:\ProgramData`, and no `.wmv`,
+        `.avi`, `.webm`, `.mov`, `.m4v`, `.ts` or `.flv` in any of those roots. Copies of six
+        went into this harness's own scratch folder, were read there and were removed — nothing
+        was opened inside `C:\Windows`, and none of it is library content. Each container's own
+        header says what it holds (`tools/codec-id.js` reads Matroska's `CodecID` and the mp4
+        sample entry, read-only):
+
+        | file | bytes | header declares | the handler said | cost |
+        |---|---|---|---|---|
+        | `2Walkthrough_2_2_SlashReferences…mp4` | 1 055 708 B | `isom`, entry `avc1` | **frame 360x207** | 51 ms |
+        | `Welcome.Themes.mp4` | 300 592 B | `isom`, entry `avc1` | **frame 360x203** | 288 ms |
+        | `Walkthrough_1_1_SignIn.mp4` | 40 583 B | `isom`, entry `avc1` | **frame 360x167** | 259 ms |
+        | `SDRSample.mkv` | 1 813 418 B | Matroska, `V_VP9` | **frame 360x203** | 342 ms |
+        | `HDRSample.mkv` | 1 764 666 B | Matroska, `V_VP9` | **no frame** | 293 ms |
+        | `EdrCalibration.mkv` | 897 810 B | Matroska, `V_VP9` | **no frame** | 137 ms |
+
+        That run printed `rows 11 · no frame 7 · frame 4`: the four frames are the three avc1
+        mp4s and `SDRSample.mkv`, the seven no-frame rows are the five synthetic fixtures and
+        the other two mkv files. So AVC in an mp4 really does get a tile through this path —
+        until now the card had one positive control from 2026-11-25 to stand on — and VP9 in a
+        Matroska container gets a tile for one file and not for two. The app's sniffer reported
+        all three mkv files as `video/webm`. **Why those two files gave nothing was not
+        measured**: this path never reads a codec, nothing here probed HDR or EDR capability, and
+        the words `HDR` and `Edr` in those names come from the files' own names, not from a
+        measurement. HEVC/H.265, VP8 and AV1 stay **not measured** — none of the six files read
+        here carried them, this machine has no encoder to write them, and the other 20 mp4s the
+        scan found were never opened, so nothing here says they are absent either.
 
         **The spill, which the card owns and has not closed.** The handler takes a path, so a
         vault video's decrypted bytes are written to `%TEMP%\goon-ff-<item>.<ext>` before a
@@ -2326,7 +2356,73 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         given, stays inside the temp folder, gives no frame for non-video bytes, and is gone
         afterwards. `docs/DEVELOPMENT.md` invariant 42 is the rule this leaves behind.
 
+    57. **Does the suite leave its scratch behind? `tools\scratch-census.js`, and the one guard
+        that owns the folder** (#83). Nearly every test makes a folder, and for a long time
+        nothing was responsible for removing it: the delete sat at the end of the test body, or
+        was written `let _ = remove_dir_all(..)`, so the run cleaned up exactly when nothing went
+        wrong — and the run that leaks is the run whose author walked off to fix something.
+        Counted on 2026-12-20: **3 188 `goon*` entries**, 1 608 of them vaults from
+        `scratch_core`, 596 from the `extract` helper, 510 bookmark folders, 174 from `lib.rs`,
+        150 `http` proxies, 43 tags in all. A census taken later the same day with the committed
+        tool reads **3 190 entries / 557.7 MiB**; the byte total between the two readings fell by
+        ~835 MiB and **the difference has not been attributed to anything** — both measure the
+        same folder at different moments, and only the second is reproducible with a tool in the
+        repo.
+
+        The fix is a guard, not a sweep. `Scratch` in `lib.rs` owns the folder and removes it on
+        every way out of the scope that made it — normal end, early `?`, panic — and the same
+        rule is written again in `crates/vault` and `crates/locator`, whose tests cannot reach
+        the desktop crate. Two rules it enforces, both learned in this round:
+
+        - **The vault closes before the folder goes.** Windows will not delete a directory that
+          still holds an open file, so `holding_vault(&core)` is what makes a vault folder
+          removable; deleting first is a guard that fails in silence on exactly the folders that
+          matter.
+        - **A guard must not die before the thing it guards.** Handing `companion::serve` a guard
+          that dropped when `serve` returned deleted a vault the spawned server task was still
+          using: every request after the first answered `423`, and the two
+          `left == right … 423 / 200` failures were the new code, not the product. Helpers return
+          the guard now, so whoever keeps the folder usable is the one holding it.
+
+        Folders are named `<name>-<pid>-<sequence>` because a fixed name (`goon-mods-mtool`,
+        `goon-import-test`) is one folder two tests in one process can both be handed. Nothing
+        sweeps `%TEMP%` for anything that looks like scratch — that deletes a concurrent run's
+        work. Where a sweep is allowed it is one test's own prefix, which is what `facts.rs`'s
+        scale test does and then asserts empty.
+
+        Measured, in the order the checks ran:
+
+        - `the_scratch_guard_removes_the_folder_it_made` (`lib.rs`) is the guard's own test. With
+          no environment set it passes, and `goonflow-guard*` dirs were **0 before the run and 0
+          after**: scope exit, an early `?` and a deliberate caught panic each removed its folder.
+          The `guard-probe: this panic is on purpose` line in the log is the test working; the
+          line under it says `test result: ok`.
+        - The same test with `GOON_KEEP_SCRATCH=1` passes too, prints
+          `SKIP the gone-assertions: GOON_KEEP_SCRATCH=1 keeps scratch on purpose` and then
+          exactly three `kept scratch: …` paths, and the run that made them removed those three
+          by name afterwards. `cleanup()` still deletes when a test asks for it, hatch or no
+          hatch, and `Drop` only claims a folder is kept when it is really there.
+        - One full suite (`tools\run-test.ps1 -tag m101`, exit 0: 164 + 2 + 4 + 154 passed,
+          14 ignored, 0 failed) started at 3 189 `goon*` directories / 557.7 MiB and ended at
+          3 189: **0 new directories, 0.0 MiB**. That is the card's claim — measured on one run,
+          on this box.
+        - `node tools\scratch-census.js` is the outside measurement: entries, files, bytes, age
+          and a per-family breakdown, skipping reparse points so a junction cannot make the total
+          lie. It exits 0 measured / 4 refused and is **deliberately not a gate**: a kept folder,
+          a leaked folder and another run's live folder look identical from the outside, so the
+          gate lives in the tests.
+
+        What this does not close: `%TEMP%\goon-ff-<item>.<ext>`, a video tile's spilled vault
+        bytes on a **shipping** code path (item 56, #74's open invariant hole), and probe scratch,
+        which is kept on purpose and prints where it is.
+
 ## 4. House rules that prevent whole classes of damage
+
+- **A folder a test makes belongs to a value that removes it** (DEVELOPMENT invariant 43, #83):
+  close the vault before deleting the folder, give the guard to whoever keeps the folder usable,
+  name it per call, and never sweep `%TEMP%` for someone else's scratch.
+  `node tools\scratch-census.js` measures the residue; `GOON_KEEP_SCRATCH=1` keeps one on
+  purpose and says where it is.
 
 - **Never edit non-ASCII docs/UI text through PowerShell.** This machine's ANSI
   codepage is Shift_JIS, so `Get-Content -Raw` / `Set-Content` mangles BOM-less

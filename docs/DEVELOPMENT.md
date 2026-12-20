@@ -1410,13 +1410,49 @@ tools/
     `… Windows gave no frame for this mp4`, while the live bulk-store probe's body is three
     8-byte `ftyp` headers whose brand never parses, so it answers `… for these bytes`.
     `videothumb::first_frame_matrix` is the check
-    under it, and it prints the codec rows (HEVC, VP8/VP9, AV1) as **not measured** rather
-    than guessing them, because writing those containers needs an encoder this machine does
-    not have. Saying less is what keeps the real question visible: the same card carries an
-    open invariant hole — the tile path writes decrypted vault bytes to `%TEMP%` because the
-    handler takes a path — and a confident cause is how a hole like that stays unasked about.
-    What is guaranteed today, and pinned by a test, is that the spill is removed again on
-    every way out of the call.
+    under it, and it prints a codec row as **not measured** unless a supplied file really
+    carried it. Measured 2026-12-20 over files Windows and Visual Studio ship: three `avc1`
+    mp4s gave a frame, three `V_VP9` mkv files gave a frame for one and nothing for two, and
+    HEVC, VP8 and AV1 stay not measured because no file supplied carried them — the codec
+    column comes from `tools\codec-id.js`, which reads the identifier the container itself
+    declares, while the row prints only the container the app sniffed, because that is all
+    this code path can ever observe. Saying less is what keeps the real question visible: the
+    same card carries an open invariant hole — the tile path writes decrypted vault bytes to
+    `%TEMP%` because the handler takes a path — and a confident cause is how a hole like that
+    stays unasked about. What is guaranteed today, and pinned by a test, is that the spill is
+    removed again on every way out of the call.
+
+43. **A folder a test makes belongs to a value that removes it** (#83). Deleting scratch at
+    the end of a test body deletes it only on a run where nothing went wrong, and the run that
+    leaks is the run whose author walked off to fix something: a census of `%TEMP%` on
+    2026-12-20 found 3 188 `goon*` entries, and the #76 review had already counted eight
+    ~24 MB vault folders still sitting there weeks after the runs that made them. So the
+    folder is owned by a guard — `Scratch` in the desktop crate, the same
+    rule written again in `vault` and `locator`, whose tests cannot reach it — which removes
+    the folder on every way out of scope: normal end, early `?`, panic. Two things it has to
+    get right, both measured this round and both previously wrong in this suite:
+
+    - **Close the vault before deleting the folder.** Windows refuses to delete a directory
+      holding an open file, so a guard that only deletes is a guard that silently fails on
+      exactly the vault folders that matter (`holding_vault(&core)` is what makes one
+      removable; `facts.rs` wrote this down during the #76 review, and #83 moved the lesson
+      into one place instead of letting each module re-invent it).
+    - **Do not die before the thing you guard.** Handing `companion::serve` a guard that
+      dropped when `serve` returned deleted a vault the server task was still using, and every
+      request after the first answered `423` — the two `left == right … 423 / 200` failures
+      were the new code, not the product. A guard travels with whoever keeps the folder
+      usable, which is why the helpers return it instead of swallowing it.
+
+    A guard removes **only the folder its own call created**, and a name carrying the pid and
+    a sequence number is what makes that true: a fixed name (`goon-mods-mtool`) is one folder
+    two tests in one process can both be handed. Sweeping `%TEMP%` for anything that looks
+    like scratch is the forbidden half — it deletes a concurrent run's work, which is the
+    worse bug. Where a sweep is allowed it is by one test's own prefix, which is what
+    `facts.rs`'s scale test does and then asserts empty. `GOON_KEEP_SCRATCH=1` keeps a folder
+    on purpose and prints where it is, the same escape the live probes have.
+    `node tools\scratch-census.js` is the outside measurement: it counts what is on disk now,
+    by family, and is deliberately not a gate, because a kept folder, a leaked folder and
+    another run's folder look identical from the outside.
 
 ## 5. Testing
 
