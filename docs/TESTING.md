@@ -129,6 +129,7 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read, **or whose reply does not carry the `PROBE-GUARD-OK` sentinel that proves the query ran** — makes the caller refuse and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions, and a refusal exits `4` (*not measured*), not `1` (item 54) |
 | `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
 | `tools\viewer-layout-probe.js` / `tools\viewer-real-media-probe.js` | #76's two viewer probes. Both call the shared guard above before they clear, fetch or kill anything, and both exit `4` when an instance they did not start is up: measured against `DBEE20A60273…E072` with a foreign scratch copy running, each printed `not measured: the probe refused before it started (exit 4)`, named that pid, and left it alive. The layout probe has since been re-run live on that same artifact — `VERDICT: all cases OK`, 3 cases, exit 0, 0 instances left. The real-material probe has **not** been re-run: it needs the gitignored link list plus two login cookies this machine does not have, so no result is quoted from it this round (item 54) |
+| `tools\webview-range-probe.js` | #79 step 2, measured in the shipping runtime: the **debug** exe in its own scratch folder, a loopback server the probe started itself, a fixture WAV it writes from bytes, and an `<audio>` element DevTools creates in the page. Three server manners — advertises `Accept-Ranges`, sends no header but honours `Range`, ignores `Range` — and per manner the requests, the statuses and the bytes the player cost. The measured facts are item 55; the probe's own verdict line is `all cases OK` / `N case(s) broken`, it calls the same `probe-guard.js` as the rows above, and it exits `4` when an instance it did not start is up |
 
 Safety rules for this group:
 
@@ -2229,6 +2230,40 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         `webview-embedded-test.ps1`) carry the same rule in their own form: they refuse and exit
         `4` (not measured) while an instance they did not start is running, and
         `verify-artifact.ps1` stops only the processes it started, by pid.
+
+    55. **Does the webview ask for bytes in ranges? `tools\webview-range-probe.js`**
+        (#79 step 2). The card offers two transports for media bytes — a Tauri protocol
+        handler, or the loopback port the companion already owns — and both are only worth
+        building if the player really sends `Range` and really reads `206`. Nothing in the app
+        exercises that today: a played video is one whole-file base64 `data:` URL. Measured
+        2026-12-20 with the debug exe of this tree, in its own scratch folder, against a
+        loopback server this probe started, on a fixture WAV the probe writes from bytes
+        (180 s PCM16 mono, 2 880 044 B), three server manners, `VERDICT: all cases OK`, exit 0:
+
+        - **advertises `Accept-Ranges: bytes` and honours `Range`**: first ask
+          `Range: bytes=0-`, answered `206`; a jump to 144 s asked `bytes=2293760-` and got a
+          second `206` of 573 KB. The player seeks by range.
+        - **sends no `Accept-Ranges` header at all, but honours `Range`**: the same two asks
+          and the same two `206`s. #79 point 4 holds inside the webview and not only on a
+          socket — the player asks for ranges whether or not the host advertised them, so
+          honouring `Range` is what matters and advertising it is decoration.
+        - **ignores `Range` and answers `200` to everything**: one request, the whole
+          2 880 044 B, and the jump **did not take** — `currentTime` stayed 0 and `seekable`
+          was `[0, 0]` while 65.8 s had already buffered. A host that will not answer `206`
+          cannot be seeked from this player at all, which is why the case fails rather than
+          taking notes.
+
+        The same run also prices the answer. `bytes=0-` **answered with the whole file** costs
+        the whole file even under `preload=metadata`: 2 880 044 B before the jump, 3 466 328 B
+        in total. So a ranged handler has to bound its first answer — #79 step 1's 4 MiB
+        `RANGE_CHUNK` is transport, not a ceiling — and "everything, from 0" is not a range
+        answer worth making.
+
+        Not measured, and said rather than assumed: the same question for a **custom Tauri
+        media scheme**, which does not exist in this app yet, and for a **video container** —
+        a valid one cannot be written from bytes without an encoder, so the fixture is WAV and
+        the element is `<audio>`; byte serving and seeking are the same mechanism, but this
+        run measured the mechanism, not a codec.
 
 ## 4. House rules that prevent whole classes of damage
 
