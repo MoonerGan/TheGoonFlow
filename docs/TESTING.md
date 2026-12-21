@@ -3459,7 +3459,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         | `cargo test --workspace --all-targets` | exit `0` — **382 passed, 0 failed, 15 ignored**: item 67's 379 plus these 3 |
         | `cargo clean -p goonflow-desktop` then `cargo clippy --workspace --all-targets` | exit `0` with the same **4** warnings item 66 and item 67 listed (`companion.rs`, `video.rs`, `videothumb.rs` ×2) — no warning from `build.rs`, `gitstamp.rs` or the new tests. §7's "clippy reports 0" is **still not met at HEAD**. Only `goonflow-desktop` was cleaned this time, because only that crate changed |
         | `tsc --noEmit` / `vite build` / `svelte-check --threshold warning` | exit `0` / `0` / 0 errors, 0 warnings |
-        | `node tools\char-audit.js` | **CLEAN, 143 files**, plus **CLEAN** on the two new files (`src-tauri\src\gitstamp.rs`, `tools\build-identity-probe.js`) and the rewritten `build.rs` audited by name — they are untracked at audit time, so the bare run cannot see them |
+        | `node tools\char-audit.js` | **CLEAN, 143 files**, plus **CLEAN** on the two new files (`src-tauri\src\gitstamp.rs`, `tools\build-identity-probe.js`) and the rewritten `build.rs` audited by name — they are untracked at audit time, so the bare run cannot see them. Once they are tracked the bare run sees them too: **CLEAN, 145 files** |
         | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**, item 65's four numbers unchanged; no file under `docs\plan` was edited |
 
         **Not measured, and said rather than assumed.** *A shipped exe that printed `dirty 0`*: this
