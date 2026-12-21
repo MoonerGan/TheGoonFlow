@@ -3189,7 +3189,8 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           the trigger cost above — and four keys would need four of them. Declined: the shipping
           order already walks at **33-34 ms** a page, inside decision 9's ~50 ms. Every index in that
           table was dropped again and the run says so; a v12 vault carries no index on the key.
-        - **The tests that came with it** (`goon-core`, 6 new): `db.rs` —
+        - **The tests that came with it** (`goon-core`, 7 new: six in `db.rs`, one in
+          `query.rs`): `db.rs` —
           `the_fact_key_columns_answer_the_definitions_row_by_row` (every column against its
           definition over the rich fixture, and not by both being NULL: measured rows are required),
           `the_fact_key_columns_follow_every_fact_write` (stored row added, changed, deleted; a
