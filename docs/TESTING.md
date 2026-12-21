@@ -3418,7 +3418,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
 
         | what the app says about itself | value |
         | --- | --- |
-        | sha256 of the running file | `36233f73…afab5d`, equal to the node hash of the 38,308,864 B copy that was launched |
+        | sha256 of the running file | `36233f73…87ba3490`, equal to the node hash of the 38,308,864 B copy that was launched |
         | its size | 38,308,864 B, equal to the file's size |
         | commit at build time | `0405787` |
         | tracked files that disagreed with it | 6 (this folder differs by 7 now — one of them was added after the build, and untracked files count for neither) |
