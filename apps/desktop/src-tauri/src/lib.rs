@@ -723,24 +723,16 @@ fn placement_anchor(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
 
 /// Open another window on the same vault core.
 ///
-/// `async` is load-bearing, not style: a plain (non-async) command runs on the thread that owns
-/// the event loop, and building a window from there waits on that same loop — measured on the
-/// first run, `open_window` left the app answering nothing afterwards (the next command from the
-/// page, `list_windows`, got no answer in 8 s) and the new window's page never left
-/// `about:blank` (`readyState: complete`, body 0 bytes). Off the main thread it works. The same
-/// reason covers the other two window commands.
-///
 /// Where it lands, in the order tried: the screen **after** the one holding the anchor
 /// window, wrapping round — that is the card's case, browsing on the second monitor; then a
 /// cascade step from the anchor's own position, for a single-screen box; then nowhere, which
 /// lets the OS place it and reports `placed: false` rather than pretending it worked.
-#[tauri::command]
-async fn open_window(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<WindowInfo, String> {
-    let anchor = placement_anchor(&app);
-    let label = next_window_label(&app);
+///
+/// Not on the event-loop thread — the caller decides where it runs, and that is load-bearing:
+/// see the note on the `open_window` command below and on the single-instance callback in `run`.
+fn open_extra_window(app: &tauri::AppHandle, title: String) -> Result<WindowInfo, String> {
+    let anchor = placement_anchor(app);
+    let label = next_window_label(app);
 
     // Same size as the window that asked, so a second screen gets the same working area.
     // No clamping here: the OS decides what fits, and `list_windows` reports what it gave.
@@ -777,11 +769,11 @@ async fn open_window(
 
     let built = {
         let mut b = tauri::WebviewWindowBuilder::new(
-            &app,
+            app,
             &label,
             tauri::WebviewUrl::App("index.html".into()),
         )
-        .title(read_chrome(&state.exe_dir).unwrap_or_else(|| "Flow".to_string()))
+        .title(title)
         .inner_size(w0, h0)
         .min_inner_size(900.0, 520.0)
         .resizable(true)
@@ -807,6 +799,24 @@ async fn open_window(
         anchor.as_ref().map(|a| a.label().to_string())
     );
     Ok(info)
+}
+
+/// The *Window button's command. `async` is load-bearing, not style: a plain (non-async)
+/// command runs on the thread that owns the event loop, and building a window from there
+/// waits on that same loop — measured on the first #22 run, `open_window` left the app
+/// answering nothing afterwards (the next command from the page, `list_windows`, got no
+/// answer in 8 s) and the new window's page never left `about:blank` (`readyState: complete`,
+/// body 0 bytes). Off the main thread it works, which is why the other two window commands
+/// are async too, and why the single-instance callback hands the build to a worker thread.
+#[tauri::command]
+async fn open_window(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<WindowInfo, String> {
+    open_extra_window(
+        &app,
+        read_chrome(&state.exe_dir).unwrap_or_else(|| "Flow".to_string()),
+    )
 }
 
 /// Every window the app has, in the same order `app_windows` gives. The UI shows what is
@@ -2990,6 +3000,15 @@ pub fn run() {
         // hidden after a panic tap — that is exactly when you launch again) and
         // clears the hidden flag, instead of starting a second app that could
         // never register the panic key because the first one owns it.
+        //
+        // #22 added the other half of the same ask: a second launch — and a
+        // middle-click on the taskbar icon, which is the shell asking for another
+        // instance — opens **one more window** on the core that is already running,
+        // because that is the way a person reaches for a second window. With no vault
+        // open it stops at the reveal: a second setup box, or a second lock screen,
+        // answers nothing. The panic key hides and locks together, so a launch that
+        // finds the app hidden always finds no vault open too, and the reveal alone is
+        // what #41 wrote for that case.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // Reveal every window this instance has, not only the config one: after
             // #22 a second window may be the only thing the user left open.
@@ -3001,9 +3020,42 @@ pub fn run() {
             if let Some(w) = ws.last() {
                 let _ = w.set_focus();
             }
-            if let Some(st) = app.try_state::<AppState>() {
-                st.hidden.store(false, Ordering::SeqCst);
+            let Some(st) = app.try_state::<AppState>() else {
+                eprintln!("second launch: no state to answer from, so no window was added");
+                return;
+            };
+            st.hidden.store(false, Ordering::SeqCst);
+            let unlocked = st
+                .inner
+                .lock()
+                .map(|inner| inner.opened.is_some())
+                .unwrap_or(false);
+            if !unlocked {
+                eprintln!(
+                    "second launch: revealed {} window(s); no vault open here, so none added",
+                    ws.len()
+                );
+                return;
             }
+            // Building the window *inside* this callback is the wedge m103 measured for
+            // `open_window`: the callback runs in the event loop, and `build()` waits on that
+            // same loop. A worker thread is what an async command's body gets, and it is what
+            // works — so the new window lands a moment after the reveal, which is also how it
+            // reads from the taskbar.
+            let handle = app.clone();
+            std::thread::spawn(move || {
+                let title = handle
+                    .try_state::<AppState>()
+                    .and_then(|st| read_chrome(&st.exe_dir))
+                    .unwrap_or_else(|| "Flow".to_string());
+                match open_extra_window(&handle, title) {
+                    Ok(i) => eprintln!(
+                        "second launch: window {} at {},{} {}x{} (placed={})",
+                        i.label, i.x, i.y, i.width, i.height, i.placed
+                    ),
+                    Err(e) => eprintln!("second launch: no window opened: {e}"),
+                }
+            });
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(

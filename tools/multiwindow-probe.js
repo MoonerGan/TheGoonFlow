@@ -500,6 +500,9 @@ async function main() {
   const clientOf = (p) => p.client;
   let failures = 0;
   let secondPid = null;
+  // Every extra copy of the exe this run starts (phase 4b and phase 8b both launch one). Each is
+  // supposed to hand off and exit; a copy that did not must not outlive the run.
+  const extraPids = [];
   try {
     const first = await goonPages(dbg, 1, 60);
     if (!first.pages.length) {
@@ -643,6 +646,117 @@ async function main() {
       ]) {
         report(n, 'not measured', 'no page answered as a second window');
       }
+    }
+
+    // --- 4b. a second launch on an unlocked vault: one more window --------------------
+    // #22's reported gap, from the running app: running the exe again — and middle-clicking the
+    // taskbar icon, which is the shell asking for another instance — was expected to open another
+    // window and did not. The card's own path (the *Window button) always worked. This measures
+    // the half a probe can reach: the same exe, launched a second time, while this vault is open.
+    const wBefore4b = await call(a, 'list_windows');
+    const had = wBefore4b.ok ? wBefore4b.value : [];
+    const seenBefore4b = look(proc.pid);
+    const relaunch = spawn(copy, [], { cwd: SCRATCH, detached: true, stdio: 'ignore' });
+    relaunch.unref();
+    extraPids.push(relaunch.pid);
+    let handedOff = false;
+    let grew = had;
+    for (let i = 0; i < 30; i += 1) {
+      if (!alive(relaunch.pid)) handedOff = true;
+      const l = await call(a, 'list_windows');
+      if (l.ok) grew = l.value;
+      if (handedOff && grew.length > had.length) break;
+      await sleep(500);
+    }
+    const seenAfter4b = look(proc.pid);
+    const fresh = grew.filter((w) => !had.some((o) => o.label === w.label));
+    const labels = (xs) => (xs.map((w) => w.label).join(',') || 'none');
+    if (handedOff && grew.length === had.length + 1 && fresh.length === 1) {
+      report(
+        'a second launch on an unlocked vault opens another window',
+        'pass',
+        `second pid ${relaunch.pid} exited, windows ${labels(had)} -> ${labels(grew)}, visible ${seenBefore4b.count} -> ${seenAfter4b.count}, ` +
+          `${fresh[0].label} at ${fresh[0].x},${fresh[0].y} ${fresh[0].width}x${fresh[0].height} placed=${fresh[0].placed} monitor=${JSON.stringify(fresh[0].monitor)}`,
+      );
+    } else {
+      report(
+        'a second launch on an unlocked vault opens another window',
+        'fail',
+        `second pid ${relaunch.pid} handed off=${handedOff}, windows ${JSON.stringify(had)} -> ${JSON.stringify(grew)}, visible ${seenBefore4b.line} -> ${seenAfter4b.line}${wBefore4b.ok ? '' : `: list_windows refused (${wBefore4b.err})`}`,
+      );
+      failures += 1;
+    }
+    if (fresh.length !== 1) {
+      report(
+        'the window a second launch made is the app on the same vault',
+        'not measured',
+        `no second-launch window to ask (windows now ${labels(grew)})`,
+      );
+    } else {
+      let pages4b = await goonPages(dbg, 0, 0);
+      let np = pages4b.pages.find((p) => p.label === fresh[0].label);
+      for (let i = 0; i < 20 && !np; i += 1) {
+        await sleep(500);
+        pages4b = await goonPages(dbg, 0, 0);
+        np = pages4b.pages.find((p) => p.label === fresh[0].label);
+      }
+      if (!np) {
+        report(
+          'the window a second launch made is the app on the same vault',
+          'not measured',
+          `no page answered as ${fresh[0].label}: ${pages4b.raw.join(' ;; ')}`,
+        );
+      } else {
+        const nc = clientOf(np);
+        // A window a second launch made is still booting when devtools first reports it, so the
+        // page is waited for rather than assumed: its own shell is what answers.
+        let sn = await nc.ev(PAGE_STATE).catch((e) => ({ err: String(e) }));
+        for (let i = 0; i < 16 && !(sn.topbar && sn.unlocked); i += 1) {
+          await sleep(500);
+          sn = await nc.ev(PAGE_STATE).catch((e) => ({ err: String(e) }));
+        }
+        const openMediaN = await nc.ev(PAGE_OPEN_MEDIA).catch((e) => ({ err: String(e) }));
+        await sleep(1500);
+        sn = await nc.ev(PAGE_STATE).catch((e) => ({ err: String(e) }));
+        const saNow = await a.ev(PAGE_STATE).catch((e) => ({ err: String(e) }));
+        if (
+          sn.label === fresh[0].label &&
+          sn.topbar &&
+          sn.unlocked &&
+          sn.vaultRoot === saNow.vaultRoot &&
+          sn.generation === saNow.generation &&
+          sn.tiles === 2 &&
+          sn.boxValue !== saNow.boxValue
+        ) {
+          report(
+            'the window a second launch made is the app on the same vault',
+            'pass',
+            `${sn.label} brand ${JSON.stringify(sn.brand)}, tiles ${sn.tiles} (both rows made in ${saNow.label}), same vaultRoot and generation ${sn.generation}, ` +
+              `its own box ${JSON.stringify(sn.boxValue)} while ${saNow.label} still holds ${JSON.stringify(saNow.boxValue)}${openMediaN.err ? ` (Media tab: ${openMediaN.err})` : ''}`,
+          );
+        } else {
+          report(
+            'the window a second launch made is the app on the same vault',
+            'fail',
+            `${JSON.stringify(sn)} vs ${JSON.stringify(saNow)}${openMediaN.err ? ` (Media tab: ${openMediaN.err})` : ''}`,
+          );
+          failures += 1;
+        }
+      }
+      // Put the run back the way phases 5-9 expect it: the window this phase made goes away, and
+      // the count is waited for rather than assumed, so phase 5 does not measure a leftover.
+      const closeN = await call(a, 'close_window', { label: fresh[0].label });
+      let backTo = grew.length;
+      for (let i = 0; i < 20; i += 1) {
+        const l = await call(a, 'list_windows');
+        backTo = l.ok ? l.value.length : backTo;
+        if (backTo <= had.length) break;
+        await sleep(500);
+      }
+      say(
+        `4b cleanup: close_window ${fresh[0].label} -> ${closeN.ok ? closeN.value : `refused (${closeN.err})`}, ` +
+          `windows ${grew.length} -> ${backTo} (phase 5 expects ${had.length} before it closes one)`,
+      );
     }
 
     // --- 5. close_window: one goes, the app lives -------------------------------------
@@ -841,9 +955,13 @@ async function main() {
       // --- 8b. a second launch with no configured window: hand off, reveal -------------
       // The single-instance callback used to look for the label "main" and show it. With the
       // configured window gone there is nothing of that name to find, so this asks whether a
-      // second launch still hands off (one process left) and still brings a window back.
+      // second launch still hands off (one process left) and still brings a window back. It is
+      // also the **locked** half of #22's second-launch rule: the vault is locked here (phase 8
+      // locked it), so the launch must reveal and add nothing — a second setup box or a second
+      // lock screen answers nothing.
       const second = spawn(copy, [], { cwd: SCRATCH, detached: true, stdio: 'ignore' });
       secondPid = second.pid;
+      extraPids.push(second.pid);
       second.unref();
       let secondGone = false;
       for (let i = 0; i < 20; i += 1) {
@@ -854,10 +972,19 @@ async function main() {
         await sleep(500);
       }
       const revealed = look(proc.pid);
-      if (secondGone && revealed.ok && revealed.count === 1) {
-        report('a second launch hands off and reveals the surviving window', 'pass', `second pid ${second.pid} exited, first pid ${proc.pid} shows ${revealed.count} window`);
+      const wRevealed = await d.ev(inv('list_windows')).catch(() => null);
+      if (secondGone && revealed.ok && revealed.count === 1 && Array.isArray(wRevealed) && wRevealed.length === 1) {
+        report(
+          'a second launch with no vault open reveals, and adds no window',
+          'pass',
+          `second pid ${second.pid} exited, first pid ${proc.pid} shows ${revealed.count} visible window, list_windows ${labels(wRevealed)} on a locked vault`,
+        );
       } else {
-        report('a second launch hands off and reveals the surviving window', 'fail', `second pid ${second.pid} alive=${!secondGone}, ${revealed.line}`);
+        report(
+          'a second launch with no vault open reveals, and adds no window',
+          'fail',
+          `second pid ${second.pid} alive=${!secondGone}, ${revealed.line}, list_windows ${JSON.stringify(wRevealed)}`,
+        );
         failures += 1;
       }
 
@@ -891,6 +1018,11 @@ async function main() {
       'not measured',
       'the dialog is a native modal this probe cannot drive; capabilities/default.json lists "flow-*" beside "main", which is a file, not a click',
     );
+    report(
+      'middle-click on the taskbar icon opens another window',
+      'not measured',
+      'the taskbar belongs to the Windows shell and this probe has no way to press a middle-click. The hand-off a middle-click asks for is the second launch measured in phase 4b, which now opens a window; whether the shell was asked, and what it did, was not measured here',
+    );
   } finally {
     closeAllClients();
     // Windows has no process groups: kill the tree this probe spawned, by its pid, and say what
@@ -905,6 +1037,13 @@ async function main() {
     if (secondPid) {
       try {
         execSync(`taskkill /T /F /PID ${secondPid}`, { stdio: 'ignore' });
+      } catch {
+        /* already gone */
+      }
+    }
+    for (const pid of extraPids) {
+      try {
+        execSync(`taskkill /T /F /PID ${pid}`, { stdio: 'ignore' });
       } catch {
         /* already gone */
       }

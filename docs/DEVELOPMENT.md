@@ -791,7 +791,13 @@ tools/
     this with single-instance (`tauri-plugin-single-instance`, first plugin in
     the chain): a second launch **reveals** the running instance — including a
     window hidden by a panic tap, which is the only way back if you forgot the
-    hotkey — instead of forking a second app that could never own the key.
+    hotkey — instead of forking a second app that could never own the key. Once
+    a vault is open it also opens **one more window** on that core (#22),
+    because re-running the exe is how a person reaches for a second window; with
+    no vault open it stops at the reveal, since a second setup box or lock screen
+    answers nothing. The window is built on a worker thread, not inside the
+    callback: the callback runs in the event loop, and `build()` there is the
+    wedge item 59 measured for `open_window`.
     Closing the window does quit the process (verified live,
     `tools/close-exit-test.ps1`); there is no tray icon on purpose, because
     permanent chrome contradicts DESIGN §9 deniability.
