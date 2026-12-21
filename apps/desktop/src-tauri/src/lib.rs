@@ -9,6 +9,7 @@ mod importer;
 mod ingest;
 mod jobs;
 mod launcher;
+mod media_serve;
 mod mods;
 mod queue;
 mod video;
@@ -311,6 +312,12 @@ pub struct AppState {
     /// a panic path that silently does not exist is the one failure mode this
     /// feature must never have.
     panic_fault: Arc<Mutex<Option<String>>>,
+    /// #79: the app's own loopback media stream — born with a vault session,
+    /// dead with it. `None` means it is not running: either the vault is locked
+    /// or the bind failed, and both cases say so in the viewer rather than
+    /// pretending. Its key and port are re-drawn every unlock, and it answers
+    /// only rows of the open vault and paths/links this session granted.
+    media: Mutex<Option<Arc<media_serve::Session>>>,
 }
 
 impl std::ops::Deref for AppState {
@@ -522,6 +529,8 @@ fn create_vault(
     inner.opened = Some(OpenedVault { conn, _key: key });
     inner.vault_gen.fetch_add(1, Ordering::SeqCst);
     state.locked.store(false, Ordering::SeqCst);
+    drop(inner);
+    start_media_stream(&state);
     Ok(())
 }
 
@@ -556,6 +565,7 @@ fn unlock(
     state.locked.store(false, Ordering::SeqCst);
     drop(inner);
     register_panic_keys(&app, stored.as_deref());
+    start_media_stream(&state);
     Ok(())
 }
 
@@ -575,7 +585,16 @@ fn lock(state: tauri::State<'_, AppState>, app: tauri::AppHandle) {
 /// this brace: an event can be missed by a hidden or reloading webview, a changed
 /// counter cannot.
 fn end_vault_session(app: &tauri::AppHandle) {
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
+    // #79: the media stream is part of the session, not a service: torn down on
+    // the same one path that wipes the media cache, so a locked vault has
+    // nothing reachable — no cache, no port, no key. (Binding happens in
+    // `create_vault`/`unlock`; this is the only place that tears down.)
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Some(session) = state.media.lock().unwrap().take() {
+            session.stop();
+        }
+    }
     // #22: a second window is another page, and a page holds its own decrypted bytes. The
     // event is the polite way to tell it; a window that is hidden may not run its handler
     // before the bytes matter, so the page itself goes away as well. The configured window
@@ -1616,8 +1635,13 @@ fn get_thumbs(
 
 // ---------- full viewer (#21, many frames per item #62) ----------
 
-/// Biggest blob we inline into the webview for preview. Beyond this (rare,
-/// opt-in stored videos) we show the poster and let the OS player handle it.
+/// #79: no longer a refusal — a **warning threshold**. A video of any size now
+/// reaches its player over the app's own loopback media stream (module
+/// `media_serve`); past this size the viewer prints one honest line that the
+/// copy is big, which is all the storage ruling ever asked for ("big vault BLOBs
+/// are fine, warn at most"). The number stays shared with the frontend mirror in
+/// `Viewer.svelte` so the sentence can state it, and `media.rs` deliberately
+/// pins the image-ingest ceiling to the same number.
 const INLINE_MAX: u64 = 96 * 1024 * 1024;
 
 /// One row of the viewer's filmstrip (#62). An item can hold several originals -
@@ -1664,15 +1688,26 @@ fn media_for_item(
 /// the tile is now a frame the strip can show honestly, and presenting a video
 /// frame as a thumbnail is the kind of white lie #60 was about. The viewer keeps
 /// the tile it already has and says the picture is too big to inline.
+///
+/// #79 changed what a video frame costs. The old answer read the whole BLOB and
+/// base64-ed it into one IPC payload for rows up to 96 MB — and for rows past
+/// that, it still read the whole BLOB (a 512 MB allocation) just to refuse it.
+/// A video row now answers with its header and a stream url, and its bytes go to
+/// the player through `media_serve` in windows the player asks for. Stills and
+/// gifs keep the inline path that was always right for them.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MediaFrameBytes {
     kind: String,
     mime: String,
-    /// base64 inline bytes; None when a stored video is too big to ship whole
+    /// base64 inline bytes — stills and gifs only; a video is streamed, never inlined
     data: Option<String>,
-    /// the stored size when the bytes were not inlined
+    /// the stored size when the row passes `INLINE_MAX`: one warning line for the
+    /// viewer, never a refusal (#79 demoted this field's meaning)
     too_big: Option<u64>,
+    /// where the player reaches this row — the app's loopback media stream (#79).
+    /// `None` only when the stream is not running; the viewer says so.
+    play: Option<String>,
 }
 
 #[tauri::command]
@@ -1680,26 +1715,192 @@ fn media_frame_bytes(
     state: tauri::State<'_, AppState>,
     id: i64,
 ) -> Result<Option<MediaFrameBytes>, String> {
+    let meta = {
+        let inner = state.inner.lock().unwrap();
+        let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+        goon_core::media::meta_by_id(&opened.conn, id)
+    };
+    let Some(meta) = meta else { return Ok(None) };
+    if meta.kind == "video" {
+        // The row header answered size and mime; the BLOB stays where it is.
+        let play = play_url_for(&state, id);
+        return Ok(Some(MediaFrameBytes {
+            kind: meta.kind,
+            mime: meta.mime,
+            data: None,
+            too_big: (meta.size as u64 > INLINE_MAX).then_some(meta.size as u64),
+            play,
+        }));
+    }
     let inner = state.inner.lock().unwrap();
     let opened = inner.opened.as_ref().ok_or("vault is locked")?;
     let Some(b) = goon_core::media::bytes_for_id(&opened.conn, id) else {
         return Ok(None);
     };
-    let size = b.data.len() as u64;
-    if b.kind == "video" && size > INLINE_MAX {
-        return Ok(Some(MediaFrameBytes {
-            kind: b.kind,
-            mime: b.mime,
-            data: None,
-            too_big: Some(size),
-        }));
-    }
     Ok(Some(MediaFrameBytes {
         kind: b.kind,
         mime: b.mime,
         data: Some(B64.encode(b.data)),
         too_big: None,
+        play: None,
     }))
+}
+
+/// The session url a vault row plays from (#79). `None` means the stream is not
+/// running — the viewer's own sentence, not a silent failure.
+fn play_url_for(state: &AppState, id: i64) -> Option<String> {
+    state.media.lock().unwrap().as_ref().map(|s| s.vault_url(id))
+}
+
+/// Start this vault session's media stream, replacing any earlier one: a new
+/// unlock is a new session with a new key, and an old listener still answering
+/// on an old key is exactly what the #79 invariant forbids. Unlock does **not**
+/// fail when the bind fails — the vault is open and everything else works; only
+/// video says so, through `play_url_for` returning `None`.
+fn start_media_stream(state: &AppState) {
+    if let Some(old) = state.media.lock().unwrap().take() {
+        old.stop();
+    }
+    let inner = state.inner.clone();
+    let locked = state.locked.clone();
+    let resolver: media_serve::VaultResolver = Arc::new(move |id, offset, len| {
+        let inner = inner.lock().unwrap();
+        let opened = inner.opened.as_ref()?;
+        let range = goon_core::media::bytes_range(&opened.conn, id, offset, len)?;
+        Some(media_serve::VaultWindow {
+            mime: range.mime,
+            total: range.total,
+            bytes: range.bytes,
+        })
+    });
+    match media_serve::Session::start(resolver, locked) {
+        Ok(session) => *state.media.lock().unwrap() = Some(Arc::new(session)),
+        Err(e) => eprintln!("media stream disabled: {e}"),
+    }
+}
+
+/// The head read that decides whether a local file may be granted to the stream:
+/// the container magic, not the file name. A `file:///` source is also how #73
+/// imports games, so the viewer must never be handed a zip or a text file that
+/// happens to be named `.mp4` — sniffing is what the store path trusts (#46), and
+/// the stream trusts the same thing.
+fn sniff_file_video(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = vec![0u8; 32 * 1024];
+    let n = file.read(&mut head).ok()?;
+    head.truncate(n);
+    match goon_core::media::sniff_media(&head) {
+        goon_core::media::Sniffed::Video(mime) => Some(mime.to_string()),
+        _ => None,
+    }
+}
+
+/// #79 point 3: a video that only exists as a path on this machine plays
+/// **without a copy** — the file is opened by the stream and read in the windows
+/// the player asks for. Nothing of the vault is involved in this path (there are
+/// no decrypted bytes to keep off disk because there are no vault bytes at all),
+/// and the file path never crosses to the webview: the player gets a session
+/// token, and the grant list is what makes that token answer for this file.
+fn disk_play_for(state: &AppState, item_id: &str) -> Result<Option<String>, String> {
+    let path = {
+        let inner = state.inner.lock().unwrap();
+        let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+        let Some(d) = goon_core::db::get_item(&opened.conn, item_id).map_err(err)? else {
+            return Err("item not found".into());
+        };
+        d.sources
+            .iter()
+            .filter_map(|s| video::local_path(&s.url))
+            .find(|p| p.is_file())
+    };
+    let Some(path) = path else { return Ok(None) };
+    let Some(mime) = sniff_file_video(&path) else {
+        return Ok(None);
+    };
+    let session = state.media.lock().unwrap();
+    let Some(session) = session.as_ref() else {
+        return Err("the local media stream is not running".into());
+    };
+    Ok(Some(session.grant_disk(path, mime)))
+}
+
+#[tauri::command]
+fn disk_play_url(
+    state: tauri::State<'_, AppState>,
+    item_id: String,
+) -> Result<Option<String>, String> {
+    disk_play_for(&state, &item_id)
+}
+
+/// #79 point 4: a link plays only after the host has **answered** a range
+/// request — `GET Range: bytes=0-65535` has to return `206` with a length, and
+/// the `Accept-Ranges` header takes no part in that (`http::live_probe` and
+/// item 55 both measured hosts that honour ranges while advertising nothing).
+/// A host that answers the probe with `200` is refused in the words item 55
+/// measured: this player cannot seek a file it must download whole. The grant
+/// then streams through the same proxy policy the probe used — the verdict and
+/// the delivery cannot drift to different transports — and the origin's URL
+/// still reaches the player not at all: the webview only ever sees the session.
+async fn link_play_for(state: &AppState, item_id: &str) -> Result<Option<String>, String> {
+    let url = {
+        let inner = state.inner.lock().unwrap();
+        let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+        let Some(d) = goon_core::db::get_item(&opened.conn, item_id).map_err(err)? else {
+            return Err("item not found".into());
+        };
+        video::video_source(&d.sources).map(|(_, url)| url)
+    };
+    let Some(url) = url else { return Ok(None) };
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        // A `file:///` source is the disk path's story, and `disk_play_url`
+        // answers it without a probe — there is no host to ask.
+        return Ok(None);
+    }
+    let session = state.media.lock().unwrap().clone();
+    let Some(session) = session else {
+        return Err("the local media stream is not running".into());
+    };
+    let client = http::file_client_for(state, 20)?;
+    // Awaited on the command's own async runtime: the probe is one request on
+    // the proxy-aware client, and the media stream's private runtime must stay
+    // free for delivering windows (it only ticks while one is in flight).
+    let verdict = media_serve::probe_link(client.clone(), url.clone()).await;
+    Ok(match verdict {
+        media_serve::LinkVerdict::Video { mime, total } => {
+            Some(session.grant_link(url, mime.to_string(), total, client))
+        }
+        media_serve::LinkVerdict::IgnoresRange { declared } => {
+            return Err(match declared {
+                // the number is the proof, so the line carries it: a 64 KiB ask
+                // that comes back with the whole file is the item 55 case.
+                Some(n) => format!(
+                    "that host ignores range requests (it sent all {n} bytes for a 64 KiB ask), \
+                     so this player cannot seek a file it would have to take whole — store a \
+                     copy instead"
+                ),
+                None => "that host ignores range requests, so this player cannot seek a file \
+                        it would have to take whole — store a copy instead"
+                    .into(),
+            })
+        }
+        media_serve::LinkVerdict::NotVideo => {
+            return Err("the bytes at that address are not a video container".into())
+        }
+        media_serve::LinkVerdict::PartialWithoutLength => {
+            return Err("that host answers parts but never says how big the file is".into())
+        }
+        media_serve::LinkVerdict::Status(code) => return Err(format!("that host answered {code}")),
+        media_serve::LinkVerdict::Unreachable(note) => return Err(note),
+    })
+}
+
+#[tauri::command]
+async fn link_play_url(
+    state: tauri::State<'_, AppState>,
+    item_id: String,
+) -> Result<Option<String>, String> {
+    link_play_for(&state, &item_id).await
 }
 
 // ---------- pictures the page offered (#53) ----------
@@ -3019,6 +3220,7 @@ pub fn run() {
         panic_gen: Arc::new(AtomicU64::new(0)),
         nuked: Arc::new(AtomicBool::new(false)),
         panic_fault: Arc::new(Mutex::new(None)),
+        media: Mutex::new(None),
     };
 
     let app = tauri::Builder::default()
@@ -3118,6 +3320,8 @@ pub fn run() {
             get_thumbs,
             media_for_item,
             media_frame_bytes,
+            disk_play_url,
+            link_play_url,
             source_images,
             store_source_image,
             update_item,
@@ -3397,6 +3601,7 @@ mod integration_tests {
             panic_gen: Arc::new(AtomicU64::new(0)),
             nuked: Arc::new(AtomicBool::new(false)),
             panic_fault: Arc::new(Mutex::new(None)),
+            media: Mutex::new(None),
         };
         // The vault inside this folder is open by the time the test finishes, and Windows
         // will not remove a folder that still holds an open file — so the guard is told

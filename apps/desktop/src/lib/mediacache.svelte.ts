@@ -38,18 +38,25 @@ const MAX_IN_FLIGHT = 2;
 export type MediaEntry = {
   /** the media row this payload came from (#62), as the string the maps key on */
   id: string;
-  /** what the inline copy is, straight from media_frame_bytes; "none" = no bytes
-   * were inlined (an oversized stored video) or the item holds nothing */
+  /** what the inline copy is, straight from media_frame_bytes; "none" = the item
+   * holds no media row at all (a link, or a path on this machine) */
   kind: MediaFrameBytes["kind"] | "none";
   mime: string;
   /** encoded file bytes for still images; decoded to an ImageBitmap on display.
    * ArrayBuffer-backed on purpose: a Blob is only ever born inside one decode
    * call, never kept, and never given an object URL. */
   bytes: Uint8Array<ArrayBuffer> | null;
-  /** base64 as it came back, kept only for <video> and gif: those elements want
-   * a URL, so keeping the string beats paying to decode and re-encode it */
+  /** base64 as it came back, kept only for gif: that element wants a URL, so
+   * keeping the string beats paying to decode and re-encode it. Videos left
+   * this path entirely in #79 — they stream by range from the app's own loopback
+   * listener, and no video bytes ever enter this cache. */
   raw: string | null;
-  /** set when a stored video was too big to inline, so this frame has no bytes */
+  /** #79: where a video frame plays from — the app's loopback media stream.
+   * Costs the cache nothing (the player buffers, this side holds only the url),
+   * which is why `MEDIA_CACHE_LIMIT_BYTES` now counts stills only. */
+  play: string | null;
+  /** set when a stored video passes the old inline size: one warning line for
+   * the viewer, and it still plays (#79 demoted this from a refusal) */
   tooBig: number | null;
   /** what this entry costs against MEDIA_CACHE_LIMIT_BYTES */
   size: number;
@@ -283,13 +290,19 @@ function pump(): void {
 }
 
 async function toEntry(id: string, v: MediaFrameBytes | null): Promise<MediaEntry | null> {
-  if (!v) return { id, kind: "none", mime: "", bytes: null, raw: null, tooBig: null, size: 0 };
+  if (!v) return { id, kind: "none", mime: "", bytes: null, raw: null, play: null, tooBig: null, size: 0 };
+  if (v.kind === "video" || v.mime.startsWith("video/")) {
+    // #79: a video never crosses as base64. The answer is the row header plus a
+    // stream url, the player pulls windows by range, and this cache holds only
+    // the url — which is why a video costs 0 against the byte budget.
+    return { id, kind: v.kind, mime: v.mime, bytes: null, raw: null, play: v.play, tooBig: v.tooBig, size: 0 };
+  }
   const raw = v.data;
-  if (!raw) return { id, kind: v.kind, mime: v.mime, bytes: null, raw: null, tooBig: v.tooBig, size: 0 };
-  if (v.kind === "video" || v.mime.startsWith("video/") || v.mime === "image/gif") {
+  if (!raw) return { id, kind: v.kind, mime: v.mime, bytes: null, raw: null, play: null, tooBig: v.tooBig, size: 0 };
+  if (v.mime === "image/gif") {
     // a base64 string costs about this much heap; counted honestly so the cap
-    // still means something for stored videos
-    return { id, kind: v.kind, mime: v.mime, bytes: null, raw, tooBig: v.tooBig, size: raw.length };
+    // still means something for gifs
+    return { id, kind: v.kind, mime: v.mime, bytes: null, raw, play: null, tooBig: v.tooBig, size: raw.length };
   }
   return decode(id, v, raw);
 }
@@ -301,7 +314,7 @@ async function decode(id: string, v: MediaFrameBytes, raw: string): Promise<Medi
   try {
     const buf = await (await fetch(`data:application/octet-stream;base64,${raw}`)).arrayBuffer();
     if (buf.byteLength === expected) {
-      return { id, kind: v.kind, mime: v.mime, bytes: new Uint8Array(buf), raw: null, tooBig: v.tooBig, size: buf.byteLength };
+      return { id, kind: v.kind, mime: v.mime, bytes: new Uint8Array(buf), raw: null, play: null, tooBig: v.tooBig, size: buf.byteLength };
     }
   } catch {
     // fetch of a data: url refused - fall through to the pure-JS decode
@@ -309,5 +322,5 @@ async function decode(id: string, v: MediaFrameBytes, raw: string): Promise<Medi
   const bin = atob(raw);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  return { id, kind: v.kind, mime: v.mime, bytes, raw: null, tooBig: v.tooBig, size: bytes.byteLength };
+  return { id, kind: v.kind, mime: v.mime, bytes, raw: null, play: null, tooBig: v.tooBig, size: bytes.byteLength };
 }

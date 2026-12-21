@@ -13,7 +13,12 @@
   // *inside* an item first: ←/→ step through its frames, and only at the edge do
   // they move to the next item. A strip under the stage shows where you are.
   import { onDestroy, onMount } from "svelte";
-  import { type ItemSummary, type MediaFrame } from "../lib/api";
+  import {
+    diskPlayUrl,
+    linkPlayUrl,
+    type ItemSummary,
+    type MediaFrame,
+  } from "../lib/api";
   import { toast } from "../lib/toast.svelte";
   import {
     clampScale,
@@ -89,9 +94,19 @@
   const isGif = $derived(!!entry && entry.mime === "image/gif");
   const isStill = $derived(!!entry && !!entry.bytes && !isVideo && !isGif);
   const elementSrc = $derived(entry?.raw ? `data:${entry.mime};base64,${entry.raw}` : null);
-  // #62: an oversized stored video keeps its own kind and reports the size it
-  // could not inline. `INLINE_MAX` in src-tauri/src/lib.rs is where that line is
-  // drawn, so the sentence states it instead of blaming the file.
+  /**
+   * #79: what a `<video>` here plays. A vault row's frames come with `play`, a
+   * url on the app's own loopback media stream; `altPlay` is a grant for this
+   * item's file on disk or at its link (points 3 and 4). Both are session urls:
+   * the webview never sees a file path, an origin address, or the key, and no
+   * video byte ever enters the JS heap.
+   */
+  let altPlay = $state<string | null>(null);
+  const playSrc = $derived(isVideo && entry?.play ? entry.play : altPlay);
+  // #62: an oversized stored video keeps its own kind and reports its size —
+  // now a warning line, not a refusal: #79 streams any size by range.
+  // `INLINE_MAX` in src-tauri/src/lib.rs is where that line is drawn, so the
+  // sentence states it instead of blaming the file.
   const tooBigMB = $derived(
     entry?.tooBig ? Math.max(1, Math.round(entry.tooBig / 1048576)) : 0,
   );
@@ -100,10 +115,10 @@
     shown ? Math.max(1, Math.round(shown.size / 1048576)) : 0,
   );
   /**
-   * Where the "too big to hand to the player" line is drawn: `INLINE_MAX` in
-   * `src-tauri/src/lib.rs` (96 MB). It is repeated here so the stage can state
-   * the number instead of blaming the file; changing one without the other makes
-   * the sentence a lie, so both say where the other lives.
+   * The number the size warning states: `INLINE_MAX` in `src-tauri/src/lib.rs`
+   * (96 MB), the size up to which a frame used to travel as one inline copy.
+   * It is repeated here so the sentence can name it; changing one without the
+   * other makes the sentence a lie, so both say where the other lives.
    */
   const INLINE_MAX_MB = 96;
 
@@ -120,16 +135,68 @@
   }
 
   /**
-   * An item with no bytes in the vault, described accurately: the picture is a
-   * link, a folder, or a video sitting on this machine. The old sentence told
-   * people to "open it from its source link", which for a stored video is not
-   * even true, and it never said that a video on disk cannot be played here yet.
+   * An item with no media row in the vault, described accurately: the picture is
+   * a link or a path on this machine, and #79 can play the second without a
+   * copy. The old sentence told people to "open it from its source link" and
+   * promised that a video on disk "is not played here yet" — both are untrue now,
+   * so the stage tries the disk stream by itself and offers the link as a button.
    */
   const noMediaNote =
     "nothing viewable is stored for this item — it is kept as a link or as a path on this " +
     "machine, and its editor shows where. Press *Store* under Sources (one picture) or " +
-    "*Store copy in vault* (a video) to bring bytes in; a video that stays on disk is not " +
-    "played here yet.";
+    "*Store copy in vault* (a video) to bring bytes in; a video file on disk plays here " +
+    "without a copy.";
+
+  /**
+   * #79 points 3 and 4: the fallbacks for an item with no vault media. A local
+   * file behind the item's own `file:///` source is granted automatically; a
+   * link needs the host's answer first, so it stays a deliberate click.
+   * `altProbe` keeps one attempt per item: `idle` (nothing tried), `busy` (an
+   * answer is on the wire), `done` (this side of the stage is finished trying).
+   */
+  let altProbe = $state<"idle" | "busy" | "done">("idle");
+  $effect(() => {
+    // one reset per item; the item id is the only thing read here
+    void itemId;
+    altPlay = null;
+    altProbe = "idle";
+  });
+  $effect(() => {
+    const id = itemId;
+    if (!id || altProbe !== "idle") return;
+    if (loading || frames.length > 0 || entry || err) return;
+    altProbe = "busy";
+    void diskPlayUrl(id)
+      .then((u) => {
+        if (itemId !== id) return;
+        if (u) altPlay = u;
+        altProbe = "done";
+      })
+      .catch(() => {
+        if (itemId === id) altProbe = "done";
+      });
+  });
+
+  /** Ask the item's linked video host whether it answers range requests
+   * (#79 point 4). The backend refuses hosts that would force a whole-file
+   * download — item 55 measured that this player cannot seek one — and the
+   * refusal reason is exactly what the user needs, so it goes to the toast. */
+  function tryLinkPlay() {
+    const id = itemId;
+    if (!id || altProbe === "busy") return;
+    altProbe = "busy";
+    void linkPlayUrl(id)
+      .then((u) => {
+        if (itemId !== id) return;
+        altPlay = u;
+        altProbe = "done";
+      })
+      .catch((x) => {
+        if (itemId !== id) return;
+        altProbe = "done";
+        toast(String(x), "warn");
+      });
+  }
 
   // ---------- zoom ----------
   // The arithmetic lives in `lib/view-zoom.ts` so it can be run and asserted
@@ -580,7 +647,7 @@
   // ---------- what may be said about this frame ----------
   // One of the stage's branches can put this frame on screen?
   const onStage = $derived(
-    (isVideo && !!elementSrc) || (isGif && !!elementSrc) || isStill,
+    !!playSrc || (isGif && !!elementSrc) || isStill,
   );
 
   // Anything the stage *cannot* show is a toast, not a line inside the stage: the
@@ -595,9 +662,13 @@
     let line: string | null = null;
     if (e && e.tooBig !== null) {
       line =
-        `this video is stored in the vault at ${tooBigMB} MB; this app hands its player at most ` +
-        `${INLINE_MAX_MB} MB and cannot stream past that yet. The copy is not lost — the item's ` +
-        `editor can drop it again with *Remove stored video*.`;
+        `this clip is ${tooBigMB} MB in the vault — past the ${INLINE_MAX_MB} MB this app used to ` +
+        `hand over in one piece, so it streams by range; *Remove stored video* in the editor ` +
+        `drops the copy again.`;
+    } else if (isVideo && !playSrc) {
+      // the vault is open but its media stream is not (the bind failed at
+      // unlock): video has no other way to reach this player
+      line = "the local media stream is not running, so this session cannot play video";
     } else if (!onStage) {
       // Nothing to show at all is the stage's own message, not a warning; the
       // two real cases (bytes the backend would not inline, a format this build
@@ -644,6 +715,12 @@
     dropFrame();
     entry = null;
     err = null;
+    // #79: a stream grant dies with the session too. Dropping `altPlay` takes the
+    // `<video>` element out of the DOM, so nothing keeps rendering from what the
+    // player already buffered; the re-open below re-probes, and a locked vault
+    // refuses a fresh grant.
+    altPlay = null;
+    altProbe = "idle";
     if (itemId) openItem(itemId);
   });
 
@@ -672,16 +749,18 @@
          used to be sized by whatever happened to be on it, so a card with a
          360 px tile opened into a stage that grew twice in the first second. -->
     <div class="frame-box">
-      {#if isVideo && elementSrc}
+      {#if playSrc}
         <!-- svelte-ignore a11y_media_has_caption -->
-        <!-- A video is sized like every other frame: its own pixels come from
+        <!-- #79: the bytes stream by range from the app's own loopback media
+             stream — `playSrc` is a session url, never a path or an origin.
+             A video is sized like every other frame: its own pixels come from
              loadedmetadata, so Fit / 1:1 / + / - have a number to work against
              (see videoEl below). Measured live on 2026-11-23 without this: the
              element was laid out at 1280×954 inside a stage that had 712 px of
              height, Fit and 1:1 did nothing, and the bar described the tile that
              had stood in for it ("360×268 px"). -->
         <video
-          src={elementSrc}
+          src={playSrc}
           controls
           loop
           autoplay
@@ -743,7 +822,18 @@
     {:else if err}
       <div class="viewer-note stage-note">{err}</div>
     {:else if !onStage && (!entry || entry.kind === "none")}
-      <div class="viewer-note">{noMediaNote}</div>
+      <!-- The two ways a thing with no vault row can still play: `disk_play_url`
+           (the tick: the app is asking whether a file on this machine is behind the
+           item) and `link_play_url` (the button: ask the host for a stream grant).
+           The button only appears when the probe found no local file. -->
+      <div class="viewer-note">
+        {noMediaNote}
+        {#if altProbe === "busy"}
+          <span class="note-tick"> · checking for a file on this machine…</span>
+        {:else if altProbe === "done" && frames.length === 0}
+          <button class="note-button" onclick={tryLinkPlay}>Play from link</button>
+        {/if}
+      </div>
     {/if}
   </div>
 
@@ -786,7 +876,7 @@
         {#if shown?.kind === "full"}· full-res in vault{:else if shown?.kind === "video"}· stored video{:else if shown}· preview only{/if}
         {#if shown}· {shown.mime}{/if}
         {#if natural && natural.w > 0 && natural.h > 0}· {natural.w}×{natural.h} px, shown at {scalePct ?? "?"}%{zoomNote}{/if}
-        {#if mediaCache.entries > 0}· {mediaCache.entries} in cache · {Math.round(mediaCache.bytes / 1048576)} MB{/if}
+        {#if mediaCache.bytes > 0}<span title="still pictures this page holds in memory; a streamed video is not held here">· {mediaCache.entries} in cache · {Math.round(mediaCache.bytes / 1048576)} MB</span>{/if}
       </span>
     </div>
     <div class="row">

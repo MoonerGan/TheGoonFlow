@@ -337,6 +337,9 @@ tools/
   each other, and TESTING item 52 says so out loud rather than quoting one of them as
   the truth: a batch transaction is the next stage's performance work, and it is
   recorded, not guessed.
+  A `video` row reaches the player as windows over the session media stream
+  (`media_serve::Session`, invariant 48), not as one inline body: the page gets the row's
+  size and a loopback url, and the stream answers one 4 MiB window per request.
 - `sources` v10 fact columns — `bytes`, `duration_ms`, `width`, `height`,
   `probed_at`, and v11's `probe_note`: the same facts for a file the vault does
   **not** hold (a `file:///` path `stat`ed and cached, or a link measured by at
@@ -1651,6 +1654,50 @@ tools/
 
     `docs/TESTING.md` item 65 carries what was measured, and what was not.
 
+48. **Media that streams is delivered in windows over a session stream, never as a whole body
+    in the page** (#79). A stored video row, a file that stays on disk, and a video link all
+    reach the player through one loopback stream the app owns (`media_serve::Session`):
+    `127.0.0.1`, a port the OS picked, a 32-hex key per session, routes `/{key}/vault/{id}`,
+    `/{key}/disk/{token}`, `/{key}/link/{token}`, and one 4 MiB `RANGE_CHUNK` window per
+    answer. It replaced the whole-file base64 `data:` url, and it replaced the plan to reuse
+    the companion's port: that token is shared with paired browsers and does not die with a
+    lock, so it cannot be the thing that gates decrypted bytes.
+
+    - **Nothing decrypted is written to a file.** The stream reads the vault row or the disk
+      file and writes socket bytes. A `Blob` or an object URL for decrypted vault bytes is the
+      same leak under another name: the webview's storage, cache and crash dumps sit outside
+      the one-directory wipe the vault's whole promise rests on.
+    - **The grant list is the scope, and it dies with the session.** The stream is born at
+      `create_vault` / `unlock` and is torn down at the top of `end_vault_session` — grants
+      cleared first, then the accept loop joined. `Cache-Control: no-store` and
+      `Pragma: no-cache` ride every answer; a wrong key, a wrong token, or a peer that is not
+      loopback answers 404; Lock closes the port, and a re-unlock draws a new key so the last
+      session's urls answer nothing. A handler, scheme or scope that outlives a lock is the
+      same leak wearing a different hat.
+    - **A `Content-Range` number describes the bytes this answer actually read.** A disk grant
+      re-stats its file per request and fills its window until it is whole; a link grant
+      forwards the exact window with `Accept-Encoding: identity`, because a gzip-decoded body
+      is not the bytes the window names.
+    - **No route answers a body whole.** A request with no usable `Range:` — a plain `GET` — is
+      answered with one window from the front (`clip_whole`), on the vault route, the disk route
+      and the link route alike, so the `206` always names the bytes that arrived; a `200` with no
+      `Content-Range` is only what the stream says when it has no bytes to name (an empty row, an
+      empty file). Two measured reasons: the player never asks for a whole body (item 55 — it
+      always sends `Range: bytes=0-`), and on this box a whole-body answer over this stream was
+      unreliable — of five `GET`s of a 6 400 549 B file, three never finished (item 66), while
+      every one-window answer finished in tens of milliseconds. The cause of the stalls was not
+      measured; the shape that does not stall is the one that shipped.
+    - **A link is granted only after the host has answered a range request**: `GET Range:
+      bytes=0-65535` has to come back `206` with a length. `Accept-Ranges` takes no part,
+      because `http::live_probe` and item 55 both measured hosts honouring ranges while
+      advertising nothing. A host that answers `200` is refused with the byte count the probe
+      measured and the alternative named ("store a copy instead"), because item 55 measured
+      this player leaving `currentTime` at 0 and `seekable` empty while it buffers what it
+      cannot range. The verdict and the delivery share one proxy-aware client, so they cannot
+      drift onto different transports.
+
+    `docs/TESTING.md` item 66 carries what was measured, and the codecs this box cannot make.
+
 ## 5. Testing
 
 ```powershell
@@ -1950,6 +1997,11 @@ Set-Location apps\desktop
   `npm run build` warning-free (svelte a11y warnings count). (`list_items` in
   `src-tauri/src/lib.rs` used to be the worked example of that allow; #76 stage S6
   deleted the function, the wire and the allow together.)
+- The session media stream binds `127.0.0.1` and nothing else (invariant 48). A build that
+  binds another address turns decrypted vault bytes into a network service, and no test catches
+  it as well as `tools\webview-range-probe.js` does: that probe reads the answers, requires
+  `Cache-Control: no-store` on each, requires the port to refuse connections after Lock, and
+  requires that no answer carries a body whole.
 - Commit style: small, milestone-scoped (`M0: …`, `M1: gelbooru ingestor …`).
 - Never commit vault material: `.gitignore` covers `flow.cfg`, vault dirs,
   `target/`, `node_modules/`, build logs under `tools/*.log`. Shape counts too: a

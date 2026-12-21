@@ -439,17 +439,29 @@ export type MediaFrame = {
   size: number;
 };
 export const getFrames = (itemId: string) => invoke<MediaFrame[]>("media_for_item", { itemId });
-/** One frame's bytes, asked for by the id `getFrames` handed out. `tooBig` is the
- * stored size when the bytes were not inlined (an oversized stored video); the
- * frame keeps its own kind rather than being quietly relabelled as a thumbnail. */
+/** One frame's bytes, asked for by the id `getFrames` handed out. A video is no
+ * longer inlined at all (#79): it answers with its header and `play`, a stream
+ * url on the app's own loopback media stream, and the player seeks it by range.
+ * `tooBig` past 96 MB is one warning line, not a refusal. `play: null` means the
+ * stream is not running (a vault that is open without it) and the viewer says so. */
 export type MediaFrameBytes = {
   kind: "full" | "video" | "thumb";
   mime: string;
   data: string | null;
   tooBig: number | null;
+  play: string | null;
 };
 export const getFrameBytes = (id: number) =>
   invoke<MediaFrameBytes | null>("media_frame_bytes", { id });
+/** #79: stream a video that only exists as a path on this machine (the item's
+ * own `file:///` source), without copying it into the vault. `null` = the item
+ * has no playable local file behind it. */
+export const diskPlayUrl = (itemId: string) =>
+  invoke<string | null>("disk_play_url", { itemId });
+/** #79: stream a linked video whose host **answered** a range request. Rejected
+ * with the reason when the host cannot be streamed (item 55: no ranges means no
+ * seeking) — the point is to say so, not to silently download it. */
+export const linkPlayUrl = (itemId: string) => invoke<string>("link_play_url", { itemId });
 export const updateItem = (
   id: string,
   title: string,

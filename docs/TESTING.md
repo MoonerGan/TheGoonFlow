@@ -3212,7 +3212,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | --- | --- |
           | `cargo test -p goon-core --lib` | exit `0` — **195 passed, 0 failed, 2 ignored** (188 before this card, and the 7 more are this card’s) |
           | `cargo check -p goon-core --all-targets` | exit `0` |
-          | `cargo test --workspace --all-targets` | exit `0` — **367 passed, 0 failed, 15 ignored** over 7 suites; item 64 recorded 360, and the 7 more are this card's |
+          | `cargo test --workspace --all-targets` | exit `0` — **367 passed, 0 failed, 15 ignored** over 7 suites, at this card's commit; item 64 recorded 360, and the 7 more are this card's. The same command at item 66's commit reports 379, and that is #79's tests, not a regression here |
           | `cargo clean -p goon-core -p goonflow-desktop` then `cargo clippy --workspace --all-targets` | exit `0` with **5** warnings, in `media.rs`, `companion.rs`, `video.rs` and `videothumb.rs` ×2 — the same five item 63 recorded, and none in a file this card changed. DEVELOPMENT §7's "clippy reports 0" is **not met at HEAD**, so this item does not claim it |
           | `tsc` / `vite build` / `svelte-check` | **not measured** — no file under `apps\desktop` changed; the card is Rust, schema and docs |
           | scale probe, `GOON_SCALE_ORDERS_ONLY=1` | exit `0`; its log names the eight sections it skipped |
@@ -3231,5 +3231,98 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           cheaper codec, not the numbers a SQLCipher vault shows. *A real library*: the fixture's ids,
           titles and tags are synthetic and its `bytes` are made-up numbers. The **HEVC / VP8 / AV1**
           rows and the *Firefox* half of #66 are unchanged from items 60 and 61.
+
+    66. **Does the app deliver its own video in windows? `tools\webview-range-probe.js`'s app
+        cases** (#79). Item 55 measured the player; this item measures the transport the app
+        built on the answer, in the shipping exe, in its own scratch folder: a loopback stream
+        bound to `127.0.0.1` on a port the OS picked, a 32-hex key per session, three routes
+        (`/vault/{id}`, `/disk/{token}`, `/link/{token}`), one 4 MiB window per answer. The
+        probe drives a `<video>` element - the type the Viewer uses - through CDP, and reads the
+        stream's own stderr lines back. `VERDICT: all cases OK`, exit `0`, measured 2026-12-21:
+
+        | round | what reached the player | what the stream served | the thing that had to be true |
+        | --- | --- | --- | --- |
+        | **a stored row** (180 s, 2 880 549 B) | `loadedmetadata`, `duration 180`, a jump to 144 s moved `currentTime` to 144 | 2 requests: `206 bytes 0-2880548/2880549`, then `206 bytes 2293760-2880548` - 3 467 338 B of a 2 880 549 B row, every answer inside one window | `media_frame_bytes` returned `data: null` and a `play` url: **the row's bytes no longer travel as one inline copy**, and the url carries no path |
+        | **a file that stays on disk** (400 s, 6 400 549 B) | `loadedmetadata`, `duration 400`, a jump to 320 s moved | 2 requests: `206 bytes 0-4194303` (one window, 4 MiB - **the file does not fit in it**), then `206 bytes 5111808-6400548` | the served file is untouched: same 6 400 549 B, same `mtimeMs`, and one file matching `probe-clip2*` in the scratch folder - **no copy was made to play it** |
+        | **a video link whose host answers `206`** | same fixture, same two windows, forwarded | 2 requests, the same two windows, forwarded from the mock host with `Accept-Encoding: identity` on every forwarded ask | the grant url carries neither the origin nor the port; the grant exists only because `probe_link` saw a `206` |
+        | **a video link whose host ignores `Range`** | refused before any grant | - | `link_play_url` said: `that host ignores range requests (it sent all 6400549 bytes for a 64 KiB ask), so this player cannot seek a file it would have to take whole — store a copy instead`. The byte count in the sentence is what this host sent, not a line written in advance |
+        | **Lock** | - | - | `ECONNREFUSED` on the port after Lock, the row hands out no `play` url while locked, and a re-unlock **drew a new key** on a new port; the old url answers nothing |
+
+        The three host cases of item 55 ran in the same process and reproduced their byte counts
+        exactly: `bytes=0-` answered `206` and a jump to 144 s asked `bytes=2293760-` for a
+        second `206` of 573 KB, 3 466 328 B served in total against a 2 880 044 B fixture, in the
+        advertising manner and in the silent one; the `no-range` manner took one `200` of
+        2 880 044 B and `currentTime` stayed 0 with `seekable` `[0, 0]`. What moves between runs
+        is the buffered wall-clock seconds of that last case — 78.1 s here, 73.7 s in the run
+        before it, 65.8 s in item 55 — which is how much arrived while the probe waited, not what
+        the server sent.
+
+        **The fixture, and what it is not.** This box has no video encoder, so the clip is written
+        from bytes: an `isom` MP4 whose one track is `sowt` PCM at 8 kHz. `goon-core`'s sniffer
+        reads the brand as `video/mp4`, so the vault holds a legal video row with no encoder
+        involved, and the element is a `<video>` (the probe's own tree check - `stco` lands on
+        `mdat`, `stsz` pays for every sample, every box size accounted for - reports `none`).
+        The container was chosen by asking the app's own webview what decodes: MP4 with `twos`,
+        `sowt` or `raw ` gave `loadedmetadata`, `duration 180` and a seek that moved; MP4 `ipcm`,
+        WebM `A_MS/8`, MKV `A_MS/8`, MKV `A_PCM/INT/LIT`, MKV `A_MS/ACM` with a `wfex` header and
+        AVI `01wb` all gave `error:4`. That comparison was a one-off script in the scratch folder,
+        not a tracked tool; what is tracked is that the container the probe ships decodes in the
+        shipping webview on every run.
+
+        **Why no route answers a body whole.** The first full run of this item's probe stopped at
+        the disk round: the stream had answered `200 … len=6400549` and the round never finished;
+        it was killed after 17 minutes with nothing more on the wire. Two scratch runs then asked
+        that answer on purpose, from outside the app, against the same 6 400 549 B file:
+
+        | ask, no `Range` header (a whole-body answer) | outcome |
+        | --- | --- |
+        | `GET` #1 | `200`, 6 400 549 B in 33 ms |
+        | `GET` #2 | cut at 30 000 ms after 458 752 B |
+        | `GET` #3 | cut at 30 000 ms after 1 966 080 B |
+        | `GET` #4 | `200`, 6 400 549 B in 47 ms |
+        | `GET` #5 | cut at 30 000 ms after 1 048 576 B |
+        | `HEAD` ×3 | two cut at 20 000 ms with 3 604 480 B and 589 824 B received; one answered `200` with `Content-Length: 6400549` and no body in 26 ms |
+
+        The same file's **windowed** asks answered every time: `bytes=100-199` in 34 ms, and after
+        the whole-body answer was removed from the transport, a fresh raw-socket sequence of 9
+        asks (100 B, 1 MiB, five 4 MiB windows, a `bytes=0-` open-ended ask, the tail window at
+        5 MiB, and a `HEAD`) finished in **24-54 ms each**, every one carrying a `Content-Range`
+        that matched the bytes that arrived, every connection closing. So the transport no longer
+        has a whole-body answer to make: `clip_whole` turns a plan with no window in it into one
+        window from the front on every route, and a `200` with no `Content-Range` is only what it
+        says for an empty row or an empty file. Pinned by `no_route_answers_a_body_whole`, and by
+        the vault, disk and link tests that used to expect a whole `200`. **The cause of the
+        stalls was not measured** - what is measured is that whole-body answers stalled and
+        window answers did not, on this box, in this build order.
+
+        Gates:
+
+        | check | result |
+        | --- | --- |
+        | `node tools\webview-range-probe.js` | exit `0` - `VERDICT: all cases OK`; the four app rounds above, 0 instances left after teardown |
+        | `cargo test -p goon-core --lib` | exit `0` - **196 passed, 0 failed, 2 ignored** |
+        | `cargo test --workspace --all-targets` | exit `0` - **379 passed, 0 failed, 15 ignored** over 7 suites (177 in the desktop lib, where the stream's tests live) |
+        | `cargo clippy --workspace --all-targets` | exit `0` with **4** warnings - `companion.rs`, `video.rs`, `videothumb.rs` ×2, all pre-existing. The `media.rs` one item 65 recorded is gone: its constant assertion became a `const` check, which is what clippy asked for. DEVELOPMENT §7's "clippy reports 0" is **still not met at HEAD**, and this item does not claim it |
+        | `tsc --noEmit` / `vite build` / `svelte-check --threshold warning` | exit `0` / `0` / `0` errors and 0 warnings |
+        | `node --check tools\webview-range-probe.js` | exit `0` |
+        | `node tools\char-audit.js` | **CLEAN, 142 files** |
+        | `node tools\plan-refs.js` | exit `1` - **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**, the same four numbers item 65 recorded, so nothing this card wrote moved a plan pointer; no file under `docs\plan` was edited |
+
+        **Not measured, and said rather than assumed.** *A real codec*: no H.264, HEVC, VP8, VP9
+        or AV1 row was played, because this box cannot encode one - the probe measures byte
+        delivery and seeking, not a decoder. *The Viewer component itself*: the probe opens a
+        `<video>` element directly, so the component's own state machine was not walked - not its
+        note buttons, not the cache readout that now counts stills only, not the grant it drops
+        when the cache is wiped under it (Lock, Nuke, panic-hide). *Why a whole-body answer stalls*:
+        not measured. *Whether WebView2 keeps any window on disk*: the answers carry
+        `Cache-Control: no-store` and `Pragma: no-cache`, which is what this app controls; the
+        browser's own cache files were not examined, so the vault's "one directory to shred"
+        promise is asserted for the app's writes and **not** for the webview's. *A real remote
+        host*: the mock answers `206`, and the live hosts this card could reach answer
+        `403` / `cf-mitigated: challenge`, so a link grant against a real site stays **not
+        measured** (item 64's rule34/e621 finding is unchanged). *Concurrency*: one player, one
+        window at a time; many simultaneous windows, and what a slow reader costs the vault, were
+        not measured. *A locked vault mid-round*: Lock and re-unlock were measured before and
+        after a round, never during one. *Firefox*: the browser half of #66 is a different card.
 
 ## 4. House rules that prevent whole classes of damage

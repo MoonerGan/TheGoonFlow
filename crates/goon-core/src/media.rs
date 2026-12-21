@@ -771,6 +771,27 @@ pub fn frames_for(conn: &Connection, item_id: &str) -> Vec<MediaMeta> {
     out
 }
 
+/// One frame's metadata without its bytes: what `length(data)` says, not what
+/// the BLOB costs. #79 asks this before deciding to hand the row to the local
+/// media stream instead of inlining it — the old `media_frame_bytes` read the
+/// whole BLOB just to learn it was over `INLINE_MAX` and then refuse it, which
+/// for a 512 MB row is the worst possible way to print a warning.
+pub fn meta_by_id(conn: &Connection, id: i64) -> Option<MediaMeta> {
+    conn.query_row(
+        "SELECT id, kind, mime, IFNULL(length(data), 0) FROM media WHERE id = ?1",
+        params![id],
+        |r| {
+            Ok(MediaMeta {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                mime: r.get(2)?,
+                size: r.get(3)?,
+            })
+        },
+    )
+    .ok()
+}
+
 /// One frame's bytes, by the id [`frames_for`] handed out (#62). No item_id
 /// argument on purpose: media.id is unique across the vault and the caller has
 /// already proven the item lives in this one.
@@ -1623,6 +1644,32 @@ mod tests {
         (frames[0].id, body)
     }
 
+    /// #79's cheap question: the viewer asks a video row's size and mime before it
+    /// decides anything, and the old path read the whole BLOB to learn them (and
+    /// then refused the row it had just copied). This pins that `meta_by_id`
+    /// answers from the row header - the same numbers the range read carries -
+    /// without a window at all, and misses cleanly on an id that is not there.
+    #[test]
+    fn meta_by_id_answers_the_row_header_without_the_bytes() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        let (id, body) = video_row(&conn, "r1m", 9_000);
+
+        let meta = meta_by_id(&conn, id).expect("the row header is there");
+        assert_eq!(meta.kind, "video");
+        assert_eq!(meta.mime, "video/mp4");
+        assert_eq!(meta.size, 9_000, "the size the range read agrees with");
+        let range = bytes_range(&conn, id, 0, 0).expect("the same row, by window");
+        assert_eq!(meta.size as u64, range.total, "no two answers disagree");
+        assert_eq!(meta.mime, range.mime);
+        assert_eq!(body.len(), 9_000);
+
+        assert!(
+            meta_by_id(&conn, 999_999).is_none(),
+            "the same miss bytes_range reports for an absent row"
+        );
+    }
+
     /// #79 step 1, the read that range-served playback stands on. The window has to
     /// come back exactly, a window near the end has to be **short rather than
     /// padded**, and the whole-file case has to agree with the whole-file read that
@@ -1824,7 +1871,9 @@ mod tests {
             MAX_MEDIA_BYTES / (1024 * 1024),
             RANGE_ADDRESS_LIMIT / (1024 * 1024),
         );
-        assert!(
+        // A const check, not a runtime one: these two are constants, so clippy would
+        // rather the compiler answer it (and the guard is the same either way).
+        const _: () = assert!(
             RANGE_CHUNK < RANGE_ADDRESS_LIMIT,
             "one window has to fit inside the addressable range on its own"
         );
