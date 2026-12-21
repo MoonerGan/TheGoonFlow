@@ -2199,9 +2199,18 @@ fn suggest_costs(conn: &Connection) -> rusqlite::Result<()> {
                 s = if runs == 1 { "" } else { "s" },
                 label = label,
             );
-            if label == "empty box" {
+            {
+                // #100: the plan and the family count are printed for **both** bases, not only
+                // the empty box. The number the card quotes (9.9 s) is the dense base's read, and
+                // a reader of the log should be able to see the plan behind it rather than infer
+                // one from a timing.
                 let read = db::tag_read(Scope::Media, &base, Some(prefix), 12);
-                explain_shape(conn, prefix, &read.sql, &read.params);
+                explain_shape(
+                    conn,
+                    &format!("{prefix} on {label}"),
+                    &read.sql,
+                    &read.params,
+                );
                 // How many families the typed prefix reaches, counted with the **same**
                 // pattern the read builds, and how many of them the cap lets it rank. The
                 // cost of a keystroke is proportional to the second number, so a reader of
@@ -2217,17 +2226,59 @@ fn suggest_costs(conn: &Connection) -> rusqlite::Result<()> {
                     .expect("family count");
                 if prefix.contains(':') {
                     println!(
-                        "  {prefix:<22} reaches {reached} distinct folds; the colon arm groups by \
-                         spelling, so no family cap applies"
+                        "  {prefix:<22} reaches {reached} distinct folds on {label}; the colon arm \
+                         groups by spelling, so no family cap applies"
                     );
                 } else {
                     println!(
-                        "  {prefix:<22} reaches {reached} fold families; the cap ranks the first {}",
+                        "  {prefix:<22} reaches {reached} fold families on {label}; the cap ranks \
+                         the first {}",
                         reached.min(db::SUGGEST_FAMILY_CAP)
                     );
                 }
             }
         }
+    }
+    // #100's first shape: the box holds nothing but `-`. The parser lets that token through
+    // (`completable`) and its value comes out **empty**, so this is the read the app really
+    // makes — `suggest` hands `tags_matching_prefix` the token's value, and `tag_read` drops an
+    // empty prefix. No `LIKE` belongs in the statement then, so it groups the whole result to
+    // choose its twelve: that is #89's "every candidate on offer", priced.
+    println!("  the lone -               rows       p50   slowest   on");
+    for (label, base) in [
+        ("empty box", query::Plan::default()),
+        (
+            "big_breasts",
+            query::parse("big_breasts", Scope::Media)
+                .expect("fixture query")
+                .plan(),
+        ),
+    ] {
+        let rows = db::tags_matching_prefix(conn, Scope::Media, &base, "", 12)?;
+        let started = Instant::now();
+        std::hint::black_box(
+            db::tags_matching_prefix(conn, Scope::Media, &base, "", 12).expect("lone dash read"),
+        );
+        let single = started.elapsed().as_millis();
+        let (fast, slow, runs) = if single < SLOW_RUN_MS {
+            let c = timed_n(REPS, || {
+                db::tags_matching_prefix(conn, Scope::Media, &base, "", 12).expect("lone dash read")
+            });
+            (c.0, c.1, REPS)
+        } else {
+            (single, single, 1)
+        };
+        println!(
+            "  {:<22} {:>5} {:>8} ms {:>8} ms   {label}  {runs} run{s}",
+            "- (empty value)",
+            rows.len(),
+            fast,
+            slow,
+            s = if runs == 1 { "" } else { "s" },
+            label = label,
+        );
+        let read = db::tag_read(Scope::Media, &base, Some(""), 12);
+        explain_shape(conn, &format!("- on {label}"), &read.sql, &read.params);
     }
     // What every keystroke used to pay for before it filtered anything: the same
     // statement with no prefix, which groups the whole result to choose its twelve. Both

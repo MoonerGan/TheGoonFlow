@@ -2901,7 +2901,9 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           keystroke, so cost is part of the answer. Every line is p50 / slowest of the runs it
           names, on the 100 000-item fixture (930 162 tag links, 20 012 tag words) in plaintext
           SQLite — the floor item 42 carries. Shipped shape: `tools/filter-scale-20261221f.log`;
-          the same read **without** the family cap: `tools/filter-scale-20261221e.log`.
+          the same read **without** the family cap: `tools/filter-scale-20261221e.log`; the re-run
+          for **#100**, which times the lone `-` as its own line and prints `EXPLAIN QUERY PLAN` for
+          **both** bases instead of only the empty box: `tools/filter-scale-20261221g.log`.
 
           | typed in the box | on top of | families the prefix reaches | families ranked | rows | p50 | slowest |
           | --- | --- | --- | --- | --- | --- | --- |
@@ -2913,6 +2915,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | `fem` | empty box | 1 | 1 | 1 | 178 ms | 178 ms (5 runs) |
           | `big` | empty box | 1 | 1 | 1 | 177 ms | 180 ms (5 runs) |
           | nothing typed — the pool the old code read every keystroke | empty box | all | — | 12 | 4 859 ms | 4 882 ms (5 runs) |
+          | `-` — every candidate on offer (#89), an empty value so no `LIKE` is built | empty box | all | — | 12 | 4 952 ms | 4 968 ms (5 runs) |
           | `zzz` | `big_breasts` | 0 | 0 | 0 | 2 ms | 2 ms (5 runs) |
           | `fixture_tag_00012` | `big_breasts` | 1 | 1 | 1 | 102 ms | 102 ms (5 runs) |
           | `fixture_tag_0000` | `big_breasts` | 10 | 10 | 10 | 546 ms | 551 ms (5 runs) |
@@ -2921,10 +2924,16 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | `fem` | `big_breasts` | 1 | 1 | 1 | 377 ms | 379 ms (5 runs) |
           | `big` | `big_breasts` | 1 | 1 | 1 | 377 ms | 379 ms (5 runs) |
           | nothing typed — the pool the old code read every keystroke | `big_breasts` | all | — | 12 | 1 369 ms | 1 377 ms (5 runs) |
+          | `-` — the same statement, no `LIKE`, on the dense base | `big_breasts` | all | — | 12 | 1 336 ms | 1 364 ms (5 runs) |
 
           Three points on the same dense base, all measured, say a keystroke costs what it counts:
           **10** families 546 ms, **200** families 9 897 ms, uncapped **10 000** families 497 s —
-          about 50 ms a family, which is where the cliff is and why the cap sits at 200. The pre-cap
+          about 50 ms a family, which is where the cliff is and why the cap sits at 200. That
+          50 ms is the **dense base's** rate, not a constant: the same capped read ranks the same
+          **200** families in **44 ms** on an empty box, and reaches 10 families in **6 ms** against
+          **546 ms** on the dense base — 220× apart at the same cap and the same twelve rows. So the
+          cap bounds the **count** a keystroke considers, never the time it spends, which is what
+          #100's budget option is about. The pre-cap
           log names its columns p50 and p95 but carries no run-count column, so only its p50 is
           quoted: `fixture_tag_0` on `big_breasts` **497 s**, on an empty box **2 188 ms**, against
           **43 ms** capped.
@@ -2936,11 +2945,21 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           **1 369 ms**; the new one costs **377 ms** for a word and **102 ms** for one exact tag.
           The one case that got **worse** is named, not hidden: a prefix broader than the cap on a
           dense base costs **9.9 s** for one keystroke where the old read cost **1.4 s** on that
-          base. And a lone `-`, which asks for every candidate on offer (#89), reaches that same
-          statement with **no `LIKE` in it** — the parser makes the value empty — so it pays the pool
-          line above: **4 859 ms** on an empty box. That last one is measured in the probe, not in a
-          live page at 100k items; the probe vault holds 903 rows. Both numbers go to one cost card, **#100**,
-          rather than being quietly accepted here.
+          base (`9 731 ms` for its one run in `20261221g.log`, against `9 897 ms` in `20261221f.log`,
+          so the shape reproduces between runs). A lone `-`, which asks for every candidate on offer
+          (#89), reaches that same statement with **no `LIKE` in it** — the parser makes the token's
+          value empty — so it is the pool line above, and it is now timed as its own line instead of
+          inferred from it: **4 952 ms** against the pool's **5 027 ms** on an empty box, **1 336 ms**
+          against **1 344 ms** on the dense base. What the inference could not see is named rather
+          than smoothed over: the dash is **cheaper** on the dense base than on an empty box, and its
+          two printed plans are not the same plan — the empty-box line says `SCAN t`, the dense-base
+          line drives from `sqlite_autoindex_items_1` and prints no `SCAN t`. The pool read's plan is
+          printed for the empty box only, so those are one statement's two shapes, not two
+          statements compared, and why the planner picks either is not measured here. Both shapes go
+          to one cost card, **#100**, rather than being quietly accepted here; that card quotes
+          **4 859 ms** for the dash, which is the pool line's number, so the dash's own timing is now
+          in the log. Measured in the probe, not in a live page at 100k items — the probe vault holds
+          903 rows.
         - **Gates.** `cargo fmt --all` exit `0`. `cargo test --workspace --all-targets` exit `0` —
           **353 passed, 0 failed, 15 ignored** (goon-core 188 + 2 ignored, desktop 159 + 13 ignored,
           vault 4, locator 2). `cargo test -p goon-core --lib` exit `0` — 188 passed, 0 failed,
