@@ -831,7 +831,8 @@ tools/
 
 24. **A message about something that just happened is a toast; only state stays in
     the panel (#62 and #38, 2026-11-15 review; the line and its click are #88,
-    2026-12-20).** The two bugs the report named were
+    2026-12-20; the rework — one action, words that carry the warning — is #88
+    again on 2026-12-21, measured in TESTING item 64).** The two bugs the report named were
     one structural mistake: a sentence sharing layout space with the thing it
     described. In the viewer the frame note was a flex sibling of the picture, so a
     stage showing a 6000 px frame spent its right third on the words "this build has
@@ -850,7 +851,18 @@ tools/
         (`bulk store: stopped`, never `stored 1 — stopped after 1 of 2 …`), and the long
         text goes in `detail`, which is on screen only while that line is clicked. A
         detail is never appended to another run's detail: two runs of one kind answer
-        separately, because the second run's numbers are not the first one's.
+        separately, because the second run's numbers are not the first one's. And the
+        shortened word never claims a clean finish it did not earn (#88's kick-back,
+        2026-12-21: `bulk store: done` on screen for a run that refused six of nine,
+        with only the border colour saying otherwise): a report shortened under a `warn`
+        tone reads `done, with a warning`, and a view holding typed counts makes them
+        the line (`bulk store: 1 stored, 1 refused, …`), the full sentence behind the
+        click. The colour then decorates words that already say it.
+      * **the answer modal holds one action, and its label is the action.** #88's other
+        kick-back: *Dismiss* and *Close* were two buttons and nothing on screen said how
+        they differed. Closing returns the toast to the stack and it leaves on its own;
+        dismissal was never a choice the user needed. Backdrop and Escape close, as with
+        every modal.
       * **the activity strip keeps unfinished work only.** A finished job is not a row
         that lingers and then expires; it is one answer in the stack. A view whose own
         command returns the run's sentence prints that answer and claims the job with

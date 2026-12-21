@@ -3060,4 +3060,69 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           no case, and no claim. The **HEVC / VP8 / AV1** rows and the *Firefox* half of #66 are
           unchanged from items 60 and 61.
 
+    64. **A finished run answers in words, and one action closes it** (#88 rework).
+        Measured 2026-12-21. The kick-back named two defects on screen: the answer modal
+        held *Dismiss* and *Close* — two buttons and nothing on screen said how they
+        differed — and a finished run that refused six of nine answered
+        `bulk store: done`, with only the toast's border colour saying anything went
+        wrong. Both are fixed and measured live, and the round found a third door to the
+        same complaint.
+        - **What the screen does now.** The modal holds one action, *Close*: closing
+          returns the toast to the stack and it still leaves on its own; backdrop and
+          Escape close, as with every modal — dismissal was never a choice the user
+          needed. A shortened report under a `warn` tone reads `done, with a warning`,
+          never a bare `done` (`answerLine` takes the tone through `runAnswer`). A
+          finished *Store selected* run answers with its typed counts (`storeAnswerLine`)
+          and the report's own sentence leads the detail behind the click; a stopped run
+          keeps the `bulk store: stopped` line and the ledger's sentence **byte for byte**
+          where the tracked report pins them. Detail lines are deduped where they are
+          made (`runAnswer`, and the strip's announce): the modal keys its list by the
+          line itself, so the same line twice is a duplicate key, and the render dies with
+          the toast hidden and nothing open — that is exactly what this round's case 1
+          measured before the dedupe existed (clicking the answer made it vanish and
+          opened no modal). And a job **already finished when the session first sees the
+          ledger is history, not news**: the backend keeps finished rows, so after a
+          reload the strip announced an old finished store run as if it had just ended —
+          bare `bulk store: done`, the kick-back's complaint through the reload door, read
+          off the screen this round before the fix. `docs/DEVELOPMENT.md` invariant 24
+          carries the one-action rule and the words-carry-the-warning rule.
+        - **The live measurement.** `bulk-store-probe` gained **case 3**: a fixture fixed
+          at three rows — one vaulted by case 1, one still fetchable, one tracked path
+          with no file behind it — so every count prints as a digit where the examination
+          case prints `N`. Every row is what the screen was read holding; the report is
+          tracked at `docs/probes/bulk-store-probe.md`.
+          | what the screen said | the reading |
+          | --- | --- |
+          | the finished refused run's line | `bulk store: 1 stored, 1 refused, 1 already, 1 with a note`, compared byte for byte, clickable for its detail |
+          | behind that click | the ledger's own sentence first, then the refused row in the store path's own words (`… a local path that is not a file … — nothing to copy …`) and the stored row's thumbnail note |
+          | the answer modal's actions | exactly `Close` — one button, its label is the action |
+          | the stack before the next press, after the page reloaded with the finished row still in the ledger | no bulk store answer — re-reading a finished row is not an event |
+          Case 1's stopped answer passes every check byte for byte, and `filter-ui-probe`'s
+          tracked report changed in exactly one line: the modal's actions read `Close`
+          where the record had `Dismiss`, `Close`.
+        - **Gates.**
+
+          | check | result |
+          | --- | --- |
+          | `tsc --noEmit` | exit `0` |
+          | `vite build` | exit `0` |
+          | `svelte-check --threshold warning` | **0 errors, 0 warnings** |
+          | `cargo build -p goonflow-desktop` | exit `0` — the exe re-embeds the new bundle, which the probes insist on |
+          | `cargo test --workspace --all-targets` | exit `0` — **360 passed, 0 failed, 15 ignored**, the same totals item 63 recorded; no `.rs` file changed, so this is confirmation, not new coverage |
+          | `bulk-store-probe --write-report` | exit `0` — **all cases OK**; 24 checks, five of them case 3's |
+          | `bulk-store-probe` (plain) | exit `0` — byte-identical to the tracked report |
+          | `filter-ui-probe --write-report`, then plain | both exit `0`; the tracked report's only diff is the `actions:` line, and the plain pass is byte-identical to it |
+          | `node tools\char-audit.js` | **CLEAN, 142 files** |
+          | `node tools\probe-guard-check.js` | **6/6 OK** |
+          | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 16 name-in-range, 114 failed, 209 not measured**, byte-identical to item 63's run; no file under `docs/plan` was edited |
+        - **Not measured, and why.** *The operator's six-of-nine itself*: the fixture is
+          three rows — the same shape at a smaller scale — and the digits are the
+          fixture's, not a sample. *A clip run that finished with a warning*: the clip
+          answer path was left untouched and no live case here prints that line. *A
+          strip-announced run under a warning*: the strip has no tone signal, and while
+          bulk store always answers from its own view, the warn rule for kinds the strip
+          does announce is untested. *The collapsed answers behind native file dialogs*
+          (bookmarks, imports): not automatable here. The **HEVC / VP8 / AV1** rows and
+          the *Firefox* half of #66 are unchanged from items 60 and 61.
+
 ## 4. House rules that prevent whole classes of damage

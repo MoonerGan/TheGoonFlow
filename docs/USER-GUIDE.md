@@ -337,7 +337,9 @@ proxy if you set one).
   build cannot decode, "cookie forgotten", "merged into …", a scrub report —
   appears as a toast in the bottom-right corner and disappears by itself; it never
   sits on top of the picture it describes or between the buttons it belongs to.
-  What stays written in the panel is **state**, which has to be readable later: a
+  A toast with more behind it opens that detail when you click it; the list holds
+  one button — *Close* — and closing it brings the toast back, still leaving on
+  its own. What stays written in the panel is **state**, which has to be readable later: a
   site being switched off, the panic key not being armed, a cookie's verdict, a
   value the form refuses. Locking the vault clears the toasts along with the
   decrypted media cache.

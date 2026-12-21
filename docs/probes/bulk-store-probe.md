@@ -32,8 +32,11 @@ that ran the probe.
 | after-stop | `stopping...` | disabled | label=`bulk store: stopping...` note=`stopping...` naming the item it is on Stop button | no answer in the stack |
 | after-run | `Store` | enabled | nothing about this job | toast `bulk store: stopped` |
 | after-answer-gone | `Store` | enabled | nothing about this job | no answer in the stack |
-| exam-before | `Store` | enabled | nothing about this job | toast `bulk store: stopped` |
-| exam-during | `Examining...` | disabled | label=`bulk store N/N` note=`examining the selection first` no current item Stop button | toast `bulk store: stopped` |
+| done-before | `Store` | enabled | nothing about this job | no answer in the stack |
+| done-during | `Storing...` | disabled | nothing about this job | no answer in the stack |
+| done-armed | `Store` | enabled | nothing about this job | toast `bulk store: 1 stored, 1 refused, 1 already, 1 with a note` |
+| exam-before | `Store` | enabled | nothing about this job | no answer in the stack |
+| exam-during | `Examining...` | disabled | label=`bulk store N/N` note=`examining the selection first` no current item Stop button | no answer in the stack |
 | exam-armed | `Store` | enabled | nothing about this job | toast `bulk store: stopped` |
 
 ## What the backend said
@@ -58,12 +61,39 @@ that ran the probe.
   the button on screen reads `Store` and is enabled. The gap between those
   two is the point: the ledger keeps its history, the control no longer reads a finished row as work,
   and the user was not left staring at a finished job's numbers.
-- fixture host (this process's own server, 127.0.0.1 only): it was asked for
-  `/slow.mp4` exactly once yes; the body had started and had not
+- fixture host (this process's own server, 127.0.0.1 only): by the end of case 1 it was
+  asked for `/slow.mp4` exactly once yes (case 3 fetches it again,
+  whole); the body had started and had not
   finished when Stop landed yes; the client hung up before
   the body ended yes. So an item really was in flight to stop. Piece counts
   are deliberately not printed: how many pieces fit between two samples is a timing question,
   and a tracked report cannot be a timing question.
+
+## Case 3: a finished run that refused part of the selection answers in words (#88)
+
+- fixture: a third tracked path added through `import_video_files`, pointed at a file that
+  was never written — the same shape case 2 seeds at scale. The finished batch is then one
+  row already stored in case 1, one row still fetchable, and one row that cannot be fetched.
+  The match set came from `search_item_ids` (`3` ids) and *Select all* in the page
+  read `3 selected`. Every count this case prints is fixed by that fixture, not by when a
+  sample was taken, so it prints digits where the examination case prints `N`.
+- what the screen said when the run finished: the line `bulk store: 1 stored, 1 refused, 1 already, 1 with a note`, clickable for its
+  detail yes. The words carry the counts: the kick-back was a bare `done` for
+  a run that refused part of the selection, with only the toast's border colour saying so.
+- the run's own sentence, verbatim, is the detail's first line (yes):
+  `stored 1, skipped 2: 1 already in vault, 1 refused (folder / local path 1) (1 to store of 3 selected); 1 is in the vault with no tile (see details)`
+- what that click holds for the row that could not be stored, item titles dropped:
+  `the video source is a local path that is not a file (<scratch>/media/probe-bulk-gone.mp4) — nothing to copy; if the file moved, + Video tracks where it is now`
+  `stored, but no first-frame thumbnail — Windows gave no frame for these bytes`
+- the answer modal on screen holds exactly one action (yes):
+  `Close`. #88's kick-back: *Dismiss* and *Close* were two buttons
+  and nothing said how they differed; a toast leaves on its own either way, so reading
+  the detail only ever needs to close.
+- the page then reloaded (case 2's seed) while the ledger still held this run, and the
+  stack before the next press held no bulk store answer yes: a
+  finished row re-read after a reload is history, not news, and the strip says nothing
+  about it; before this round's fix this same reading held a resurrected bare
+  `bulk store: done`.
 
 ## Case 2: the examination is a job, and Stop reaches it
 
@@ -72,14 +102,14 @@ that ran the probe.
   vault (D13), so these are rows the operator already has: a clip whose file is not there. Every
   one of them classifies as a named refusal, so nothing in the selection is fetchable and the
   pass exists here to be seen and stopped, not to pull bytes. The match set came from
-  `search_item_ids` (4002 ids) and *Select all* in the page read `4002 selected`.
+  `search_item_ids` (4003 ids) and *Select all* in the page read `4003 selected`.
 - the `exam-*` rows above are the same three moments as case 1, taken while the pass was still
   classifying. Before the press the button was armed; during it it read `Examining...`
   and was disabled; after it re-armed to `Store`. The label named the phase, so
   it never claimed bytes during a pass that had asked for none.
 - mid-pass, the strip held a live row for the examination - note `examining the selection first`, Stop button
   yes - and the ledger carried a real denominator: `done/total` written as
-  `N/N` (its total was the 4002-row match set, so the fraction is the pass, not a guess).
+  `N/N` (its total was the 4003-row match set, so the fraction is the pass, not a guess).
   That denominator is published by the run's own row, which is what closed the window where a
   press did nothing visible for the length of the pass and offered no Stop at all.
 - Stop pressed during the examination, and what the app said: `stopped while examining the selection (N of N selected were examined, and that part is not the selection's answer) — nothing was fetched, N not examined`
@@ -90,8 +120,8 @@ that ran the probe.
   says `bulk store: stopped`, and the detail under it starts with this sentence verbatim and then
   0 distinct row(s) the pass left with a note.
   The ledger row says cancelled yes, finished yes.
-- the fixture host was asked nothing during this case: its request counter read 2
-  at the press and 2 after the run finished, so "nothing was fetched" is measured
+- the fixture host was asked nothing during this case: its request counter read 3
+  at the press and 3 after the run finished, so "nothing was fetched" is measured
   on the socket rather than read out of the sentence that says it.
 
 ## Verdict
@@ -104,16 +134,21 @@ that ran the probe.
 - ok   stopped run keeps what it stored and names the boundary: stored 1 — stopped after 1 of 2 to store; 1 not attempted (2 selected); 1 is in the vault with no tile (see details)
 - ok   the run answered with one line, and its sentence is behind that click: line "bulk store: stopped", clickable=true, its detail's first line is the ledger's own sentence=true
 - ok   the stored item with nothing to draw is named in the answer, in the store path's own words: its click holds ["stored, but no first-frame thumbnail — Windows gave no frame for these bytes"] next to the run's sentence
-- ok   re-armed with the run answered once and the strip done with it: Store / disabled=false / no finished row left on the strip / one answer in the stack, not two: [{"label":"2 tracked, 0 skipped","clickable":false},{"label":"bulk store: stopped","clickable":true}]
+- ok   re-armed with the run answered once and the strip done with it: Store / disabled=false / no finished row left on the strip / one answer in the stack, not two: [{"label":"bulk store: stopped","clickable":true}]
 - ok   still armed after the answer left the screen, and the ledger still holds the run: Store / disabled=false / the answer left by itself / ledger row cancelled=true finished=true
 - ok   the old rule still calls that held row busy, and the button does not: old rule on the held row: busy=true / button Store, disabled=false
-- ok   the label never read a finished row as busy: readings after the press: during=Storing…, after-stop=stopping…, after-run=Store, after-answer-gone=Store, exam-before=Store, exam-during=Examining…, exam-armed=Store
+- ok   the label never read a finished row as busy: readings after the press: during=Storing…, after-stop=stopping…, after-run=Store, after-answer-gone=Store, done-before=Store, done-during=Storing…, done-armed=Store, exam-before=Store, exam-during=Examining…, exam-armed=Store
+- ok   a finished run that refused part of the selection names it in words, not only in colour: the line on screen is "bulk store: 1 stored, 1 refused, 1 already, 1 with a note" (fixture: 1 stored, 1 refused, 1 already, 1 noted)
+- ok   the finished run's line still holds the ledger's own sentence behind its click: its detail's first line is the ledger's own sentence=true
+- ok   the refused row is named behind the click in the store path's own words: its click holds ["the video source is a local path that is not a file (C:/Users/Admin/AppData/Local/Temp/goon-bulk-store-probe/media/probe-bulk-gone.mp4) — nothing to copy; if the file moved, + Video tracks where it is now","stored, but no first-frame thumbnail — Windows gave no frame for these bytes"]
+- ok   the answer modal offers one action, and its label is the action: actions on screen: ["Close"]
+- ok   a reload does not announce a finished run as news: the stack before the examination press held null
 - ok   the examination reached the strip with a real counter and a reachable Stop: strip note "examining the selection first", Stop=true, ledger N/N against a match set of N
 - ok   the button named the examination instead of claiming bytes: Examining… / disabled=true
 - ok   a Stop inside the examination stopped the run there: ledger cancelled=true finished=true
 - ok   the stopped examination says the selection was not fully examined: stopped while examining the selection (N of N selected were examined, and that part is not the selection's answer) — nothing was fetched, N not examined
 - ok   nothing was fetched for a selection the pass had not finished: the sentence says nothing was fetched, and the fixture host's own request counter did not move during this case: N at the press, N now
 - ok   the examination answered with one line and its sentence behind it: Store / disabled=false / line "bulk store: stopped" / its detail's first line is the ledger's own sentence=true
-- ok   no reading claimed "Storing..." while the run was still only classifying: every "Storing..." reading has a fetch-phase job behind it: before=Store, during=Storing…, after-stop=stopping…, after-run=Store, after-answer-gone=Store, exam-before=Store, exam-during=Examining…, exam-armed=Store
+- ok   no reading claimed "Storing..." while the run was still only classifying: every "Storing..." reading has a fetch-phase job behind it: before=Store, during=Storing…, after-stop=stopping…, after-run=Store, after-answer-gone=Store, done-before=Store, done-during=Storing…, done-armed=Store, exam-before=Store, exam-during=Examining…, exam-armed=Store
 
 VERDICT: all cases OK

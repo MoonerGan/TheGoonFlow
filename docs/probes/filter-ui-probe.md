@@ -1055,7 +1055,7 @@ Those are in the console output; they cannot be compared across machines.
 - chips: `size>100mb`
 - toast modal: `measuring: done`
   - `N stored, N on disk, N links measured — refused: N folder, N no container — extension tags: N named by url, N by mime, N by path, N nothing to ask — N s — N stored, N disk, N links, N tags`
-  - actions: `Dismiss`, `Close`
+  - actions: `Close`
 - focus held by the box: true
 - paging: none
 - paging hint: none
