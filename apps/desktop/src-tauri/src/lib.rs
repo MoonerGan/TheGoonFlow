@@ -1533,6 +1533,18 @@ fn search_item_ids(
     goon_core::db::search_item_ids(&opened.conn, scope, &plan).map_err(err)
 }
 
+/// What `filter_suggest` answers: the candidates, and whether the box is **typing** a
+/// token the grammar can read at all. The second half is what the form needs in order to
+/// say "nothing starts with that" truthfully — an empty list on its own cannot tell "no
+/// such word in this vault" from "the box does not parse yet, or has nothing under the
+/// caret", and only the first of those deserves a sentence (#95).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SuggestAnswer {
+    rows: Vec<goon_core::db::Suggestion>,
+    typing: bool,
+}
+
 /// The typed autocomplete: candidates for the half-typed last token, each with
 /// the count it would produce **on top of the query already typed** (plan §5).
 /// No candidates at all is a normal answer, not an error: see
@@ -1543,14 +1555,21 @@ fn filter_suggest(
     view: String,
     text: String,
     limit: Option<i64>,
-) -> Result<Vec<goon_core::db::Suggestion>, String> {
+) -> Result<SuggestAnswer, String> {
     let scope = goon_core::query::Scope::parse_wire(&view).map_err(|e| e.message)?;
     let Some(ctx) = goon_core::query::parse_suggestion(&text, scope) else {
-        return Ok(Vec::new());
+        return Ok(SuggestAnswer {
+            rows: Vec::new(),
+            typing: false,
+        });
     };
     let inner = state.inner.lock().unwrap();
     let opened = inner.opened.as_ref().ok_or("vault is locked")?;
-    goon_core::db::suggest(&opened.conn, scope, &ctx, limit.unwrap_or(12)).map_err(err)
+    Ok(SuggestAnswer {
+        rows: goon_core::db::suggest(&opened.conn, scope, &ctx, limit.unwrap_or(12))
+            .map_err(err)?,
+        typing: true,
+    })
 }
 
 #[tauri::command]

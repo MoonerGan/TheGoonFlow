@@ -102,6 +102,18 @@ fn main() -> Result<(), String> {
     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     println!("build: {build_ms} ms, db {} MiB\n", bytes / 1_048_576);
 
+    // A run that asks for one section skipped the others, and it has to say so in its own log:
+    // a #95-only re-run must not read as a full scale record.
+    if std::env::var("GOON_SCALE_SUGGEST_ONLY").is_ok() {
+        suggest_costs(&conn).map_err(|e| format!("the typed prefix read: {e}"))?;
+        println!("\nNOT MEASURED in this run: the grid page and its paired total, the typed");
+        println!("orders, paging, the cardinality crossover, the predicate shapes and the shape");
+        println!("choice — GOON_SCALE_SUGGEST_ONLY asked for the #95 keystroke read only.");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
+
     // Every number below comes out of stage S3's own functions, not out of a
     // copy of their SQL: a probe that rebuilt the statements by hand would be
     // timing something that never runs in production. `search_items` is the one
@@ -158,6 +170,10 @@ fn main() -> Result<(), String> {
     // #90: the order is now a term in the box, so a typed order is part of what the grid
     // pays for. Read-only, and before `paging`, which ends by deleting rows.
     sort_costs(&conn).map_err(|e| format!("typed orders: {e}"))?;
+
+    // #95: what one keystroke of the query box pays for now that the typed prefix runs
+    // inside the SQL. Read-only, so it sits with the other read-only sections.
+    suggest_costs(&conn).map_err(|e| format!("the typed prefix read: {e}"))?;
 
     // Last of the read-only sections, because it ends by deleting rows: decision 10
     // (plan §9), measured instead of argued.
@@ -1895,12 +1911,175 @@ fn full_plan(conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> S
         .join(" / ")
 }
 
+/// #95: the typed prefix moved **inside** the SQL, because the old suggester took the
+/// twelve most common tags and filtered the typing through them in memory — so a tag
+/// outside those twelve could never be offered, however exactly it was typed. The
+/// keystroke is what pays for the fix, so both forms are timed here and SQLite's plan for
+/// the shipping statement is printed rather than inferred. `db::tag_read` is the builder
+/// production prepares, not a copy of it, which is what makes the plan lines honest.
+fn suggest_costs(conn: &Connection) -> rusqlite::Result<()> {
+    // Five reps, because one of these queries is measured in minutes. A single run over
+    // `SLOW_RUN_MS` is named as one run in its own line rather than repeated five times, so the
+    // log says what it counted instead of trading honesty for wall time.
+    const REPS: usize = 5;
+    const SLOW_RUN_MS: u128 = 5_000;
+    let tag_rows: i64 = conn.query_row("SELECT COUNT(*) FROM item_tags", [], |r| r.get(0))?;
+    let tag_words: i64 = conn.query_row("SELECT COUNT(*) FROM tags", [], |r| r.get(0))?;
+    println!("\n#95 the typed prefix read - 12 rows over {tag_words} tags, {tag_rows} tag links");
+    println!("  (milliseconds; the last column names how many runs that line counted)");
+    println!("  box typing              rows       p50   slowest   on top of");
+    // The two bases a keystroke really runs on: an empty box, and a query already typed,
+    // because a candidate's count is measured on the query minus the token being typed.
+    for (label, base) in [
+        ("empty box", query::Plan::default()),
+        (
+            "big_breasts",
+            query::parse("big_breasts", Scope::Media)
+                .expect("fixture query")
+                .plan(),
+        ),
+    ] {
+        // `big` is a word the fixture holds, `fem` is one its folds do not start with
+        // (the `female:` spelling folds away), `fixture_tag_0` names a tenth of the tag
+        // pool, `fixture_tag_0000` ten tags — the pair is what shows whether a keystroke
+        // costs what it considers or something else — `fixture_tag_00012` one tag, `zzz`
+        // nothing at all.
+        for prefix in [
+            "big",
+            "fem",
+            "female:big",
+            "fixture_tag_0",
+            "fixture_tag_0000",
+            "fixture_tag_00012",
+            "zzz",
+        ] {
+            let rows = db::tags_matching_prefix(conn, Scope::Media, &base, prefix, 12)?;
+            // One run first: a keystroke that takes minutes gets its single measurement named
+            // as one run instead of five of them, because five is an afternoon and a quiet
+            // number is a lie either way.
+            let started = Instant::now();
+            std::hint::black_box(
+                db::tags_matching_prefix(conn, Scope::Media, &base, prefix, 12)
+                    .expect("prefix read"),
+            );
+            let single = started.elapsed().as_millis();
+            let (fast, slow, runs) = if single < SLOW_RUN_MS {
+                let c = timed_n(REPS, || {
+                    db::tags_matching_prefix(conn, Scope::Media, &base, prefix, 12)
+                        .expect("prefix read")
+                });
+                (c.0, c.1, REPS)
+            } else {
+                (single, single, 1)
+            };
+            println!(
+                "  {prefix:<22} {:>5} {:>8} ms {:>8} ms   {label}  {runs} run{s}",
+                rows.len(),
+                fast,
+                slow,
+                s = if runs == 1 { "" } else { "s" },
+                label = label,
+            );
+            if label == "empty box" {
+                let read = db::tag_read(Scope::Media, &base, Some(prefix), 12);
+                explain_shape(conn, prefix, &read.sql, &read.params);
+                // How many families the typed prefix reaches, counted with the **same**
+                // pattern the read builds, and how many of them the cap lets it rank. The
+                // cost of a keystroke is proportional to the second number, so a reader of
+                // this log can tell what the cap gave up.
+                let pattern = db::like_prefix(prefix);
+                let reached: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(DISTINCT fold) FROM tags \
+                         WHERE fold LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\'",
+                        rusqlite::params![pattern],
+                        |r| r.get(0),
+                    )
+                    .expect("family count");
+                if prefix.contains(':') {
+                    println!(
+                        "  {prefix:<22} reaches {reached} distinct folds; the colon arm groups by \
+                         spelling, so no family cap applies"
+                    );
+                } else {
+                    println!(
+                        "  {prefix:<22} reaches {reached} fold families; the cap ranks the first {}",
+                        reached.min(db::SUGGEST_FAMILY_CAP)
+                    );
+                }
+            }
+        }
+    }
+    // What every keystroke used to pay for before it filtered anything: the same
+    // statement with no prefix, which groups the whole result to choose its twelve. Both
+    // bases, because the old read ran on the query that was already typed — without the
+    // dense line there is no apples-to-apples before-and-after for the worst case above.
+    for (label, base) in [
+        ("empty box", query::Plan::default()),
+        (
+            "big_breasts",
+            query::parse("big_breasts", Scope::Media)
+                .expect("fixture query")
+                .plan(),
+        ),
+    ] {
+        let pool = db::top_tags_matching(conn, Scope::Media, &base, 12)?;
+        let started = Instant::now();
+        std::hint::black_box(
+            db::top_tags_matching(conn, Scope::Media, &base, 12).expect("pool read"),
+        );
+        let single = started.elapsed().as_millis();
+        let (fast, slow, runs) = if single < SLOW_RUN_MS {
+            let c = timed_n(REPS, || {
+                db::top_tags_matching(conn, Scope::Media, &base, 12).expect("pool read")
+            });
+            (c.0, c.1, REPS)
+        } else {
+            (single, single, 1)
+        };
+        println!(
+            "  {:<22} {:>5} {:>8} ms {:>8} ms   the pool the in-memory filter chose from, \
+             {label}  {runs} run{s}",
+            "no typing yet",
+            pool.len(),
+            fast,
+            slow,
+            s = if runs == 1 { "" } else { "s" },
+        );
+        if label == "empty box" {
+            let read = db::tag_read(Scope::Media, &base, None, 12);
+            explain_shape(conn, "no prefix", &read.sql, &read.params);
+        }
+    }
+    // The field read rides on the same keystroke and touches only the tag table, so its
+    // cost is the tag table's: no items, no count, no index to ride on (item 62).
+    println!("  field prefix           words       p50   slowest   on");
+    for prefix in ["f", "fixture_tag_0", "zzz"] {
+        let words = db::fields_matching_prefix(conn, prefix, 12)?;
+        let cost = timed_n(REPS, || {
+            db::fields_matching_prefix(conn, prefix, 12).expect("field read")
+        });
+        println!(
+            "  {prefix:<22} {:>5} {:>8} ms {:>8} ms   tags table only  {REPS} runs",
+            words.len(),
+            cost.0,
+            cost.1
+        );
+    }
+    Ok(())
+}
 /// Times one closure `REPS` times and returns (p50, p95) in milliseconds. The
 /// closure returns a value on purpose: a statement whose rows are never drained
 /// measures a half-finished query, which is the mistake this file exists to avoid.
 fn timed<T>(f: impl Fn() -> T) -> (u128, u128) {
-    let mut times: Vec<u128> = Vec::with_capacity(REPS);
-    for _ in 0..REPS {
+    timed_n(REPS, f)
+}
+
+/// The same at a named rep count, for a section whose queries are minutes rather than
+/// milliseconds. Whatever the count is, the section that prints it names it.
+fn timed_n<T>(reps: usize, f: impl Fn() -> T) -> (u128, u128) {
+    let mut times: Vec<u128> = Vec::with_capacity(reps);
+    for _ in 0..reps {
         let started = Instant::now();
         std::hint::black_box(f());
         times.push(started.elapsed().as_millis());

@@ -12,7 +12,6 @@
     deleteItems,
     dismissSuggestion,
     factsStatus,
-    filterSuggest,
     findMatches,
     getKindStats,
     getThumbs,
@@ -36,7 +35,6 @@
     type MatchSuggestion,
     type PageCursor,
     type PairSuggestion,
-    type Suggestion,
     type UpdateRow,
   } from "../lib/api";
   import { bad, info, warn } from "../lib/toast.svelte";
@@ -54,6 +52,7 @@
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
   import TileGrid from "../components/TileGrid.svelte";
+import QuerySuggest from "../components/QuerySuggest.svelte";
 
   let { status }: { status: AppStatus } = $props();
 
@@ -105,7 +104,6 @@
   let shapes = $state<string[]>([]);
   let hasMore = $state(false);
   let libraryCount = $state(0);
-  let suggest = $state<Suggestion[]>([]);
   // A dense tag page can outlive the keystroke that started it, so the response that is
   // applied has to be the one the current query asked for.
   let seq = 0;
@@ -242,34 +240,6 @@
   function backToStart() {
     // The same query, only page 1 again, so the total is already paid for.
     void runQuery(total === null);
-  }
-
-  /** The autocomplete reads the box as the parser does: the query minus the token under
-   *  the caret, and that token. This is where the old rail counts live now — the five
-   *  pipeline stages included, each counted over the query minus the token being typed. */
-  let suggestSeq = 0;
-  async function suggestFor(value: string) {
-    const mine = ++suggestSeq;
-    try {
-      const at = value.lastIndexOf(" ");
-      const tail = value.slice(at + 1);
-      if (!tail || tail.includes('"')) {
-        suggest = [];
-        return;
-      }
-      const rows = await filterSuggest("games", value);
-      if (mine !== suggestSeq) return; // the box moved while the call was in flight
-      suggest = rows;
-    } catch {
-      if (mine === suggestSeq) suggest = [];
-    }
-  }
-
-  function acceptSuggestion(s: Suggestion) {
-    const at = text.lastIndexOf(" ");
-    text = `${text.slice(0, at + 1)}${s.token} `;
-    suggest = [];
-    retype();
   }
 
   async function loadThumbs() {
@@ -657,55 +627,23 @@
 <div class="main">
   <nav class="sidebar">
     <div class="section">Query</div>
-    <input
-      class="search-box query-box"
-      type="text"
+    <QuerySuggest
+      view="games"
       placeholder='status:wishlist "summer witch" renpy -stored:disk'
-      aria-label="Query the games library"
-      aria-autocomplete="list"
-      title="per session, never saved to disk; tags match exactly as spelled"
-      bind:value={text}
-      oninput={(e) => {
-        retype();
-        void suggestFor(e.currentTarget.value);
-      }}
-      onkeydown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          commitQuery();
-        } else if (e.key === "Escape") {
-          suggest = [];
-        }
-      }}
+      label="Query the games library"
+      hint="per session, never saved to disk; tags match exactly as spelled"
+      bind:text
+      oncommit={commitQuery}
       onblur={() => {
-        suggest = [];
         if (text.trim() !== committed) commitQuery();
       }}
+      ontype={retype}
     />
     {#if queryError}
       <p class="query-error">{queryError}</p>
     {/if}
     {#if conflict}
       <p class="query-conflict">{conflict}</p>
-    {/if}
-    {#if suggest.length > 0}
-      <div class="query-suggest">
-        {#each suggest as s (s.token)}
-          <button
-            class="suggest"
-            aria-label="use {s.token}"
-            title={s.count === null
-              ? "grammar, not a count from this vault"
-              : s.token.startsWith("-")
-                ? `${s.count} items carry this — they leave the grid`
-                : `${s.count} games match this on top of the query typed`}
-            onclick={() => acceptSuggestion(s)}
-          >
-            <code>{s.token}</code>
-            <span class="suggest-count">{s.count === null ? "" : s.count}</span>
-          </button>
-        {/each}
-      </div>
     {/if}
     {#if querying}
       <div class="query-chips">

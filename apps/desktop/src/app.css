@@ -949,12 +949,32 @@ textarea:focus {
 
 /* One row per candidate, each carrying the count it would produce on top of the
    query already typed. A column, not a wrap: the sidebar is narrow, and a candidate
-   is one term. */
+   is one term.
+
+   It **floats from the bottom edge of the box** instead of sitting in the flow, so it is
+   never in the place where an applied chip is drawn (#95). The surface is not the chip's
+   `--panel-2`: the same fill in the same column is what made the two read as one object. */
+.query-anchor {
+  position: relative;
+  width: 100%;
+}
+
 .query-suggest {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  right: 0;
+  z-index: 40;
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  margin-top: 0.4rem;
+  gap: 1px;
+  padding: 0.2rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0e1218;
+  box-shadow: 0 8px 20px rgb(0 0 0 / 0.45);
+  max-height: 16rem;
+  overflow-y: auto;
 }
 
 .suggest {
@@ -962,12 +982,19 @@ textarea:focus {
   align-items: center;
   justify-content: space-between;
   gap: 0.35rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel-2);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   color: var(--text);
   padding: 0.15rem 0.5rem;
   font-size: 0.78rem;
+  text-align: left;
+}
+
+.suggest:hover,
+.suggest.is-active {
+  background: var(--panel-2);
+  border-color: var(--accent);
 }
 
 .suggest code {
@@ -979,6 +1006,15 @@ textarea:focus {
 .suggest-count {
   color: var(--muted);
   flex: none;
+}
+
+/* A prefix with nothing under it gets a sentence, not silence: an empty box under the
+   query reads as a broken box, which is what this card was filed as (#95). */
+.suggest-none {
+  margin: 0;
+  padding: 0.15rem 0.5rem;
+  color: var(--muted);
+  font-size: 0.78rem;
 }
 
 .query-chips {

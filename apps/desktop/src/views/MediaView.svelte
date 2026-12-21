@@ -6,7 +6,6 @@
   import {
     deleteItems,
     factsStatus,
-    filterSuggest,
     getKindStats,
     getThumbs,
     importBookmarks,
@@ -24,7 +23,6 @@
     type ItemSummary,
     type PairSuggestion,
     type PageCursor,
-    type Suggestion,
   } from "../lib/api";
   import { bad, info, warn } from "../lib/toast.svelte";
   import { evictMedia } from "../lib/mediacache.svelte";
@@ -40,6 +38,7 @@
   } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
+  import QuerySuggest from "../components/QuerySuggest.svelte";
   import TileGrid from "../components/TileGrid.svelte";
   import Viewer from "../components/Viewer.svelte";
 
@@ -102,7 +101,6 @@
   let shapes = $state<string[]>([]);
   let hasMore = $state(false);
   let libraryCount = $state(0);
-  let suggest = $state<Suggestion[]>([]);
   // A dense tag page can outlive the keystroke that started it, so the response that
   // is applied has to be the one the *current* query asked for. Without this, a slow
   // `big_breasts` page lands on top of the empty grid the user typed after it.
@@ -225,35 +223,6 @@
     // The same query, only page 1 again, so the total is already paid for and this
     // request does not buy a second one (`runQuery` keeps the number it already has).
     void runQuery(total === null);
-  }
-
-  /** The autocomplete reads the box as the parser does: the query minus the token under
-   *  the caret, and that token. `filter_suggest` splits it again on its own side, so
-   *  candidate counts are measured on top of the query already typed. No candidates is
-   *  a normal answer (no partial token, or a box that does not parse yet). */
-  let suggestSeq = 0;
-  async function suggestFor(value: string) {
-    const mine = ++suggestSeq;
-    try {
-      const at = value.lastIndexOf(" ");
-      const tail = value.slice(at + 1);
-      if (!tail || tail.includes('"')) {
-        suggest = [];
-        return;
-      }
-      const rows = await filterSuggest("media", value);
-      if (mine !== suggestSeq) return; // the box moved while the call was in flight
-      suggest = rows;
-    } catch {
-      if (mine === suggestSeq) suggest = [];
-    }
-  }
-
-  function acceptSuggestion(s: Suggestion) {
-    const at = text.lastIndexOf(" ");
-    text = `${text.slice(0, at + 1)}${s.token} `;
-    suggest = [];
-    retype();
   }
 
   async function loadThumbs() {
@@ -593,52 +562,20 @@
 <div class="main">
   <nav class="sidebar">
     <div class="section">Query</div>
-    <input
-      class="search-box query-box"
-      type="text"
-      placeholder="type:video source:ehentai big_breasts -anal"
-      aria-label="Query the media library"
-      aria-autocomplete="list"
-      title="per session, never saved to disk; tags match exactly as spelled"
-      bind:value={text}
-      oninput={(e) => {
-        retype();
-        void suggestFor(e.currentTarget.value);
-      }}
-      onkeydown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          commitQuery();
-        } else if (e.key === "Escape") {
-          suggest = [];
-        }
-      }}
+    <QuerySuggest
+      view="media"
+      placeholder='type:video source:ehentai big_breasts -anal'
+      label="Query the media library"
+      hint="per session, never saved to disk; tags match exactly as spelled"
+      bind:text
+      oncommit={commitQuery}
       onblur={() => {
-        suggest = [];
         if (text.trim() !== committed) commitQuery();
       }}
+      ontype={retype}
     />
     {#if queryError}
       <p class="query-error">{queryError}</p>
-    {/if}
-    {#if suggest.length > 0}
-      <div class="query-suggest">
-        {#each suggest as s (s.token)}
-          <button
-            class="suggest"
-            aria-label="use {s.token}"
-            title={s.count === null
-              ? "grammar, not a count from this vault"
-              : s.token.startsWith("-")
-                ? `${s.count} items carry this — they leave the grid`
-                : `${s.count} items match this on top of the query typed`}
-            onclick={() => acceptSuggestion(s)}
-          >
-            <code>{s.token}</code>
-            <span class="suggest-count">{s.count === null ? "" : s.count}</span>
-          </button>
-        {/each}
-      </div>
     {/if}
     {#if querying}
       <div class="query-chips">

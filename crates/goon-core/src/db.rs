@@ -1362,16 +1362,6 @@ pub fn planned_where(scope: Scope, plan: &Plan) -> String {
     }
 }
 
-/// The plan's own parameters, then the statement's trailing values, in that
-/// order: the planned `?` marks are anonymous and always appear first in the SQL.
-/// One function rather than five call sites, because getting this order wrong is
-/// the placeholder-skipping bug `db.rs`'s old list query had.
-fn planned_params(plan: &Plan, tail: &[i64]) -> Vec<Value> {
-    let mut out = plan.params.clone();
-    out.extend(tail.iter().map(|v| Value::Int(*v)));
-    out
-}
-
 /// The two numbers the shape rule needs ([`query::Postings`]), read from a live
 /// connection (plan §9, decision 13).
 ///
@@ -1890,9 +1880,13 @@ pub fn search_item_ids(
 /// matches: `t.fold = ? OR t.name = ?`. So e-hentai's `female:big_breasts` and
 /// another site's `big_breasts` are one row with one count — if they were two
 /// rows, a chip for `big_breasts` would promise the count of one spelling and
-/// deliver both. The displayed name is the family's shortest spelling (the site
-/// prefixes are longest, and a bare word is what the box will hold), and
-/// `ORDER BY c DESC, length(name), name` is a real total order, unlike
+/// deliver both. The displayed name is the group's **fold** and nothing else: it
+/// is the word a bare term selects these rows with, so the count beside it is the
+/// count pressing Enter prints (invariant 27). Stripping the leading `ns:` instead
+/// — which an earlier version did with `SUBSTR(name, INSTR(name, ':') + 1)` — is
+/// only the same word when the prefix is a namespace `tag_ns_fold` knows: for
+/// `sub:tag` it shows `tag`, and a term of that name matches no row at all.
+/// `ORDER BY c DESC, length(fold_name), fold_name` is a real total order, unlike
 /// `c DESC, name` over a grouped fold.
 pub fn top_tags_matching(
     conn: &Connection,
@@ -1900,29 +1894,216 @@ pub fn top_tags_matching(
     plan: &Plan,
     limit: i64,
 ) -> rusqlite::Result<Vec<TagCount>> {
+    tags_matching(conn, scope, plan, None, limit)
+}
+
+/// The same read with a typed prefix applied **inside the SQL** (#95).
+///
+///
+/// The measured reason this exists: `suggest` used to ask for the top `limit` tags by
+/// count and then filter the prefix in memory, so a tag outside those twelve rows could
+/// never be offered however exactly it was typed — on one box, `lac` answered with
+/// `lactation` and `pai` answered with nothing. With the prefix in the `WHERE`, the
+/// `LIMIT` counts the candidates that match what was typed instead of the pool the
+/// typing is chosen from.
+///
+/// Two arms, mirroring what a bare term matches (`t.fold = ? OR t.name = ?`): the
+/// folded name is the cross-site union, and the site's own spelling is what a prefix
+/// carrying a namespace (`female:big`) or a colon at all (`sub:ta`) names. The name arm
+/// appears only once the prefix carries a colon, because every prefix without one is
+/// already answered by `fold`. A colon in the typing also decides the word the row shows:
+/// the **spelling** that was matched, because that term is what the row's count counts.
+/// What the two arms cost on a keystroke is measured, not assumed: see item 62 of
+/// `docs/TESTING.md`. The fold arm is capped at [`SUGGEST_FAMILY_CAP`] families, taken in fold
+/// order, because an uncapped one was measured at 497 s for one keystroke on a dense base.
+///
+/// The prefix is escaped, so a tag whose name holds `%` or `_` is a literal the person
+/// typed rather than a wildcard over the whole table.
+pub fn tags_matching_prefix(
+    conn: &Connection,
+    scope: Scope,
+    plan: &Plan,
+    prefix: &str,
+    limit: i64,
+) -> rusqlite::Result<Vec<TagCount>> {
+    tags_matching(conn, scope, plan, Some(prefix), limit)
+}
+
+/// A typed prefix made into a `LIKE` pattern: the three characters that mean something
+/// to `LIKE` are escaped, so what the box holds is what the vault must hold, and then one
+/// unescaped `%` says "and anything after it". Escaping without appending the wildcard is
+/// an equality test wearing a `LIKE`, which is how every prefix answered nothing the
+/// first time this ran (`lac` matched only a tag spelled exactly `lac`).
+///
+/// Public so a measurement can ask how many families a prefix reaches with **the same
+/// pattern the read uses** — `fixture_tag_0` is full of `_`, and a pattern that skips the
+/// escape measures a different query than the one being timed.
+pub fn like_prefix(pattern: &str) -> String {
+    let escaped = pattern
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    escaped + "%"
+}
+
+/// What one tag read costs on a keystroke is the question #95 has to answer, and the
+/// plan SQLite picks for it is the reason. So the statement is built in one place, and
+/// `filter_scale_probe` times and explains **this** string rather than a copy of it - the
+/// same bargain `planned_where` and `page_statement` make.
+pub struct TagRead {
+    pub sql: String,
+    pub params: Vec<Value>,
+    /// Which result column holds the word to show. Both spellings come back because the
+    /// typing decides which one this row's count describes.
+    pub name_column: usize,
+}
+
+/// How many fold families one keystroke of the query box may consider. Measured, not guessed:
+/// on the 100k-item fixture a prefix reaching two thousand families, on top of a result that
+/// already holds a dense tag, cost **497 s** for one keystroke — the box would hang. The cap
+/// bounds the **breadth** of the ranking, never the number beside a row, which is what
+/// invariant 27 protects. A prefix matching more families than this ranks the ones it looked at
+/// (fold order, so which ones is stable), and nothing in the box claims the list is complete.
+pub const SUGGEST_FAMILY_CAP: i64 = 200;
+
+/// Builds the tag read of a result. `prefix` is what the box is typing; `None` reads the
+/// whole result, and an empty prefix is the lone `-` still being typed (#89), where every
+/// candidate is on offer and no `LIKE` belongs in the statement at all.
+///
+/// The prefix decides two things at once: which groups answer, and which word a group shows.
+/// They cannot be decided apart, because the number beside a row is the number pressing Enter
+/// prints (invariant 27) — so the count and the word must belong to the same term.
+///
+/// * **No colon.** The term the box will run is a bare word, which the grammar matches as
+///   `t.fold = ? OR t.name = ?` — the whole fold family. So the filter goes on the *fold*,
+///   through a subquery over the tag table, and the group counts **every spelling** it holds:
+///   `fem` answers with `big_breasts` and the family's count, because one of that family's
+///   spellings is `female:big_breasts`. Filtering the rows instead of the fold would print
+///   one site's count beside a word that selects every site's rows. The families considered are
+///   capped at [`SUGGEST_FAMILY_CAP`] in fold order, and that is a cost decision, stated here
+///   because a partial ranking is a claim about what the list is not.
+/// * **A colon.** The term the box will run is that spelling (`female:big_breasts`), which
+///   selects only the rows spelled that way. So the filter goes on the *row*, the word is
+///   that spelling, and the group is that spelling too.
+///
+/// One thing this does not close, and does not claim to: a term also matches a **fold** equal
+/// to the word it types, so a colon-carrying word spelled both as a name and as another tag's
+/// fold (`big:breasts`, and a tag named `female:big:breasts`) can still read one short. No
+/// vault measured here spells that, and it is not measured either way.
+pub fn tag_read(scope: Scope, plan: &Plan, prefix: Option<&str>, limit: i64) -> TagRead {
+    let prefix = prefix.filter(|p| !p.is_empty());
+    let colon = prefix.is_some_and(|p| p.contains(':'));
+    // Both arms test fold and name, mirroring what a bare term matches: a family answers to a
+    // prefix only its site spellings carry, not only to one its folded name starts with.
+    //
+    // The family arm's subquery is capped, and the cap is measured rather than guessed: on the
+    // 100k-item fixture (20 012 tags, 930 162 links) a prefix reaching **10 000** families, typed
+    // on top of a query that already holds a dense tag, cost a p50 of **497 s** for one keystroke
+    // uncapped, against 9.9 s at this cap (TESTING item 62). The cap bounds the breadth of what a
+    // keystroke considers; it never changes the number beside a row, which is what invariant 27 is
+    // about.
+    let prefix_arm = if prefix.is_none() {
+        String::new()
+    } else if colon {
+        " AND (t.fold LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\')".to_string()
+    } else {
+        format!(
+            " AND t.fold IN (SELECT fold FROM tags \
+             WHERE fold LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' \
+             ORDER BY fold LIMIT {SUGGEST_FAMILY_CAP})"
+        )
+    };
+    // Which rows one group may cover is the other half of the same choice: the group's count
+    // has to be the number the completed term prints (invariant 27). A bare term matches a
+    // whole fold family, so the family is the group. A colon term matches **one spelling**, so
+    // the spelling is the group — `LIKE` answers case-insensitively and the term's `=` does
+    // not, so grouping the family here printed one family number beside a word Enter answers
+    // for a single spelling (measured: `FEMALE:big_breasts` answered 2 where its own term
+    // answers 1).
+    let group = if colon {
+        "tt.key, t.name"
+    } else {
+        "tt.key, t.fold"
+    };
     let sql = format!(
         "SELECT MIN(t.id) AS id,
-                COALESCE(MIN(NULLIF(SUBSTR(t.name, INSTR(t.name, ':') + 1), '')), MIN(t.name)) AS name,
-                MIN(tt.key) AS type_key,
-                count(DISTINCT it.item_id) AS c
+                 MIN(t.fold) AS fold_name, MIN(t.name) AS spell_name,
+                 MIN(tt.key) AS type_key,
+                 count(DISTINCT it.item_id) AS c
          FROM item_tags AS it
          JOIN tags AS t ON t.id = it.tag_id
          JOIN tag_types AS tt ON tt.id = t.type_id
          JOIN items ON items.id = it.item_id
-         {}
-         GROUP BY tt.key, t.fold
-         ORDER BY c DESC, length(name), name
+         {}{}
+         GROUP BY {group}
+         ORDER BY c DESC, length(fold_name), fold_name, spell_name
          LIMIT ?",
-        planned_where(scope, plan)
+        planned_where(scope, plan),
+        prefix_arm
     );
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let bound = planned_params(plan, &[limit]);
-    let rows = stmt.query_map(rusqlite::params_from_iter(bound.iter()), |r| {
+    // The plan's own parameters come first: its `?` marks are anonymous and always appear
+    // before anything this statement adds — the placeholder-skipping bug `db.rs`'s old
+    // list query had.
+    let mut params = plan.params.clone();
+    if let Some(p) = prefix {
+        // Both arms opened two `?` — one per spelling — and both take the same pattern.
+        let esc = Value::Text(like_prefix(p));
+        params.push(esc.clone());
+        params.push(esc);
+    }
+    params.push(Value::Int(limit));
+    // Which spelling the row shows is the other half of the same choice: the family's fold
+    // when the typing named only a word, the matched spelling when it carried a colon.
+    // Answering `female:big` with `big_breasts` would promise the family's rows while the term
+    // selects one spelling of it, which is the dead-end chip this reader exists to avoid.
+    TagRead {
+        sql,
+        params,
+        name_column: if colon { 2 } else { 1 },
+    }
+}
+
+/// The field words the vault's own tags spell (`sub:`, `female:`) that a typed prefix reaches.
+/// One statement over `tags`, with no items in it: a field carries **no count**, because the
+/// number belonging to a field is the items carrying any tag inside it, which is a second
+/// statement over the whole result, and a made-up number is refused by invariant 27. Reading
+/// the tag table rather than the current result follows from that: the row claims only that
+/// the vault *spells* this field. Only the part before the first colon counts, since that is
+/// what a term's field is (#95).
+pub fn fields_matching_prefix(
+    conn: &Connection,
+    prefix: &str,
+    limit: i64,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT substr(name, 1, instr(name, ':')) AS field
+         FROM tags
+         WHERE instr(name, ':') > 1
+           AND substr(name, 1, instr(name, ':') - 1) LIKE ? ESCAPE '\\'
+         ORDER BY field
+         LIMIT ?",
+    )?;
+    let rows = stmt.query_map(params![like_prefix(prefix), limit], |r| {
+        r.get::<_, String>(0)
+    })?;
+    rows.collect()
+}
+
+fn tags_matching(
+    conn: &Connection,
+    scope: Scope,
+    plan: &Plan,
+    prefix: Option<&str>,
+    limit: i64,
+) -> rusqlite::Result<Vec<TagCount>> {
+    let read = tag_read(scope, plan, prefix, limit);
+    let mut stmt = conn.prepare_cached(&read.sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(read.params.iter()), |r| {
         Ok(TagCount {
             id: r.get(0)?,
-            name: r.get(1)?,
-            type_key: r.get(2)?,
-            count: r.get(3)?,
+            name: r.get(read.name_column)?,
+            type_key: r.get(3)?,
+            count: r.get(4)?,
         })
     })?;
     rows.collect()
@@ -2003,13 +2184,15 @@ pub fn status_counts_matching(
 
 /// One autocomplete row. `token` is the whole term to insert, `-type:video`
 /// including the minus the user already typed, so clicking it replaces the token
-/// instead of appending to it.
-#[derive(Serialize)]
+/// instead of appending to it. A `field` row is the exception the views honour: it
+/// takes no trailing space, because the value still has to be typed after the colon.
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
     pub token: String,
     /// `keyword` (a word of the grammar), `value` (a keyword's legal value),
-    /// `tag` (a tag in this vault), `site` (a site this vault has seen).
+    /// `tag` (a tag in this vault), `site` (a site this vault has seen), `field` (a
+    /// `ns:` a tag in this vault is spelled with, offered before the value is typed).
     pub kind: &'static str,
     /// Items this candidate matches **on top of the query already typed** — plan
     /// §5's "counts scoped to the query minus the token being typed". `None` means
@@ -2019,8 +2202,11 @@ pub struct Suggestion {
 }
 
 /// The candidate list under the query box. One call, bounded reads, no loop over
-/// candidates: each pool is a `LIMIT`ed `ORDER BY count DESC` read and the prefix
-/// filter runs in memory over at most `limit` rows.
+/// candidates: each pool is a `LIMIT`ed `ORDER BY count DESC` read, and the typed prefix
+/// is part of that statement rather than a filter over its rows — so the limit counts
+/// the candidates that match what was typed (#95: filtering the pool in memory meant a
+/// tag outside the twelve most common could never be offered, and `pai` answered nothing
+/// one keystroke after `lac` answered `lactation 90`).
 ///
 /// A candidate that would leave the result **empty** is dropped, because that is
 /// the dead-end chip the old rails were known for; a candidate with no count
@@ -2029,13 +2215,20 @@ pub struct Suggestion {
 ///
 /// The counts come from the same SQL the query itself would run
 /// ([`counts_by_site_matching`] for `source:`, [`status_counts_matching`] for
-/// `status:`, [`top_tags_matching`] for `ext:` and for a bare word), so the number
-/// beside a row is the number pressing Enter would print. `tag:` is not completed at
-/// all: the bare-word path already lists every tag, and asking for the exact spelling
-/// has nothing to guess. The one known cut is `ext:` — it reads the top tags and
-/// keeps the extension ones, so a vault holding 20 000 content tags and one rare
-/// extension may not surface it until the prefix narrows; worth a `type_id` filter if
-/// field use complains.
+/// `status:`, [`tags_matching_prefix`] for `ext:` and for a bare word), so the number
+/// beside a row is the number pressing Enter would print. `tag:` is not completed: the
+/// bare-word read returns the **folded** family name (`big_breasts` for
+/// `female:big_breasts`), while `tag:` matches the site's own spelling exactly, so
+/// completing `tag:bi` from that read would offer a word that selects nothing. `sub:ta`
+/// and every other colon-carrying prefix are answered by the bare-word path, because the
+/// grammar reads such a token as a tag name, not as a keyword.
+///
+/// A colon the vault spells gets its own row before the tags: typing `sub` where some tag
+/// starts `sub:` offers the field word `sub:` with no count, because the typing has named
+/// a field and the value has not been typed yet (#95). The box contract that goes with it
+/// belongs to the views: a `field` candidate is **not** followed by a space, so the next
+/// keystroke continues the same token and the value completes from there. Every other kind
+/// completes the token and closes it.
 pub fn suggest(
     conn: &Connection,
     scope: Scope,
@@ -2089,8 +2282,8 @@ pub fn suggest(
                 }
             }
             "ext" => {
-                for tag in top_tags_matching(conn, scope, &base, limit)? {
-                    if tag.type_key != "extension" || !completes(&tag.name) || tag.count == 0 {
+                for tag in tags_matching_prefix(conn, scope, &base, &typed, limit)? {
+                    if tag.type_key != "extension" || tag.count == 0 {
                         continue;
                     }
                     rows.push(Suggestion {
@@ -2123,24 +2316,64 @@ pub fn suggest(
         return Ok(rows);
     }
 
-    // No keyword yet: the grammar's own words, then the vault's tags.
+    // No keyword yet: the grammar's own words.
+    let mut offered: Vec<String> = Vec::new();
     for key in keywords(scope) {
         if completes(key) {
+            let token = format!("{minus}{key}:");
+            offered.push(token.clone());
             rows.push(Suggestion {
-                token: format!("{minus}{key}:"),
+                token,
                 kind: "keyword",
                 count: None,
             });
         }
     }
-    for tag in top_tags_matching(conn, scope, &base, limit)? {
-        if completes(&tag.name) && tag.count > 0 {
+    let tags = tags_matching_prefix(conn, scope, &base, &typed, limit)?;
+    // A **field** word the vault spells (#95): `sub` with no colon typed names a field the
+    // moment any tag here starts `sub:`, and the operator has to see that before typing the
+    // rest. It carries no count, and it is read from the tag table rather than the current
+    // result, because the row claims only that the vault spells the field. It appears only
+    // once the typing has started — with nothing typed no field is being named, and listing
+    // every field the vault happens to spell is noise, not a completion.
+    if !typed.is_empty() && !typed.contains(':') {
+        for field in fields_matching_prefix(conn, &typed, limit)? {
+            let token = format!("{minus}{field}");
+            if offered.contains(&token) {
+                continue;
+            }
+            offered.push(token.clone());
             rows.push(Suggestion {
-                token: format!("{minus}{}", tag.name),
-                kind: "tag",
-                count: Some(tag.count),
+                token,
+                kind: "field",
+                count: None,
             });
         }
+    }
+    // No second prefix check on the rows here on purpose: the statement already applied
+    // one, and a second rule written in Rust would be a second case-folding to keep in
+    // step with the first — the drift between the two is what made a prefix answer
+    // nothing (#95).
+    for tag in tags {
+        if tag.count == 0 {
+            continue;
+        }
+        let token = format!("{minus}{}", tag.name);
+        if offered.contains(&token) {
+            // The same word under two tag types: each group counted only its own rows while
+            // the term selects both groups, so neither number is the one Enter prints. The
+            // word still completes; the number is what cannot be said honestly (#95).
+            if let Some(row) = rows.iter_mut().find(|r| r.token == token) {
+                row.count = None;
+            }
+            continue;
+        }
+        offered.push(token.clone());
+        rows.push(Suggestion {
+            token,
+            kind: "tag",
+            count: Some(tag.count),
+        });
     }
     Ok(rows)
 }
@@ -5492,6 +5725,247 @@ mod tests {
         assert!(
             rows.iter().any(|r| r.1 == "tag" && r.0 == "-big_breasts"),
             "and the vault's own tags: {rows:?}"
+        );
+    }
+
+    /// A vault in which the word being typed ranks **below** the rows the suggester is
+    /// allowed to read, which is the shape that made #95 answer nothing. It is built on
+    /// its own because the counts are the point: fifteen tags on all twenty items answer
+    /// 20 each, so they fill any pool, while `lactation` and `paizuri` answer 1.
+    fn crowded_tag_fixture() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for i in 0..20 {
+            conn.execute(
+                "INSERT INTO items (id, kind, title, status, created_at, updated_at)
+                 VALUES (?1, 'gallery', ?2, 'seen', '1760000000', '1760000000')",
+                params![format!("c{i}"), format!("Fixture item {i}")],
+            )
+            .unwrap();
+        }
+        for t in 0..15 {
+            for i in 0..20 {
+                add_item_tag(&conn, &format!("c{i}"), &format!("hot{t}"), TYPE_CONTENT).unwrap();
+            }
+        }
+        add_item_tag(&conn, "c0", "lactation", TYPE_CONTENT).unwrap();
+        add_item_tag(&conn, "c1", "paizuri", TYPE_CONTENT).unwrap();
+        conn
+    }
+
+    #[test]
+    fn a_rare_tag_answers_its_prefix_though_it_ranks_below_the_pool() {
+        // #95, and the **measured** cause: the twelve rows the suggester used to read and
+        // then filter in memory do not hold either word, so the prefix could never reach
+        // them however exactly it was typed.
+        let conn = crowded_tag_fixture();
+        let pool = top_tags_matching(&conn, Scope::Media, &Plan::default(), 12).unwrap();
+        assert_eq!(pool.len(), 12, "the pool is the limit, not the library");
+        let names: Vec<&str> = pool.iter().map(|t| t.name.as_str()).collect();
+        assert!(
+            !names.contains(&"lactation") && !names.contains(&"paizuri"),
+            "neither word is in the pool the in-memory filter used to choose from: {names:?}"
+        );
+        // 12 is the limit the desktop command passes. With the prefix in the statement,
+        // all three of the operator's prefixes answer.
+        for typed in ["lac", "pai", "paizuri"] {
+            let ctx = query::parse_suggestion(typed, Scope::Media).unwrap();
+            let rows = suggest(&conn, Scope::Media, &ctx, 12).unwrap();
+            let word = if typed.starts_with("pai") {
+                "paizuri"
+            } else {
+                "lactation"
+            };
+            assert!(
+                rows.iter()
+                    .any(|r| r.token == word && r.kind == "tag" && r.count == Some(1)),
+                "`{typed}` answers {rows:?}"
+            );
+        }
+    }
+
+    /// One candidate as these tables read it: the token, its kind, and the count it prints —
+    /// `None` when the row shows no number. Named because the tuple is hard to read in six
+    /// places and clippy says so too.
+    type Candidate = (&'static str, &'static str, Option<i64>);
+
+    #[test]
+    fn the_six_prefixes_the_card_names_all_answer() {
+        // #95's acceptance list, each with and without the leading `-`.
+        let conn = query_fixture();
+        for id in ["q_big", "q_small"] {
+            add_item_tag(&conn, id, "sub:tag", TYPE_CONTENT).unwrap();
+        }
+        let cases: [(&str, &[Candidate]); 6] = [
+            ("ta", &[("tag:", "keyword", None)]),
+            (
+                "sub",
+                &[("sub:", "field", None), ("sub:tag", "tag", Some(2))],
+            ),
+            ("sub:ta", &[("sub:tag", "tag", Some(2))]),
+            ("-ta", &[("-tag:", "keyword", None)]),
+            (
+                "-sub",
+                &[("-sub:", "field", None), ("-sub:tag", "tag", Some(2))],
+            ),
+            ("-sub:ta", &[("-sub:tag", "tag", Some(2))]),
+        ];
+        for (typed, want) in cases {
+            assert_eq!(
+                suggestions(&conn, typed, Scope::Media),
+                want.iter()
+                    .map(|(t, k, c)| (t.to_string(), *k, *c))
+                    .collect::<Vec<_>>(),
+                "`{typed}` in a vault that spells `sub:tag`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_colon_prefix_completes_to_the_word_that_selects_those_rows() {
+        // A namespace the fold knows completes to the fold, because that is the bare term
+        // selecting the same rows; a namespace it does not know keeps its own spelling,
+        // because the stripped word would select nothing at all.
+        let conn = query_fixture();
+        add_item_tag(&conn, "q_big", "sub:tag", TYPE_CONTENT).unwrap();
+        assert_eq!(
+            suggestions(&conn, "female:big", Scope::Media),
+            [("female:big_breasts".to_string(), "tag", Some(1))],
+            "the spelling the typing named, with the count that term selects"
+        );
+        assert_eq!(
+            suggestions(&conn, "sub:t", Scope::Media),
+            [("sub:tag".to_string(), "tag", Some(1))],
+            "not `tag`, which is a term matching no row here"
+        );
+        // A field word nobody spells in this vault is no candidate at all: inventing a
+        // `zzz:` is the same lie invariant 27 refuses about counts.
+        assert!(
+            suggestions(&conn, "zzz", Scope::Media).is_empty(),
+            "nothing to complete"
+        );
+    }
+
+    #[test]
+    fn a_prefix_a_site_spelling_carries_completes_to_the_whole_family() {
+        // `fem` reaches the family through `female:big_breasts`, and the word it can promise
+        // is the fold, so the number has to be the family's: the term the box ends up running
+        // is `big_breasts`, which selects **both** spellings (#95).
+        let conn = query_fixture();
+        assert_eq!(
+            suggestions(&conn, "fem", Scope::Media),
+            [
+                ("female:".to_string(), "field", None),
+                ("big_breasts".to_string(), "tag", Some(2)),
+            ],
+            "the family word, with the count the family word selects"
+        );
+        // The count the term prints, measured the same way: pressing Enter on `big_breasts`
+        // is this many rows, which is what the row above promises.
+        let plan = query::parse("big_breasts", Scope::Media).unwrap().plan();
+        assert_eq!(count_matches(&conn, Scope::Media, &plan).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_word_two_tags_share_shows_no_number_rather_than_one_of_them() {
+        // Two names, one fold, two tag types: each group counts only its own rows while the
+        // bare term selects both groups, so printing either count would print a number Enter
+        // does not return. The word still completes (#95).
+        let conn = query_fixture();
+        add_item_tag(&conn, "q_video", "FEMALE:big_breasts", TYPE_USER_STATUS).unwrap();
+        assert_eq!(
+            suggestions(&conn, "big", Scope::Media),
+            [("big_breasts".to_string(), "tag", None)],
+            "the word is on offer, the number is not"
+        );
+    }
+
+    #[test]
+    fn a_colon_prefix_that_reaches_two_spellings_answers_two_numbers() {
+        // `LIKE` is case-insensitive and `=` is not, so one colon prefix reaches both
+        // `female:big_breasts` and `FEMALE:big_breasts` — two spellings, one fold — while the
+        // term the box completes to selects **one** of them. Grouping those two spellings
+        // together would print the family's number beside a word Enter answers for one
+        // spelling (invariant 27). Each spelling is its own row, with its own count (#95).
+        let conn = query_fixture();
+        add_item_tag(&conn, "q_video", "FEMALE:big_breasts", TYPE_CONTENT).unwrap();
+        assert_eq!(
+            suggestions(&conn, "female:big", Scope::Media),
+            [
+                ("FEMALE:big_breasts".to_string(), "tag", Some(1)),
+                ("female:big_breasts".to_string(), "tag", Some(1)),
+            ],
+            "two spellings, two rows, each wearing the count its own term prints"
+        );
+        // Measured, not asserted: each of those two numbers is what the completed term answers.
+        for (term, want) in [("FEMALE:big_breasts", 1), ("female:big_breasts", 1)] {
+            let plan = query::parse(term, Scope::Media).unwrap().plan();
+            assert_eq!(
+                count_matches(&conn, Scope::Media, &plan).unwrap(),
+                want,
+                "{term}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prefix_broader_than_the_family_cap_ranks_only_what_it_considered() {
+        // The cap is a cost decision, so it is pinned as behaviour rather than left in a
+        // comment. The fixture spells `SUGGEST_FAMILY_CAP + 50` families under one prefix, and
+        // the most common word sorts **after** the ones the cap walks, so the list is a partial
+        // ranking and the test says so out loud. What it still promises is that every number
+        // printed is the number that same term answers (invariant 27).
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for i in 0..(SUGGEST_FAMILY_CAP + 50) {
+            conn.execute(
+                "INSERT INTO items (id, kind, title, status, created_at, updated_at)
+                 VALUES (?1, 'gallery', ?2, 'seen', '1760000000', '1760000000')",
+                params![format!("k{i}"), format!("Fixture item {i}")],
+            )
+            .unwrap();
+        }
+        for f in 0..SUGGEST_FAMILY_CAP {
+            add_item_tag(&conn, "k0", &format!("fam{f:03}"), TYPE_CONTENT).unwrap();
+        }
+        // The five-item word sorts after every family the cap walks, so it is the one the
+        // ranking never sees.
+        for i in 0..5 {
+            add_item_tag(&conn, &format!("k{i}"), "fam999", TYPE_CONTENT).unwrap();
+        }
+        // A limit wider than the cap shows the cut directly: the read groups exactly the cap's
+        // worth of families and no more, so anything spelled outside them is not there at all.
+        let wide = tags_matching_prefix(&conn, Scope::Media, &Plan::default(), "fam", 400).unwrap();
+        assert_eq!(
+            wide.len() as i64,
+            SUGGEST_FAMILY_CAP,
+            "the read considered {} families, not the {} this vault spells",
+            wide.len(),
+            SUGGEST_FAMILY_CAP + 50
+        );
+        // A keystroke asks for twelve of them, and each number it prints is its own term's.
+        let rows = &wide[..12];
+        let want: Vec<String> = (0..12).map(|i| format!("fam{i:03}")).collect();
+        assert_eq!(
+            rows.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            want.iter().map(String::as_str).collect::<Vec<_>>(),
+            "the first families in fold order, each at its own count"
+        );
+        for row in rows {
+            let plan = query::parse(&row.name, Scope::Media).unwrap().plan();
+            assert_eq!(
+                count_matches(&conn, Scope::Media, &plan).unwrap(),
+                row.count,
+                "{} answers its own number",
+                row.name
+            );
+        }
+        // And the skipped word is real: five items carry it, and the box never saw it.
+        let plan = query::parse("fam999", Scope::Media).unwrap().plan();
+        assert_eq!(count_matches(&conn, Scope::Media, &plan).unwrap(), 5);
+        assert!(
+            !wide.iter().any(|t| t.name == "fam999"),
+            "the cap walked past the most common word, which is what bounding costs"
         );
     }
 

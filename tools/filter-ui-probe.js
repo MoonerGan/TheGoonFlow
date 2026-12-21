@@ -239,6 +239,32 @@ const SNAPSHOT = `const snap = () => {
     // creeping back is caught rather than assumed away.
     presetMarkup: document.querySelectorAll('.query-presets').length,
     suggest: [...document.querySelectorAll('.query-suggest .suggest')].map((b) => text(b)),
+    // #95: the candidates are a panel of their own, and three things about it are the card:
+    // it hangs off the box rather than the chip row, it is drawn on a different surface from
+    // a chip, and the box still holds focus while a row is being pressed. No pixels here —
+    // a number that moves with DPI cannot be a tracked expectation.
+    panel: (() => {
+      const p = document.querySelector('.query-suggest');
+      if (!p) return null;
+      const pb = p.getBoundingClientRect();
+      const bb = box ? box.getBoundingClientRect() : null;
+      const chip = document.querySelector('.query-chips .chip');
+      const cs = getComputedStyle(p);
+      return {
+        hangsOffBox: !!bb && pb.top >= bb.bottom - 1,
+        insideBoxColumn: !!bb && pb.left >= bb.left - 1 && pb.right <= bb.right + 1,
+        inAnchor: !!p.closest('.query-anchor'),
+        inChipRow: !!p.closest('.query-chips'),
+        floating: getComputedStyle(p).position === 'absolute',
+        surface: cs.backgroundColor,
+        chipSurface: chip ? getComputedStyle(chip).backgroundColor : null,
+        ownSurface: !!chip && cs.backgroundColor !== getComputedStyle(chip).backgroundColor,
+        activeRow: text(p.querySelector('.suggest.is-active')),
+        rows: p.querySelectorAll('.suggest').length,
+      };
+    })(),
+    noMatch: text(document.querySelector('.suggest-none')),
+    focusInBox: !!box && document.activeElement === box,
     chipTerms: [...document.querySelectorAll('.query-chips .chip')].map((b) => text(b).replace(/×$/, '').trim()),
     count: text(document.querySelector('.query-count')),
     diagnostic: text(document.querySelector('.query-diagnostic summary')),
@@ -317,6 +343,13 @@ const PAGE = {
       await inv('add_item_tag', { id, name: 'big_breasts', kind: 'content' });
     }
     if (ids.length) await inv('add_item_tag', { id: ids[0], name: 'anal', kind: 'content', site: 'ehentai' });
+    // #95: three words the card names, one item each. sub:tag is a colon this vault spells
+    // and no keyword owns; lactation and paizuri are the rare words that used to answer
+    // nothing because they ranked below the twelve rows the suggester read before it
+    // filtered anything. All three are probe words.
+    if (ids.length) await inv('add_item_tag', { id: ids[0], name: 'sub:tag', kind: 'content' });
+    if (ids.length > 1) await inv('add_item_tag', { id: ids[1], name: 'paizuri', kind: 'content' });
+    if (ids.length > 2) await inv('add_item_tag', { id: ids[2], name: 'lactation', kind: 'content' });
     const counted = await inv('search_items', { view: 'media', query: 'big_breasts', limit: 50, withCount: true });
     return { unlocked, vaultRoot: status.vaultRoot, imports, titles, taggedNow: counted.total };
   })()`,
@@ -457,6 +490,65 @@ const PAGE = {
     hit.click();
     await sleep(900);
     return { ok: true };
+  })()`,
+
+  /** #95: the panel's own shape, sampled around one open. The chip row's position is read
+   *  twice in the same page-side run — once with the box empty, once with the panel open —
+   *  so the answer to "did the candidates push the chips down?" is a measured difference
+   *  rather than a look. The two pixel deltas are printed to the console; only booleans go
+   *  in the tracked report. */
+  panelShape: (value) => `(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const box = document.querySelector('.query-box');
+    if (!box) return { err: 'the query box is gone' };
+    const chips = document.querySelector('.query-chips');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    const type = (v) => {
+      box.focus();
+      setter.call(box, v);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    type('');
+    await sleep(700);
+    const closedTop = chips ? chips.getBoundingClientRect().top : null;
+    type(${JSON.stringify(value)});
+    let panel = null;
+    for (let i = 0; i < 40 && !panel; i += 1) {
+      await sleep(100);
+      panel = document.querySelector('.query-suggest');
+    }
+    const openTop = chips ? chips.getBoundingClientRect().top : null;
+    const bb = box.getBoundingClientRect();
+    const pb = panel ? panel.getBoundingClientRect() : null;
+    return {
+      panelSeen: !!panel,
+      chipsMovedPx: closedTop !== null && openTop !== null ? Math.round(openTop - closedTop) : null,
+      gapBelowBoxPx: pb && bb ? Math.round(pb.top - bb.bottom) : null,
+      rows: panel ? panel.querySelectorAll('.suggest').length : 0,
+    };
+  })()`,
+
+  /** Where a candidate row sits, in viewport coordinates, for a press that goes through the
+   *  browser's own input pipeline rather than `Element.click()`. */
+  rowCentre: (word) => `(async () => {
+    const rows = [...document.querySelectorAll('.query-suggest .suggest')];
+    const hit = rows.find((b) => {
+      const code = b.querySelector('code');
+      return code && code.textContent.trim() === ${JSON.stringify(word)};
+    });
+    if (!hit) return { err: 'no candidate row ' + ${JSON.stringify(word)} + '; saw ' + rows.map((b) => (b.querySelector('code') || { textContent: '?' }).textContent).join('|') };
+    const r = hit.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  })()`,
+
+  /** A point in the sidebar with no control on it: the control case for the press test. An
+   *  uncancelled press here **does** move focus out of the box, which is the rule the
+   *  candidate row answers by cancelling its own `mousedown`. */
+  sidebarPoint: () => `(async () => {
+    const el = document.querySelector('.sidebar .section');
+    if (!el) return { err: 'no sidebar section to press on' };
+    const r = el.getBoundingClientRect();
+    return { x: Math.round(r.left + 6), y: Math.round(r.top + Math.min(6, r.height / 2)) };
   })()`,
 
   /** Click a toast that carries a long reason. Chosen by its affordance rather than its
@@ -766,7 +858,10 @@ function renderReport(seen) {
     'name only when several files arrive together. Distinct titles are what let `sort:title`',
     'tell three rows apart. Two are tagged `big_breasts`, one of those also `anal` with site',
     '`ehentai`, plus 900 stub video paths so the library is 903 rows and the view\'s 300-row',
-    'page has two more pages behind it. The exe is the tree\'s own debug build;',
+    'page has two more pages behind it. Three more words go on single rows for the',
+    'autocomplete cases (#95): `sub:tag`, a colon this vault spells and no keyword owns,',
+    'and `lactation` and `paizuri`, two words one row each carries — the shape that used to',
+    'answer nothing. All three are probe words. The exe is the tree\'s own debug build;',
     '`app_status.vaultRoot` is re-checked against the throwaway path before any query is typed.',
     '',
     'The games fixtures are imported beside the paging ones rather than at the games cases,',
@@ -820,6 +915,16 @@ function renderReport(seen) {
       out.push('- autocomplete rows:');
       for (const x of s.suggest) out.push(`  - ${q(x)}`);
     }
+    // #95: a prefix with nothing behind it has to say so, and the list has to be visibly a
+    // list of candidates rather than a second row of applied chips. Colours come from the
+    // stylesheet, so they are safe to track; positions are not, so only the relations are.
+    if (s.noMatch) out.push(`- no-match line: ${q(s.noMatch)}`);
+    if (s.panel) {
+      out.push(
+        `- candidate panel: ${s.panel.rows} row(s), hangs off the box = ${s.panel.hangsOffBox}, anchored = ${s.panel.inAnchor}, floating = ${s.panel.floating}, inside the chip row = ${s.panel.inChipRow}, own surface = ${s.panel.ownSurface} (\`${s.panel.surface}\` against the chip's \`${s.panel.chipSurface}\`), highlighted row = ${q(s.panel.activeRow)}`,
+      );
+    }
+    out.push(`- focus held by the box: ${s.focusInBox}`);
     if (s.diagnostic) {
       out.push(`- diagnostic: ${q(s.diagnostic)}`);
       for (const l of s.diagnosticLines) out.push(`  - ${q(l)}`);
@@ -1081,6 +1186,9 @@ async function main() {
       if (s.error) console.log(`  inline error ${JSON.stringify(s.error)}`);
       if (s.conflict) console.log(`  conflict ${JSON.stringify(s.conflict)}`);
       if (s.suggest.length) console.log(`  suggest ${JSON.stringify(s.suggest)}`);
+      if (s.noMatch) console.log(`  no match ${JSON.stringify(s.noMatch)}`);
+      if (s.panel) console.log(`  panel ${JSON.stringify(s.panel)}`);
+      console.log(`  focus in box ${s.focusInBox}`);
       if (s.diagnostic) console.log(`  diagnostic ${JSON.stringify(s.diagnostic)} ${JSON.stringify(s.diagnosticLines)}`);
       console.log(`  paging ${JSON.stringify(s.paging)} hint ${JSON.stringify(s.pagingHint)}`);
       console.log(`  tiles ${s.tiles.length} empty ${JSON.stringify(s.empty)}`);
@@ -1147,6 +1255,166 @@ async function main() {
       ...(!s.suggest.some((x) => /has:tags/.test(x)) ? [`candidates ${JSON.stringify(s.suggest)} miss has:tags`] : []),
     ]);
 
+    // 5a. #95: the six prefixes the card names, and the three words it says never answered.
+    //     Every one of them has to put something on screen; the `-` forms keep the minus,
+    //     because excluding a tag is typed the same way as including one.
+    const PREFIX_CASES = [
+      ['ta', 'tag:'],
+      ['sub', 'sub:'],
+      ['sub:ta', 'sub:tag'],
+      ['-ta', '-tag:'],
+      ['-sub', '-sub:'],
+      ['-sub:ta', '-sub:tag'],
+      ['lac', 'lactation'],
+      ['pai', 'paizuri'],
+      ['paizuri', 'paizuri'],
+    ];
+    for (const [typed, word] of PREFIX_CASES) {
+      s = await shot(`type ${typed}`, PAGE.type(typed));
+      failures += record(`prefix \`${typed}\``, s, [
+        ...(s.suggest.length === 0
+          ? ['nothing is offered under the box, which is the silence this card was filed as']
+          : []),
+        ...(!s.suggest.some((x) => x.startsWith(word))
+          ? [`candidates ${JSON.stringify(s.suggest)} do not offer \`${word}\``]
+          : []),
+        ...(s.panel && s.panel.inChipRow ? ['the candidates are drawn inside the applied-chip row'] : []),
+        ...(s.panel && !s.panel.hangsOffBox ? ['the panel does not hang off the bottom edge of the box'] : []),
+        ...(s.panel && !s.panel.floating ? ['the panel sits in the flow instead of floating over it'] : []),
+        ...(s.panel && !s.panel.inAnchor ? ['the panel is not anchored to the box it belongs to'] : []),
+        ...(s.panel && !s.panel.ownSurface
+          ? [`the panel is drawn on the chip's own surface (${s.panel.surface} = ${s.panel.chipSurface})`]
+          : []),
+      ]);
+    }
+
+    // 5b. keyboard control, and the field word's one rule: taking `sub:` leaves the token
+    //     **open**, because the value has to keep typing inside the same word.
+    s = await shot('clear then type sub', PAGE.type('sub'));
+    s = await shot('ArrowDown to the first row', PAGE.press('ArrowDown'));
+    failures += record('one keystroke down the list', s, [
+      ...(!s.panel || s.panel.activeRow !== 'sub:'
+        ? [`the highlighted row is ${s.panel ? JSON.stringify(s.panel.activeRow) : 'no panel'}, expected \`sub:\``]
+        : []),
+      ...(s.focusInBox !== true ? ['the arrow keys moved focus out of the box'] : []),
+    ]);
+    s = await shot('Enter on the field word', PAGE.press('Enter'));
+    failures += record('a field word leaves the token open', s, [
+      ...(s.boxValue !== 'sub:'
+        ? [`the box holds ${JSON.stringify(s.boxValue)}; a space would end the token and the value would be a second term`]
+        : []),
+      ...(s.focusInBox !== true ? ['taking a row moved focus out of the box'] : []),
+      ...(s.suggest.length !== 0 ? ['the panel stayed open after a row was taken'] : []),
+    ]);
+    // The value goes on inside the same word, and this time the row is a counted tag.
+    s = await shot('type the value', PAGE.type('sub:ta'));
+    s = await shot('ArrowDown to the tag', PAGE.press('ArrowDown'));
+    failures += record('down onto the counted word', s, [
+      ...(!s.panel || s.panel.activeRow !== 'sub:tag 1'
+        ? [`the highlighted row is ${s.panel ? JSON.stringify(s.panel.activeRow) : 'no panel'}, expected \`sub:tag 1\``]
+        : []),
+    ]);
+    s = await shot('Enter on the tag', PAGE.press('Enter'));
+    failures += record('Enter runs the search the row promised', s, [
+      ...(s.boxValue !== 'sub:tag ' ? [`the box holds ${JSON.stringify(s.boxValue)}, expected "sub:tag " with the token closed`] : []),
+      ...(s.tiles.length !== 1 ? [`the grid shows ${s.tiles.length} tiles; one item carries sub:tag, so completing the word has to re-run it`] : []),
+      ...(!/sub:tag/.test(s.diagnosticLines.join(' ')) ? [`the run line does not name the completed word: ${JSON.stringify(s.diagnosticLines)}`] : []),
+      ...(s.chipTerms.join(' ') !== 'sub:tag' ? [`the chip row reads ${JSON.stringify(s.chipTerms)}`] : []),
+    ]);
+    s = await shot('type sub again', PAGE.type('sub'));
+    s = await shot('ArrowUp wraps to the last row', PAGE.press('ArrowUp'));
+    failures += record('the ends of the list are reachable', s, [
+      ...(!s.panel || s.panel.activeRow !== 'sub:tag 1'
+        ? [`ArrowUp from nothing highlighted lands on ${s.panel ? JSON.stringify(s.panel.activeRow) : 'no panel'}, expected the last row \`sub:tag 1\``]
+        : []),
+    ]);
+
+    // 5c. a press that goes through the browser's own input pipeline. `Element.click()` cannot
+    //     show this: it skips the focus decision the engine makes, and skipping it is exactly
+    //     what used to clear the list before the row answered.
+    s = await shot('type pai', PAGE.type('pai'));
+    const point = await ev(PAGE.rowCentre('paizuri'));
+    if (point.err) throw new Error(point.err);
+    await send('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1,
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    const pressed = await ev(
+      withSnap('({ focusInBox: document.activeElement === document.querySelector(".query-box"), boxValue: (document.querySelector(".query-box") || { value: null }).value })'),
+    );
+    await send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1,
+    });
+    await new Promise((r) => setTimeout(r, 900));
+    s = await ev(withSnap('snap()'));
+    failures += record('a real mouse press on a candidate row', s, [
+      ...(pressed.focusInBox !== true
+        ? [`the press left focus on ${JSON.stringify(pressed.focusInBox)} — the box blurred while the press was still in the air`]
+        : []),
+      ...(s.boxValue !== 'paizuri ' ? [`the box holds ${JSON.stringify(s.boxValue)}, expected "paizuri "`] : []),
+      ...(s.tiles.length !== 1 ? [`the grid shows ${s.tiles.length} tiles; one item carries paizuri, so the press has to re-run it`] : []),
+      ...(!/paizuri/.test(s.diagnosticLines.join(' ')) ? [`the run line does not name the word the press completed: ${JSON.stringify(s.diagnosticLines)}`] : []),
+      ...(s.chipTerms.join(' ') !== 'paizuri'
+        ? [`the chip row reads ${JSON.stringify(s.chipTerms)} — the release landed on something else once the panel closed`]
+        : []),
+    ]);
+
+    // 5d. the control for 5c: the same press on a spot with nothing that cancels it **does**
+    //     move focus out of the box, and the box losing focus does take the panel away. Both
+    //     halves of the old failure's mechanism, measured instead of asserted.
+    const spot = await ev(PAGE.sidebarPoint());
+    if (spot.err) throw new Error(spot.err);
+    s = await shot('put the panel back up', PAGE.type('paiz'));
+    if (s.suggest.length === 0) throw new Error('no panel to blur: nothing was offered for `paiz`');
+    await send('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: spot.x, y: spot.y, button: 'left', buttons: 1, clickCount: 1,
+    });
+    await send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: spot.x, y: spot.y, button: 'left', buttons: 0, clickCount: 1,
+    });
+    await new Promise((r) => setTimeout(r, 600));
+    s = await ev(withSnap('snap()'));
+    failures += record('the same press, on nothing that cancels it', s, [
+      ...(s.focusInBox !== false ? ['an uncancelled press left focus in the box, so this case measures nothing'] : []),
+      ...(s.suggest.length !== 0 ? ['the panel survived the box losing focus, so the blur rule 5c relies on is gone'] : []),
+    ]);
+
+    // 5e. a prefix with nothing behind it answers in words, and Escape answers with nothing at
+    //     all — the two are distinguishable, which is the point.
+    s = await shot('type a prefix nothing starts with', PAGE.type('zzzq'));
+    failures += record('a prefix with nothing behind it', s, [
+      ...(!s.noMatch ? [`the box is typing and the panel said nothing at all; rows=${JSON.stringify(s.suggest)}`] : []),
+      ...(!/zzzq/.test(s.noMatch || '') ? [`the sentence does not name what was typed: ${JSON.stringify(s.noMatch)}`] : []),
+    ]);
+    s = await shot('Escape', PAGE.press('Escape'));
+    failures += record('Escape closes the answer', s, [
+      ...(s.suggest.length !== 0 ? ['Escape left rows on screen'] : []),
+      ...(s.noMatch ? ['Escape answered with the no-match sentence, which is a different answer'] : []),
+      ...(s.boxValue !== 'zzzq' ? [`Escape changed the box to ${JSON.stringify(s.boxValue)}`] : []),
+    ]);
+    s = await shot('type one more letter', PAGE.type('zzzqq'));
+    failures += record('typing brings the answer back', s, [
+      ...(!s.noMatch ? ['the panel did not come back on the next keystroke'] : []),
+    ]);
+
+    // 5f. the candidates do not shove the applied chips out of the way: the chip row keeps its
+    //     place while the panel is open, which is what "a suggestion is drawn where a searched
+    //     tag is drawn" was about. The deltas are printed to the console; the report carries
+    //     the booleans, because pixels move with DPI.
+    const shapeShot = await shot('the panel open above the chip row', PAGE.type('big'));
+    const shape = await ev(PAGE.panelShape('big'));
+    if (shape.err) throw new Error(shape.err);
+    console.log(
+      `panel shape: rows=${shape.rows} gap below box=${shape.gapBelowBoxPx}px chip row moved=${shape.chipsMovedPx}px`,
+    );
+    failures += record('the panel floats, the chips stay', shapeShot, [
+      ...(!shape.panelSeen ? ['typing `big` opened no panel at all'] : []),
+      ...(shape.chipsMovedPx !== 0 ? [`the chip row moved ${shape.chipsMovedPx}px when the panel opened`] : []),
+      ...(shape.gapBelowBoxPx === null || shape.gapBelowBoxPx < 0
+        ? [`the panel top sits ${shape.gapBelowBoxPx}px from the bottom of the box`]
+        : []),
+    ]);
+
     // 6. a chip click removes the term — the box stays the source of truth, and the
     //    remaining term is still grammar
     s = await shot('type two terms', PAGE.type('big_breasts -anal'));
@@ -1196,6 +1464,10 @@ async function main() {
       ...(!/Nothing matches/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)}, expected the measured zero`] : []),
       ...(!/\b0 matches\b/.test(s.count || '') ? [`the count line reads ${JSON.stringify(s.count)}, expected 0 matches`] : []),
       ...(s.factsButton ? [`a *Measure my files* control for a vault with nothing left to measure: ${JSON.stringify(s.factsButton)}`] : []),
+      // A comparison is not a word: the box must neither offer candidates for `length>30s` nor
+      // answer it with the no-match sentence, because there is no word being completed (#95).
+      ...(s.suggest.length ? [`a comparison term was offered candidates: ${JSON.stringify(s.suggest)}`] : []),
+      ...(s.noMatch ? [`a comparison term was answered as a word: ${JSON.stringify(s.noMatch)}`] : []),
     ]);
 
     // 10. the honest empty: a term that parses and matches nothing says so, and does
@@ -1438,6 +1710,38 @@ async function main() {
       ...(!/Not measured yet/.test(s.empty || '') ? [`the games card says ${JSON.stringify(s.empty)}`] : []),
       ...(!s.factsButton || s.factsButton.disabled ? [`the games view still offers a dead button: ${JSON.stringify(s.factsButton)}`] : []),
       ...(!/not measured yet/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}`] : []),
+      ...(s.suggest.length ? [`a comparison term was offered candidates: ${JSON.stringify(s.suggest)}`] : []),
+      ...(s.noMatch ? [`a comparison term was answered as a word: ${JSON.stringify(s.noMatch)}`] : []),
+    ]);
+
+    // 14b. #95: the games box is the same component, so the same prefixes answer there. The
+    //      games fixtures carry one word the probe wrote — `probe-tag` — on two of the three.
+    s = await shot('type pro', PAGE.type('pro'));
+    failures += record('the games box answers its own prefix', s, [
+      ...(!s.suggest.some((x) => /^probe-tag/.test(x)) ? [`candidates ${JSON.stringify(s.suggest)} do not offer \`probe-tag\``] : []),
+      ...(s.panel && !s.panel.hangsOffBox ? ['the panel does not hang off the bottom edge of the games box'] : []),
+      ...(s.panel && s.panel.inChipRow ? ['the candidates are drawn inside the applied-chip row'] : []),
+    ]);
+    s = await shot('ArrowDown', PAGE.press('ArrowDown'));
+    s = await shot('Enter takes the tag', PAGE.press('Enter'));
+    failures += record('the games box completes and re-runs', s, [
+      ...(s.boxValue !== 'probe-tag ' ? [`the box holds ${JSON.stringify(s.boxValue)}, expected "probe-tag "`] : []),
+      ...(s.tiles.length !== 2 ? [`the grid shows ${s.tiles.length} tiles; two of the three games carry probe-tag`] : []),
+    ]);
+    // Back onto the fact query: the facts cases after this one need un-read `local` rows in
+    // scope, and the facts card belongs to a query that **asks** an un-read fact — an empty
+    // box has no fact to be un-read about, so clearing the box takes the card away. That is
+    // what the first run of these cases mistook for a missing card.
+    s = await shot('the fact query again', PAGE.type('size>100mb'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('the facts card comes back with the fact query', s, [
+      ...(!s.factsRow ? ['the facts card did not come back for `size>100mb`'] : []),
+      ...(!s.factsButton || s.factsButton.disabled
+        ? [`the facts card offers no live button: ${JSON.stringify(s.factsButton)}`]
+        : []),
+      ...(!/not measured yet/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}`] : []),
+      ...(s.suggest.length ? [`a comparison term was offered candidates: ${JSON.stringify(s.suggest)}`] : []),
+      ...(s.noMatch ? [`a comparison term was answered as a word: ${JSON.stringify(s.noMatch)}`] : []),
     ]);
 
     // 15. one click, one job. The strip has to show it running with its Stop control,

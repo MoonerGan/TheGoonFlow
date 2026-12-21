@@ -297,11 +297,24 @@ export type SearchPage = {
  *  including the minus already typed — so clicking it replaces the token instead
  *  of appending to it. `count` is the number of items the candidate matches **on
  *  top of the query already typed**, or `null` for a candidate that is grammar
- *  rather than a fact about this vault. */
+ *  rather than a fact about this vault.
+ *
+ *  `field` is a colon the vault's own tags spell but no keyword owns (`sub:`): the
+ *  typing has named a field, and its count would need a second statement, so it
+ *  carries no number (#95). The box must not close that token with a space. */
 export type Suggestion = {
   token: string;
-  kind: "keyword" | "value" | "tag" | "site";
+  kind: "keyword" | "value" | "tag" | "site" | "field";
   count: number | null;
+};
+
+/** What `filter_suggest` answers: the candidates, and whether the box is **typing** a
+ *  token the grammar can read at all. An empty list alone cannot tell "no such word in
+ *  this vault" from "the box does not parse yet", and only the first deserves a sentence
+ *  (#95: silence under a prefix read as a broken box). */
+export type SuggestAnswer = {
+  rows: Suggestion[];
+  typing: boolean;
 };
 
 /** Where the grid stopped: the sort key(s) of the last row actually on screen, plus the
@@ -343,7 +356,7 @@ export const searchItemIds = (view: QueryView, query?: string) =>
 /** The typed autocomplete for the half-typed box. An empty list is a normal
  *  answer: no partial token, or a box that does not parse yet. */
 export const filterSuggest = (view: QueryView, text: string, limit = 12) =>
-  invoke<Suggestion[]>("filter_suggest", { view, text, limit });
+  invoke<SuggestAnswer>("filter_suggest", { view, text, limit });
 
 /** There is no stage-count call here either: the five pipeline counts reach the games view
  *  as the `status:` autocomplete rows, each wearing the count that term answers on top of
