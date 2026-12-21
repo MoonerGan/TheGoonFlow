@@ -1897,31 +1897,37 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         split is a fixture limit rather than a choice. `booru_dapi` builds an **https** url, and
         the `proxy_url` fixture this file uses is a plain HTTP forward proxy: an `https` target
         becomes a `CONNECT` tunnel that no route in this crate answers.
-        `a_booru_post_pages_refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_gets`
-        measures exactly that, running the press, the app's own Re-fetch door, and the press
-        again: refusal `page` with the new sentence and the exact strip line
+        `a_booru_post_page_press_asks_the_metadata_api_and_refuses_with_what_it_answers` — that
+        case's name and two of its three answers changed under #81, which item 63 records; what
+        was measured on the day it was written is recorded here unchanged — measures exactly
+        that, running the press, the app's own Re-fetch door, and the press
+        again: refusal `page` with the sentence of that moment and the exact strip line
         `nothing to store: of 1 selected, 0 already in vault, 1 refused (page, not a file 1)`;
         then `sources == 1`, `enriched == 0`, `notes` empty, one failure reading
         `the rule34 metadata api refused us (fetch failed: error sending request for url
         (…/public/index.php?page=dapi&s=post&q=index&json=1&id=9000004)) and that link is not a
         file` (`ingest.rs:626-631`); one `CONNECT rule34.xxx:443` on the socket and **no other
         request**, before or after; and no media row, no candidate row, and a second summary
-        byte-identical to the first. **No test in this crate has ever read that api offline, and
-        the real hosts are no kinder**: rule34 and e621 answer it `403` with
+        byte-identical to the first. **No test in this crate had ever read that api offline, and
+        the real hosts were no kinder** — the first half changed under #81, item 63: rule34 and
+        e621 answer it `403` with
         `cf-mitigated: challenge` to both client identities this app has (measured 2026-11-14 and
         recorded at `ingest.rs:605-610`), so a user's run ends at the same sentence from a
         different reason. The picture/video split therefore lives beside the writes it belongs to,
         in
-        `ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`:
+        `ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_lead`
+        (renamed by #81, which changed the video half's answer):
         real bytes (a PNG that sniffs, a webm that sniffs) through `store_bytes_in`, then
         `apply_meta` (`ingest.rs:2700`) and `remember_candidates` (`ingest.rs:2719`) in the order
         `reenrich_item` (`ingest.rs:2600`) runs them, then the real `bulkstore::classify_item` —
         `Already` with one media row for the picture, `Refused { code: "page" }` with none
-        for the video, and `source_images_for` empty for **both** shapes.
+        for the video (that half became `PostPage` under #81, item 63), and `source_images_for`
+        empty for **both** shapes.
 
         **The sentence is per shape now, and it names only a door that was measured.** A
-        `Mode::BooruId` source gets, byte for byte: `the source is a post page, not a file — this
-        app reaches a post page only through the site's metadata api: Re-fetch metadata stores the
+        `Mode::BooruId` source got, byte for byte in that build (#81 replaced it; item 63 pins
+        the two sentences that took its place): `the source is a post page, not a file — this app
+        reaches a post page only through the site's metadata api: Re-fetch metadata stores the
         picture when that api answers and says so when it does not. A video is never stored from a
         post page: add the video's own file link under Sources, which this button does store`. The
         second half is a measurement, not a promise:
@@ -2004,9 +2010,11 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         about storing them would be **not measured**. The `page` sentence is measured on the two
         page adapters the fixture can answer, and on a booru post page's **refusal** and the door
         that works there; the other page-shaped hosts (`HOST_SUFFIXES`, `ingest.rs:90-117`) are not
-        re-fetched by any loopback case, and **no case anywhere reads a booru metadata api's
-        answer over a socket** — that half is pinned offline, beside the writes it produces
-        (`ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`),
+        re-fetched by any loopback case, and **no case anywhere read a booru metadata api's
+        answer over a socket** — true until #81 gave that read a test-only api origin and the press
+        its own resolution (item 63); the half below was pinned offline, beside the writes it
+        produces
+        (`ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_lead`),
         because the api url is `https` and the fixture proxy is plain HTTP.
 
         **Scale, measured, both profiles.** The classification takes the global vault
@@ -2963,5 +2971,93 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         real vault's most common word sits outside the first 200 — the Rust test proves the cut
         exists, not how often it bites. *The games grid past three fixtures*, and the *Firefox* half
         of #66 and the **HEVC / VP8 / AV1** codec rows, are unchanged from items 61 and 60.
+
+    63. **A booru post page is a lead the press resolves** (#81). Measured 2026-12-21. Item 54
+        recorded that *Store selected* answered a wired booru post page with `page, not a file` and
+        sent the user to Re-fetch, a door that stores a picture but records a video's bytes
+        nowhere; the card asked for the clip to be storable by the press itself. It is now: the
+        press makes **one** read of that site's own metadata api and stores the file the api names.
+        `DESIGN.md` D26a is the decision; this item is the measurement.
+        - **Where the read lives, and what stayed put.** The resolution is `run_work`'s new
+          `Action::Resolve` arm, so the cancellation boundary, the `done/total` denominator and the
+          per-site polite lane are the ones the stores already use rather than a second loop with
+          its own. `classify_item` still asks a host for **nothing** — it answers
+          `Decision::PostPage { site, remote_id }` for a wired page that names an id, and the same
+          row-only `page` refusal for everything else. Nothing is scraped, no file host or mirror is
+          guessed, and there is no second fetch lane: the url comes from `ingest::booru_api_paths`,
+          the builder the metadata readers already use. The unwired hosts (danbooru, safebooru,
+          yande.re, konachan, rule34hentai, realbooru, hypnohub, allthefallen) gained **no route**,
+          which is a test, not a comment.
+        - **Seven new cases and one rename; every row below is what the fixture was *asked*, not
+          what the code could ask.** `asked` is the fixture's ordered list.
+          | case (`bulkstore::tests`) | asked, in order | what it proves |
+          | --- | --- | --- |
+          | `a_post_page_press_resolves_through_the_wired_api_and_stores_the_video` | api, file | one api read names a webm, the press stores it: stored 1, video 1, refused 0, one note `no first-frame thumbnail`; the link the api named is recorded as a source; a second press is `already` and asks for **nothing** |
+          | `a_post_page_press_stores_a_picture_post_without_a_second_press` | api, file | the picture half, stored by the **same** press through the same `fetch_one` the Sources button uses: stored 1, `full` row, second press `already`, two requests total |
+          | `a_wired_e621_page_resolves_through_its_own_reader_shape` | api (`posts/9000008.json`), file | e621 replies in a different shape (`post.file.url`); its own reader path resolves and stores, one read plus one file |
+          | `a_deleted_post_refuses_with_the_apis_own_answer_and_records_nothing` | api, api | an empty `posts: []` answers `post not found (deleted?)` and a non-json reply answers `api reply was not json`, each inside the pinned frame with code `page`; one request per page, **no** file fetch, and no source row — a file link enters the vault only when the api named one |
+          | `a_booru_post_page_press_asks_the_metadata_api_and_refuses_with_what_it_answers` | `rule34.xxx:443` × 3 | production keeps the `https` api origin (the seam is test-only), so a real press asks **once**, refuses `page` with the api's own failure inside the frame, and stores nothing; Re-fetch's own sentence is unchanged by this card; a second press asks again — the api answer is never cached — and says the same words |
+          | `a_post_page_on_a_host_with_no_wired_api_never_leaves_the_vault` | nothing | a danbooru page stays an offline refusal with **zero** requests even with the seam open, and the strip keeps the `nothing to store: of 1 selected…` sentence item 54 pinned |
+          | `a_stopped_run_never_asks_the_metadata_api` | nothing | a job cancelled before the run reports stopped, reached 0, no refusal rows — Stop never spends a request on an api read |
+          | `ingest::tests::the_api_routes_the_store_button_resolves_with_are_the_readers_own_urls` | — | the resolution's urls are the readers' own strings byte for byte, gelbooru's `pid=` and e621's `posts/<id>.json` included, and the eight unwired boorus plus ehentai / exhentai / f95 stay unwired |
+          | `ingest::tests::a_posts_own_file_is_judged_by_its_bytes…ends_as_a_lead` (renamed from `…_ends_as_a_page`) | — | the re-fetch lane is untouched: a picture post still ends `Already`; a video post now answers `PostPage { site: "rule34", remote_id: "9000009" }` instead of a `page` refusal forever |
+          | `the_same_post_page_becomes_storeable_when_a_source_names_the_video_file` (kept) | file only | **a file source beats the page lead**, so this item never touches the api: one request, 1 video stored. The door stays load-bearing because the live api is closed (below) |
+        - **Three sentences, and which bytes are pinned.**
+          | shape | the words | the pin |
+          | --- | --- | --- |
+          | a wired page whose api read failed | `the source is a post page, not a file — the rule34 metadata api did not name its file (the api's own answer): add the file's own link under Sources, which this button does store` | both halves compared byte for byte, the middle is the reader's own sentence, so the words change when the answer does |
+          | a page on a host with no wired api, or a page url naming no post id | `the source is a post page, not a file — this app has no metadata api for that site, or the url names no post id: add the file's own link under Sources, which this button does store` | compared in full |
+          | every other page (f95 thread, e-hentai gallery, a fixture page) | unchanged from item 54 | the two cases item 54 pinned still compare the whole sentence |
+          What was **deleted** is named, not hidden: `… this app reaches a post page only through
+          the site's metadata api: Re-fetch metadata stores the picture when that api answers … A
+          video is never stored from a post page: …` — a direction item 54 had already measured
+          could not store a clip. The strip line changed with it: a wired page is now `applicable`,
+          so it reads `stored 0, skipped 1: 1 refused (page, not a file 1) (1 to store of 1
+          selected)`, and `nothing to store: of 1 selected, 0 already in vault, 1 refused (page,
+          not a file 1)` remains the shape for the pages with nothing to resolve.
+        - **The seam, and what it is not.** `Inner::booru_api_base` is `None` in every real run; a
+          test sets it so the api read lands on a plain-HTTP origin the loopback proxy can answer,
+          because an `https` api target reaches a plain HTTP proxy only as a `CONNECT` tunnel. That
+          is why the resolution is finally measured offline and why the same case still measures
+          what a real press looks like when the api cannot be reached. One test process had to be
+          killed on the way here: the first draft of the picture case held the vault mutex across a
+          second press and deadlocked, so the run never finished; it was killed by pid (this
+          session's own `cargo test` tree, nothing else), the guard is now dropped before the
+          second press, and the case passes.
+        - **Re-pointed pointers.** Six code pointers in the comments and test docs this card wrote
+          were checked against the file and corrected: `ingest.rs:2719` → `2797`
+          (`remember_candidates`), `2700` → `2778` (`apply_meta`), `2529` → `2607`
+          (`media::put_full_image`), `725-734` → `761-771` and `726-729` → `757-760`
+          (`post_from_json`), `lib.rs:2326` → `2899` (`add_source`). The same drift sits on **24**
+          further occurrences of ten such numbers in `bulkstore.rs`, `docs/TESTING.md` and
+          `docs/DEVELOPMENT.md`; every one was read at the cited line and found wrong, and **none
+          was swept** — a repo-wide pointer sweep is what #80 item 2 is waiting on.
+        - **Gates.**
+
+          | check | result |
+          | --- | --- |
+          | `cargo fmt --all` | exit `0` |
+          | `cargo test -p goonflow-desktop --lib` | exit `0` — **166 passed, 0 failed, 13 ignored** (159 before this card; +7 cases, 1 rename) |
+          | `cargo test --workspace --all-targets` | exit `0` — **360 passed, 0 failed, 15 ignored** (goon-core 188 + 2, desktop 166 + 13, vault 4, locator 2) |
+          | `cargo build -p goonflow-desktop` | exit `0` |
+          | `cargo clippy --workspace --all-targets` | exit `0` with **5** warnings — the same five items 61 and 62 recorded (`media.rs`, `companion.rs`, `video.rs`, `videothumb.rs` × 2); this card added none. With `-D warnings` the build **fails** on `media.rs:1827`, so §7's "clippy reports 0" is **not met at HEAD** and this item does not claim it |
+          | `node tools\char-audit.js` | **CLEAN, 142 files** |
+          | `node tools\probe-guard-check.js` | **6/6 OK** |
+          | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 16 name-in-range, 114 failed, 209 not measured**, byte-identical to the run before this card (diffed as JSON: nothing newly failed, nothing newly resolved, no citation added); no file under `docs/plan` was edited |
+          | `tsc --noEmit`, `vite build`, `svelte-check`, `filter-ui-probe` | **not measured** — `git status` shows four `.rs` files and three docs, so no UI file was touched and the frontend gates were not run |
+        - **Not measured, and why.** *A live resolution succeeds*: **not measured**, and it is the
+          card's central caveat — rule34 and e621 answer that metadata api `403` with
+          `cf-mitigated: challenge` to both client identities this app has (`ingest.rs:605-610`,
+          measured 2026-11-14), so a real press on those hosts today refuses, and what the cases
+          above prove is the code path against an api that answers. *gelbooru's live answer*: its
+          `pid=` route is pinned as a url only, never read live. *Any real host's json shape*: the
+          two bodies here are the dapi `posts[]` and e621's `post.file.url` as recorded from
+          earlier rounds; no real reply was read this round. *The api read carrying a real cookie*:
+          the fixture sends none, so the cookie-gating of the read is inherited from
+          `http::client_for` and not measured. *A resolved clip with a real first frame*: the
+          fixture webm yields no tile, so the note is measured and the tile after a real resolution
+          is not. *A video post whose api answer names a non-video file, or a redirect off-site*:
+          no case, and no claim. The **HEVC / VP8 / AV1** rows and the *Firefox* half of #66 are
+          unchanged from items 60 and 61.
 
 ## 4. House rules that prevent whole classes of damage

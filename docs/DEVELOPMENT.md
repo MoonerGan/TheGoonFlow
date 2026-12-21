@@ -1415,8 +1415,8 @@ tools/
     danbooru-family **post page** reaches its file only through the site's metadata api
     (`ingest::classify` answers `Mode::BooruId`, `fetch_meta_with`'s `BooruId` arms,
     `ingest.rs:601-641`), and for that shape the old promise was a lie: a post names exactly
-    **one** file, `post_from_json` (`ingest.rs:709`) keeps `Meta { tags, ..Default }` and
-    records no candidate (`:726-729`), and what becomes of the bytes is decided by sniffing them
+    **one** file, `post_from_json` (`ingest.rs:740`) keeps `Meta { tags, ..Default }` and
+    records no candidate (`:757-760`), and what becomes of the bytes is decided by sniffing them
     (`store_bytes_in`, `ingest.rs:546-578`) — a picture lands in the vault inside that same pass,
     so the next press answers `already`, while a video yields one sentence
     (`video (video/webm) — kept as a link, not stored in the vault`, `ingest.rs:563-568`), no
@@ -1424,11 +1424,14 @@ tools/
     never `source_images`. The post-page sentence therefore states the api door,
     states what a video means, and names the one door that does store it — the file's own link
     added under Sources (`add_source`, `src-tauri/src/lib.rs:2326`), measured flipping the same item from
-    `page` to `Applicable(Action::Video)` and fetching it in one request. That is a copy change
+    `page` to `Applicable(Action::Video)` and fetching it in one request. That was a copy change
     over a measured split, not page-to-file resolution: **a booru post page whose file is a video
-    cannot be stored by this app as it stands**, and closing that would mean recording the post's
-    own `file_url` as a candidate or resolving the page inside the pass — neither is done here,
-    and both are reported rather than smoothed over. TESTING item 54 carries the two new cases,
+    could not be stored by this app as it then stood**, and closing it meant resolving the page
+    inside the pass — which **#81 did**, in `run_work`'s `Action::Resolve` arm, one read of that
+    same api on the site's own polite lane (`DESIGN.md` D26a, TESTING item 63). The paragraph
+    above is what was true before that card and is kept because it is what was measured then; the
+    Sources door stays measured and load-bearing because the live api is still closed to this
+    client. TESTING item 54 carries the two cases of that round,
     the fixture limit that forced the measurement to be split in two (the api url is `https` and
     the loopback `proxy_url` fixture is a plain HTTP proxy, so no route there can answer it), and
     the real host's own answer (`403` with `cf-mitigated: challenge`, measured 2026-11-14).
