@@ -177,11 +177,12 @@
     return null;
   });
 
-  const cursor = $derived<PageCursor | undefined>(
-    items.length
-      ? { updatedAt: items[items.length - 1].updatedAt, id: items[items.length - 1].id }
-      : undefined,
-  );
+  /** Where the last page stopped. The backend mints it from the row its page ended on
+   *  (#90), so the view never has to know what the current order is: `sort:title` hands
+   *  back a title, the default order hands back a stamp, and a cursor belonging to a
+   *  different order answers page 1 — the grid starts over when the sort changes instead
+   *  of skipping rows it cannot locate. */
+  let nextCursor = $state<PageCursor | null>(null);
   const querying = $derived(text.trim() !== "");
 
   async function runQuery(withCount: boolean, append = false) {
@@ -192,11 +193,12 @@
         "games",
         committed || undefined,
         PAGE,
-        append ? cursor : undefined,
+        append ? (nextCursor ?? undefined) : undefined,
         withCount,
       );
       if (mine !== seq) return;
       items = append ? [...items, ...page.items] : page.items;
+      nextCursor = page.nextCursor;
       // A page never changes the query, so `withCount: false` answering `total: null`
       // must not wipe a total this query already paid for (invariant 27).
       if (page.total !== null) total = page.total;
@@ -219,6 +221,7 @@
         needsFacts = false;
         shapes = [];
         hasMore = false;
+        nextCursor = null;
       }
       queryError = String(e);
     }

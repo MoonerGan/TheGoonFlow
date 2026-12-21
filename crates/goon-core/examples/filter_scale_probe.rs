@@ -63,6 +63,15 @@ const QUERIES: &[&str] = &[
     // the negation is measured next to the positive form it is supposed to cost the
     // same as.
     "-ext:gif",
+    // #90: the order became something the box can say, so a typed order is part of what
+    // the grid pays for, not a free re-render. These are the shapes the dropdown offers:
+    // a plain column, a fact key (a subquery per row), two keys, a fact under a filter,
+    // and the default order flipped. The walk in a typed order is its own section below.
+    "sort:title",
+    "sort:size",
+    "sort:circle sort:title",
+    "big_breasts sort:size:asc",
+    "sort:updated:asc",
 ];
 
 fn main() -> Result<(), String> {
@@ -146,6 +155,10 @@ fn main() -> Result<(), String> {
     // code can meet.
     tag_predicate_shape(&conn).map_err(|e| format!("tag predicate shape: {e}"))?;
 
+    // #90: the order is now a term in the box, so a typed order is part of what the grid
+    // pays for. Read-only, and before `paging`, which ends by deleting rows.
+    sort_costs(&conn).map_err(|e| format!("typed orders: {e}"))?;
+
     // Last of the read-only sections, because it ends by deleting rows: decision 10
     // (plan §9), measured instead of argued.
     paging(&conn).map_err(|e| format!("paging: {e}"))?;
@@ -172,11 +185,37 @@ fn main() -> Result<(), String> {
 /// production never runs. TEXT on both sides, which is stage S3's order.
 const ORDER: &str = db::GRID_ORDER;
 
-/// Where `updated_at` sits in `db::PAGE_COLUMNS`. Both page readers take it from
+/// Where `updated_at` sits in `db::page_columns`. Both page readers take it from
 /// that column, so the cursor the probe measures is built from the same value the
-/// `ORDER BY` compares — and both shapes return the same seven columns, which is
-/// what makes their timings comparable.
+/// `ORDER BY` compares — and both shapes return the same columns, which is what makes
+/// their timings comparable. #90 made the column list a function of the order and gave
+/// the grid's own order one extra column, `items.updated_at AS _key0`: that is the
+/// value the cursor is minted from, and a stamp column costs nothing to read twice.
 const UPDATED_AT_COLUMN: usize = 6;
+
+/// A cursor in the grid's own order, made by hand. Production mints a cursor from the
+/// page it came from (`db::page_rows`), but this probe measures the shipping statement
+/// against statements it writes itself, so it has to be able to say "the run stopped on
+/// this row" without reading a page first - and `sort` has to be spelled the way the
+/// order spells it, or `page_statement` reads the cursor as belonging to another sort
+/// and answers page 1.
+fn grid_cursor(stamp: String, id: String) -> db::PageCursor {
+    db::PageCursor {
+        sort: query::Sort::spec(query::Sort::GRID),
+        keys: vec![Some(db::CursorValue::Text(stamp))],
+        id,
+    }
+}
+
+/// The stamp a grid-order cursor stopped on. The hand-written statements below bind
+/// their own parameters, so they want the value rather than the cursor, and `_key0` is
+/// `items.updated_at`, which is why it is always text here.
+fn stamp_of(cursor: &db::PageCursor) -> String {
+    match cursor.keys.first() {
+        Some(Some(db::CursorValue::Text(stamp))) => stamp.clone(),
+        other => panic!("the grid cursor's first key is a stamp, got {other:?}"),
+    }
+}
 
 /// The page shape this stage **replaced**, kept here as the counter-example: the
 /// page statement production runs contains no offset anywhere in it.
@@ -186,7 +225,10 @@ fn offset_page(
     plan: &query::Plan,
     offset: i64,
 ) -> Vec<(String, String)> {
-    let sql = format!("{}{where_sql}{ORDER} LIMIT ? OFFSET ?", db::PAGE_COLUMNS);
+    let sql = format!(
+        "{}{where_sql}{ORDER} LIMIT ? OFFSET ?",
+        db::page_columns(query::Sort::GRID)
+    );
     let mut params = plan.params.clone();
     params.push(query::Value::Int(PAGE));
     params.push(query::Value::Int(offset));
@@ -248,17 +290,17 @@ fn page_costs(conn: &Connection, text: &str) -> rusqlite::Result<()> {
     // statement production runs.
     let first = cursor_page(conn, &plan, None);
     let last = first.last().expect("page 1 has rows");
-    let seed = db::PageCursor {
-        updated_at: last.1.clone(),
-        id: last.0.clone(),
-    };
+    let seed = grid_cursor(last.1.clone(), last.0.clone());
     let mut off_params = plan.params.clone();
     off_params.push(query::Value::Int(PAGE));
     off_params.push(query::Value::Int((pages.max(1) - 1) * PAGE));
     explain_shape(
         conn,
         "offset page",
-        &format!("{}{where_sql}{ORDER} LIMIT ? OFFSET ?", db::PAGE_COLUMNS,),
+        &format!(
+            "{}{where_sql}{ORDER} LIMIT ? OFFSET ?",
+            db::page_columns(query::Sort::GRID),
+        ),
         &off_params,
     );
     let (cur_sql, cur_params) = db::page_statement(Scope::Media, &plan, Some(&seed), PAGE);
@@ -280,12 +322,7 @@ fn page_costs(conn: &Connection, text: &str) -> rusqlite::Result<()> {
     for &page in &depths {
         while walked < page - 1 {
             match cursor_page(conn, &plan, cursor.as_ref()).last() {
-                Some((id, at)) => {
-                    cursor = Some(db::PageCursor {
-                        updated_at: at.clone(),
-                        id: id.clone(),
-                    })
-                }
+                Some((id, at)) => cursor = Some(grid_cursor(at.clone(), id.clone())),
                 None => break,
             }
             walked += 1;
@@ -318,6 +355,97 @@ fn page_costs(conn: &Connection, text: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// #90: what a typed order costs at the design target, and what it costs to **keep
+/// reading** in it. The grid's own order has `items_updated_idx` behind it and its cursor
+/// form written out beside it; a `sort:` over a fact has neither — its key is a subquery,
+/// and the keyset comparison mentions that subquery once per arm. So the sort and the walk
+/// are measured here instead of assumed free: the deep-page line is the one that decides
+/// whether a sorted grid still meets the ~50 ms budget decision 9 set for the page.
+fn sort_costs(conn: &Connection) -> rusqlite::Result<()> {
+    for text in [
+        "sort:title",
+        "sort:size",
+        "sort:circle sort:title",
+        "big_breasts sort:size:asc",
+        "sort:updated:asc",
+    ] {
+        let plan = query::parse(text, Scope::Media)
+            .unwrap_or_else(|e| panic!("{text:?} must parse for the probe: {}", e.message))
+            .plan();
+        let spec = query::Sort::spec(plan.order());
+        let total = db::count_matches(conn, Scope::Media, &plan)?;
+        // How many rows the order's first key holds a value for. An all-NULL key is a
+        // different query from a filled one — every row ties, so the id carries the walk —
+        // and the record has to say which of the two these timings describe.
+        let where_sql = db::planned_where(Scope::Media, &plan);
+        let key = plan.order()[0].field.expr();
+        let filled: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM items {where_sql} AND ({key}) IS NOT NULL"),
+            rusqlite::params_from_iter(plan.params.iter()),
+            |r| r.get(0),
+        )?;
+        println!("\ntyped order {text:?} -> {spec}");
+        println!("  {total} matches; first key non-null on {filled} of them");
+
+        let page = timed(|| {
+            db::search_items(conn, Scope::Media, &plan, PAGE, None, true).expect("page + total")
+        });
+        println!(
+            "  page 1 with its paired total: p50 {} ms, p95 {} ms",
+            page.0, page.1
+        );
+
+        // The plan SQLite picks to continue in this order, printed rather than summarised.
+        let first = db::search_items(conn, Scope::Media, &plan, PAGE, None, false)?;
+        let Some(cursor) = first.next_cursor.clone() else {
+            println!("  no cursor: page 1 came back empty, so there is nothing to walk");
+            continue;
+        };
+        let (sql, params) = db::page_statement(Scope::Media, &plan, Some(&cursor), PAGE);
+        explain_shape(conn, "sort page 2", &sql, &params);
+
+        // The walk: untimed up to each depth, timed at it, and every row it passes checked
+        // against every row it has already shown. An order the cursor cannot resume in
+        // shows up here as the same id twice, not as a pretty number.
+        let mut seen: std::collections::HashSet<String> =
+            first.items.iter().map(|it| it.id.clone()).collect();
+        if seen.len() != first.items.len() {
+            panic!("{text:?} page 1 showed one item twice");
+        }
+        let mut cur = Some(cursor);
+        let mut walked = 1_i64;
+        for depth in [2_i64, 5, 10, 20] {
+            while walked < depth - 1 {
+                let step = db::search_items(conn, Scope::Media, &plan, PAGE, cur.as_ref(), false)?;
+                for it in &step.items {
+                    if !seen.insert(it.id.clone()) {
+                        panic!(
+                            "{text:?} page {}: item {} showed twice in the walk",
+                            walked + 1,
+                            it.id
+                        );
+                    }
+                }
+                cur = step.next_cursor;
+                walked += 1;
+            }
+            let t = timed(|| {
+                db::search_items(conn, Scope::Media, &plan, PAGE, cur.as_ref(), false)
+                    .expect("deep page")
+            });
+            println!(
+                "  page {depth:>2} (page alone): p50 {} ms, p95 {} ms",
+                t.0, t.1
+            );
+        }
+        println!(
+            "  the walk held {} distinct items over {walked} pages",
+            seen.len()
+        );
+    }
+    Ok(())
+}
+
 /// The correctness half. Read four pages the way the grid used to read them, delete
 /// 20 000 of the matched rows in grid order through the same predicate - the size of
 /// #73's *Delete selected* - and then continue the walk both ways. Ranks are
@@ -340,12 +468,7 @@ fn delete_shift(conn: &Connection, text: &str) -> rusqlite::Result<()> {
     let mut cursor: Option<db::PageCursor> = None;
     for _ in 0..4 {
         match cursor_page(conn, &plan, cursor.as_ref()).last() {
-            Some((id, at)) => {
-                cursor = Some(db::PageCursor {
-                    updated_at: at.clone(),
-                    id: id.clone(),
-                })
-            }
+            Some((id, at)) => cursor = Some(grid_cursor(at.clone(), id.clone())),
             None => break,
         }
     }
@@ -469,7 +592,7 @@ fn row_value_page(
 ) -> Result<Vec<String>, String> {
     let sql = row_value_sql(where_sql);
     let mut params = plan.params.clone();
-    params.push(query::Value::Text(cursor.updated_at.clone()));
+    params.push(query::Value::Text(stamp_of(cursor)));
     params.push(query::Value::Text(cursor.id.clone()));
     params.push(query::Value::Int(PAGE));
     let mut stmt = match conn.prepare_cached(&sql) {
@@ -486,13 +609,13 @@ fn row_value_page(
 fn row_value_sql(where_sql: &str) -> String {
     format!(
         "{}{where_sql} AND (items.updated_at, items.id) < (?,?){ORDER} LIMIT ?",
-        db::PAGE_COLUMNS
+        db::page_columns(query::Sort::GRID)
     )
 }
 
 fn row_value_params(plan: &query::Plan, cursor: &db::PageCursor) -> Vec<query::Value> {
     let mut params = plan.params.clone();
-    params.push(query::Value::Text(cursor.updated_at.clone()));
+    params.push(query::Value::Text(stamp_of(cursor)));
     params.push(query::Value::Text(cursor.id.clone()));
     params.push(query::Value::Int(PAGE));
     params
@@ -548,10 +671,7 @@ fn index_and_cursor_forms(conn: &Connection) -> rusqlite::Result<()> {
                 if let Some((id, at)) =
                     offset_page(conn, &where_sql, &plan, (pages - 2) * PAGE).last()
                 {
-                    deep = Some(db::PageCursor {
-                        updated_at: at.clone(),
-                        id: id.clone(),
-                    });
+                    deep = Some(grid_cursor(at.clone(), id.clone()));
                 }
             }
             if let Some(cursor) = &deep {
@@ -665,7 +785,10 @@ fn desc_page(
     } else {
         " LIMIT ?"
     };
-    let sql = format!("{}{where_sql}{filter}{DESC_ORDER}{tail}", db::PAGE_COLUMNS);
+    let sql = format!(
+        "{}{where_sql}{filter}{DESC_ORDER}{tail}",
+        db::page_columns(query::Sort::GRID)
+    );
     let mut params = plan.params.clone();
     if let Some((_, at)) = cursor {
         params.push(query::Value::Text(at.clone()));
@@ -726,7 +849,10 @@ fn descending_pair(conn: &Connection) -> rusqlite::Result<()> {
         explain_shape(
             conn,
             "page 1",
-            &format!("{}{where_sql}{DESC_ORDER} LIMIT ?", db::PAGE_COLUMNS),
+            &format!(
+                "{}{where_sql}{DESC_ORDER} LIMIT ?",
+                db::page_columns(query::Sort::GRID)
+            ),
             &desc_params(&plan, None),
         );
         let mut deep: Vec<(String, String)> = Vec::new();
@@ -736,7 +862,7 @@ fn descending_pair(conn: &Connection) -> rusqlite::Result<()> {
                 "row-value",
                 &format!(
                     "{}{where_sql} AND (items.updated_at, items.id) < (?,?){DESC_ORDER} LIMIT ?",
-                    db::PAGE_COLUMNS
+                    db::page_columns(query::Sort::GRID)
                 ),
                 &desc_params(&plan, Some(cursor)),
             );
@@ -800,7 +926,7 @@ const ROW_FIRST: &str = "EXISTS (SELECT 1 FROM item_tags AS it \
 fn tag_sql(predicate: &str, with_cursor: bool) -> String {
     format!(
         "{} WHERE items.kind IN ('gallery','post') AND ({}){}{ORDER} LIMIT ?",
-        db::PAGE_COLUMNS,
+        db::page_columns(query::Sort::GRID),
         predicate,
         if with_cursor { db::AFTER_CURSOR } else { "" },
     )
@@ -812,8 +938,8 @@ fn tag_params(fold: &str, cursor: Option<&db::PageCursor>) -> Vec<query::Value> 
         query::Value::Text(fold.to_string()),
     ];
     if let Some(c) = cursor {
-        params.push(query::Value::Text(c.updated_at.clone()));
-        params.push(query::Value::Text(c.updated_at.clone()));
+        params.push(query::Value::Text(stamp_of(c)));
+        params.push(query::Value::Text(stamp_of(c)));
         params.push(query::Value::Text(c.id.clone()));
     }
     params.push(query::Value::Int(PAGE));
@@ -903,12 +1029,7 @@ fn tag_predicate_shape(conn: &Connection) -> rusqlite::Result<()> {
                     let seed = stmt
                         .query_map(
                             rusqlite::params![fold, fold, PAGE, (pages - 2) * PAGE],
-                            |r| {
-                                Ok(db::PageCursor {
-                                    updated_at: r.get(1)?,
-                                    id: r.get(0)?,
-                                })
-                            },
+                            |r| Ok(grid_cursor(r.get(1)?, r.get(0)?)),
                         )
                         .expect("seed runs")
                         .collect::<Result<Vec<_>, _>>()
@@ -1053,12 +1174,7 @@ fn cardinality_crossover(conn: &Connection) -> rusqlite::Result<()> {
                 let seed = stmt
                     .query_map(
                         rusqlite::params![fold, fold, PAGE, (pages - 2) * PAGE],
-                        |r| {
-                            Ok(db::PageCursor {
-                                updated_at: r.get(1)?,
-                                id: r.get(0)?,
-                            })
-                        },
+                        |r| Ok(grid_cursor(r.get(1)?, r.get(0)?)),
                     )
                     .expect("seed runs")
                     .collect::<Result<Vec<_>, _>>()
@@ -1457,7 +1573,7 @@ fn shape_row(conn: &Connection, fold: &str) -> String {
 }
 
 /// The id-only form of a hand-built predicate statement, for `EXPLAIN QUERY PLAN`: the
-/// thumbnail `EXISTS` in [`db::PAGE_COLUMNS`] is identical in every shape, and its own
+/// thumbnail `EXISTS` in [`db::page_columns`] is identical in every shape, and its own
 /// `USE TEMP B-TREE` would be read as the page's sort. See [`driving_step`].
 fn probe_explain(predicate: &str) -> String {
     format!(

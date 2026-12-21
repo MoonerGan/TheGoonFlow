@@ -1462,13 +1462,18 @@ fn planned(conn: &rusqlite::Connection, query: &goon_core::query::Query) -> goon
 /// the SQL — a query can never open the other view (D14, and `planned_where` in
 /// `db.rs` enforces it).
 ///
-/// `after` is the cursor of the last row the grid showed; `None` is page one. There
-/// is no page number and no offset, because an offset is a position in a list that
-/// *Delete selected* may have just shortened: at 100k items, deleting 20 000 matched
-/// rows and then continuing by offset starts **1 200 surviving rows past** where the
-/// user was, so those rows are never shown (`filter_scale_probe`, TESTING item 45).
-/// The cursor compares on the grid's own sort key, so the next page is the next page
-/// no matter what was deleted behind it.
+/// `after` is the cursor the previous page handed back (`SearchPage.nextCursor`), or
+/// `None` for page one. There is no page number and no offset, because an offset is a
+/// position in a list that *Delete selected* may have just shortened: at 100k items,
+/// deleting 20 000 matched rows and then continuing by offset starts **1 200 surviving
+/// rows past** where the user was, so those rows are never shown (`filter_scale_probe`,
+/// TESTING item 45). The cursor compares on the order this query asked for, so the next
+/// page is the next page no matter what was deleted behind it.
+///
+/// A cursor belongs to the order it was read from: #90 made the order something the box
+/// can say (`sort:size sort:title`), and keys from another order do not locate a row in
+/// this one, so a mismatched cursor answers page 1 — which is the grid starting over
+/// when the user changes the sort, rather than a page that silently skips rows.
 ///
 /// `with_count` is the cost switch the measurements forced on this wire. The count is
 /// a second statement over the **whole** result: measured at 100k items it costs
@@ -3461,6 +3466,7 @@ mod integration_tests {
             total: None,
             needs_facts: false,
             shapes: vec![],
+            next_cursor: None,
         };
         let json = serde_json::to_string(&uncounted).unwrap();
         assert!(json.contains("\"total\":null"), "{json}");
@@ -3470,6 +3476,7 @@ mod integration_tests {
             total: Some(0),
             needs_facts: false,
             shapes: vec![],
+            next_cursor: None,
         };
         assert!(
             serde_json::to_string(&counted)
@@ -3495,6 +3502,7 @@ mod integration_tests {
             total: Some(0),
             needs_facts: false,
             shapes: parsed.shapes.iter().map(|note| note.to_string()).collect(),
+            next_cursor: None,
         };
         let json = serde_json::to_string(&page).unwrap();
         assert_eq!(page.shapes.len(), 2, "{json}");
@@ -3511,20 +3519,46 @@ mod integration_tests {
         assert!(json.contains("\"shapes\":[\"big_breasts:"), "{json}");
     }
 
-    /// #76 decision 10: the page cursor on the wire. Tauri builds [`goon_core::db::PageCursor`]
-    /// from the JS object by serde, so the field spelling is protocol: `updatedAt`
-    /// has to be the JSON name the grid read the stamp out of, and a cursor whose
-    /// spelling drifted deserialises as if the caller sent nothing at all - page one
-    /// forever, which looks like a 300-item library rather than like a bug.
+    /// #76 decision 10, and #90's shape: the page cursor on the wire. Tauri builds
+    /// [`goon_core::db::PageCursor`] from the JS object by serde, so the field spelling
+    /// is protocol, and a cursor whose spelling drifted deserialises as if the caller
+    /// sent nothing at all - page one forever, which looks like a 300-item library
+    /// rather than like a bug.
+    ///
+    /// #90 made it a **list** of keys plus the order they belong to, because a `sort:`
+    /// term can order the grid by a column the grid never renders: a grid paging by
+    /// `sort:size` has to hand back a size, and the stamp is no longer the only key.
     #[test]
-    fn the_page_cursor_travels_the_wire_on_the_grid_sort_key() {
+    fn the_page_cursor_travels_the_wire_on_the_sort_keys() {
         let cursor: goon_core::db::PageCursor =
-            serde_json::from_str(r#"{"updatedAt":"1760000000","id":"w1"}"#).unwrap();
+            serde_json::from_str(r#"{"sort":"updated:desc","keys":["1760000000"],"id":"w1"}"#)
+                .unwrap();
         assert_eq!(
-            (cursor.updated_at.as_str(), cursor.id.as_str()),
-            ("1760000000", "w1"),
-            "the two halves of the grid's own ORDER BY, under the names the grid sends"
+            cursor.sort, "updated:desc",
+            "the order the keys were read from, spelled the way Sort::spec spells it"
         );
+        assert_eq!(
+            cursor.keys,
+            vec![Some(goon_core::db::CursorValue::Text("1760000000".into()))],
+            "the grid's own ORDER BY keys, under the names the grid sends"
+        );
+        assert_eq!(cursor.id, "w1");
+
+        // A number crosses as a number, not as a digit string. This is the whole point
+        // of typing the keys: `sort:size` pages on `media.bytes`, an INTEGER, and a
+        // cursor that bound "4096" as text would compare a number column against a
+        // string - SQLite orders by storage class then, not by value.
+        let bytes: goon_core::db::PageCursor =
+            serde_json::from_str(r#"{"sort":"size:desc","keys":[4096],"id":"w2"}"#).unwrap();
+        assert_eq!(
+            bytes.keys,
+            vec![Some(goon_core::db::CursorValue::Int(4096))],
+            "{bytes:?}"
+        );
+        // An unmeasured fact is null, which is the group that sorts last.
+        let unprobed: goon_core::db::PageCursor =
+            serde_json::from_str(r#"{"sort":"size:desc","keys":[null],"id":"w3"}"#).unwrap();
+        assert_eq!(unprobed.keys, vec![None], "{unprobed:?}");
 
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         goon_core::db::init_schema(&conn).unwrap();
@@ -3558,14 +3592,9 @@ mod integration_tests {
                 "page {} still reports the whole result",
                 page + 1
             );
-            let last = match got.items.last() {
-                Some(row) => row,
-                None => break,
-            };
-            cursor = Some(goon_core::db::PageCursor {
-                updated_at: last.updated_at.clone(),
-                id: last.id.clone(),
-            });
+            // The backend mints the cursor from the row the page ended on, so the
+            // caller never has to know what the current order is (#90).
+            cursor = got.next_cursor.clone();
             walked.extend(got.items.into_iter().map(|row| row.id));
         }
         assert_eq!(

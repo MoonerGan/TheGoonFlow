@@ -153,11 +153,12 @@
    *  one import can make one item out of several files, so `ext:gif ext:mp4` is simply a
    *  zero the grid reports honestly. `status:` is single-valued, and games check that. */
 
-  const cursor = $derived<PageCursor | undefined>(
-    items.length
-      ? { updatedAt: items[items.length - 1].updatedAt, id: items[items.length - 1].id }
-      : undefined,
-  );
+  /** Where the last page stopped. The backend mints it from the row its page ended on
+   *  (#90), so the view never has to know what the current order is: `sort:size` hands
+   *  back a size, the default order hands back a stamp, and a cursor belonging to a
+   *  different order answers page 1 — which is the grid starting over when the user
+   *  changes the sort, rather than skipping rows it cannot locate. */
+  let nextCursor = $state<PageCursor | null>(null);
   const querying = $derived(text.trim() !== "");
 
   async function runQuery(withCount: boolean, append = false) {
@@ -168,11 +169,12 @@
         "media",
         committed || undefined,
         PAGE,
-        append ? cursor : undefined,
+        append ? (nextCursor ?? undefined) : undefined,
         withCount,
       );
       if (mine !== seq) return;
       items = append ? [...items, ...page.items] : page.items;
+      nextCursor = page.nextCursor;
       // A page never changes the query, so `withCount: false` answering `total: null`
       // must not wipe a total this query already paid for: the number on screen either
       // belongs to the query on screen or is not shown at all (invariant 27). Every
@@ -199,6 +201,7 @@
         needsFacts = false;
         shapes = [];
         hasMore = false;
+        nextCursor = null;
       }
       queryError = String(e);
     }

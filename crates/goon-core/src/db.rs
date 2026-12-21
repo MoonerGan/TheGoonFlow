@@ -2,7 +2,7 @@
 //! DB (whole-vault nuke stays trivial); content-hash keyed for dedup.
 
 use crate::model::{Item, ItemKind, Status};
-use crate::query::{closed_values, keywords, Plan, Scope, SuggestCtx, Value};
+use crate::query::{closed_values, keywords, Dir, Plan, Scope, Sort, SuggestCtx, Value};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1498,77 +1498,254 @@ pub struct SearchPage {
     /// claim someone can check instead of a guess, and stage S5's query box prints
     /// it (decision 13, condition 4: the choice is printed, not implied).
     pub shapes: Vec<String>,
+    /// The cursor for the row this page ended on, or `None` when the page was empty.
+    /// The backend builds it from the row's own sort keys (#90) precisely so the caller
+    /// never has to know what the current order is: a grid that pages by `sort:size`
+    /// gets a cursor carrying a size, and a grid that pages by stamp gets a stamp. The
+    /// same `ORDER BY` produced both, so they cannot disagree.
+    pub next_cursor: Option<PageCursor>,
 }
-
-/// Where the grid stopped: the sort key of the last row the user was actually
-/// shown. The grid asks for "the next `limit` rows after this one", not "skip N
-/// rows", because an offset is a position in a list that a bulk action keeps
-/// changing. `filter_scale_probe` deletes 20 000 matched rows out of a 64 092-row
-/// result and reads the next page both ways (TESTING item 45): the `OFFSET` read
-/// starts **1 200 surviving rows past** where the user was, so those rows are never
-/// shown, while the cursor read starts at the first survivor after the cursor and
-/// passes nothing over. #73's *Delete selected* is that delete.
+/// Where the grid stopped, so the next page can start after it: the sort keys of the
+/// last row actually shown, plus the id that breaks every tie. The grid asks for "the
+/// next `limit` rows after this one", never "skip N rows", because an offset is a
+/// position in a list that a bulk action keeps changing: `filter_scale_probe` deletes
+/// 20 000 matched rows out of a 64 092-row result and reads the next page both ways
+/// (TESTING item 45), and the `OFFSET` read starts **1 200 surviving rows past** where
+/// the user was, so those rows are never shown, while the cursor read starts at the
+/// first survivor after the cursor and passes nothing over. #73's *Delete selected* is
+/// that delete.
 ///
-/// Both fields are one struct rather than two optional arguments because half a
-/// cursor is not a question: a cursor with the stamp but not the id would drop the
-/// id tie-break, and page 1 and page 2 would stop being disjoint — the same defect
-/// the `ORDER BY` already carries a tie-break to prevent.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// #90 made it a **list of keys** instead of one stamp, because a `sort:` term can
+/// order the grid by any column or fact the vault holds, and a cursor has to name the
+/// same position the `ORDER BY` does. The keys are that row's own sort-expression
+/// values, read out of the page statement ([`page_columns`]); `None` means the row's
+/// fact is unmeasured, which is the group that sorts last.
+///
+/// The order travels with the cursor because a cursor read against a different order is
+/// a different question: `sort` is the order this cursor was read from
+/// ([`Sort::spec`]), and a cursor whose order no longer matches answers page 1 - which
+/// is #90's "changing the sort resets to page 1", and the only honest thing a stale
+/// cursor can do, since keys from another order do not locate a row in this one.
+///
+/// The app mints this struct (`page_rows` hands a page back its own last row's keys),
+/// so a caller cannot build half a cursor by accident: a half-cursor with the stamp but
+/// not the id would drop the tie-break, and page 1 and page 2 would stop being disjoint.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PageCursor {
-    /// `items.updated_at` **as stored** — TEXT, ten digits — because the grid's
-    /// order compares that TEXT, so the cursor has to compare in the same order
-    /// (see the order note on [`search_items`]).
-    pub updated_at: String,
+    /// The order it was read from, canonically spelled: `updated:desc`, or
+    /// `size:desc,title:asc`.
+    pub sort: String,
+    /// One entry per sort key, in the same order as the `ORDER BY`. A number stays a
+    /// number and a stamp stays text: `items.updated_at` is TEXT while `media.bytes` is
+    /// an INTEGER, and binding a stamp as a number would compare across storage classes
+    /// - `NULL < INTEGER < TEXT` - instead of comparing the values.
+    pub keys: Vec<Option<CursorValue>>,
     pub id: String,
+}
+
+/// One sort key's value, exactly as the row answered it. Untagged on the wire: a stamp
+/// is `"1760000500"`, a byte count is `4096`, an unmeasured fact is `null`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum CursorValue {
+    Int(i64),
+    Real(f64),
+    Text(String),
+}
+
+impl CursorValue {
+    /// The value as the paging predicate binds it. The type is the point: the cursor
+    /// has to compare the way the `ORDER BY` compared.
+    fn bind(&self) -> Value {
+        match self {
+            CursorValue::Int(i) => Value::Int(*i),
+            CursorValue::Real(f) => Value::Real(*f),
+            CursorValue::Text(t) => Value::Text(t.clone()),
+        }
+    }
+}
+
+/// One sort key, read straight out of the page's own `_keyN` column, so the cursor is
+/// the value SQLite ordered by rather than a value somebody re-derived.
+fn read_key(r: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<Option<CursorValue>> {
+    match r.get::<_, Option<rusqlite::types::Value>>(idx)? {
+        None => Ok(None),
+        Some(rusqlite::types::Value::Integer(i)) => Ok(Some(CursorValue::Int(i))),
+        Some(rusqlite::types::Value::Real(f)) => Ok(Some(CursorValue::Real(f))),
+        Some(rusqlite::types::Value::Text(t)) => Ok(Some(CursorValue::Text(t))),
+        // No sortable field answers a BLOB, so landing here means the column list and
+        // the sort list disagree - a bug, and reported as one instead of turned into a
+        // value that would silently page to the wrong place.
+        Some(rusqlite::types::Value::Blob(_)) => Err(rusqlite::Error::InvalidColumnType(
+            idx,
+            format!("_key{idx}"),
+            rusqlite::types::Type::Blob,
+        )),
+        Some(rusqlite::types::Value::Null) => Ok(None),
+    }
 }
 
 /// The grid's order, as one string, because three readers have to agree on it: the
 /// page, the select-all id list, and `filter_scale_probe`'s counter-example. The id
-/// tie-break is not decoration — an importer stamps a batch in the same second, and
-/// without it the page-1 and page-2 sorts are independent, which repeats some rows
-/// and silently drops others. It is also what makes a cursor possible at all: a row
+/// tie-break is not decoration - an importer stamps a batch in the same second, and
+/// without it the page-1 and page-2 sorts are independent, which repeats some rows and
+/// silently drops others. It is also what makes a cursor possible at all: a row
 /// whose place in the order is not unique cannot name a position to resume after.
-pub const GRID_ORDER: &str = " ORDER BY updated_at DESC, items.id";
+///
+/// #90 made the order something a query can say, so this is the **default**: it is
+/// `Sort::order_clause(Sort::GRID)`, and
+/// `the_grid_order_is_the_generated_sort_clause` pins the two so the fallback cannot
+/// drift from the generated one.
+pub const GRID_ORDER: &str = " ORDER BY items.updated_at DESC, items.id";
 
-/// The cursor half, as its own fragment, because it has to read exactly like
-/// [`GRID_ORDER`]: `<` on the stamp (sorted DESC) and `>` on the id inside the tie
-/// (sorted ASC). No other paging shape may use a different pair, and no row is ever
-/// skipped by arithmetic. Public for the same reason [`PAGE_COLUMNS`] is: the probe
-/// measures candidate page shapes against this one, and a candidate that invented its
-/// own cursor predicate would be timing something production never runs.
+/// The cursor half of the **default** order, as its own fragment, because it has to
+/// read exactly like [`GRID_ORDER`]: `<` on the stamp (sorted DESC) and `>` on the id
+/// inside the tie (ASC). No other paging shape may use a different pair, and no row is
+/// ever skipped by arithmetic. Public, and pinned by
+/// `the_default_cursor_is_what_after_clause_builds`, which measures the generated
+/// fragment against this string: #90 added a builder for a list of keys, and the grid's
+/// own order has to keep the statement — and the index — it always had.
+///
+/// The parens around each arm are the builder's, not meaning: it spells one arm per key
+/// the same way whatever the order is, and SQLite parses `(a) OR (b)` as `a OR b`. The
+/// pin is what matters — this string is what `filter_scale_probe`'s hand-written
+/// statements splice in, so a generated clause that changed shape would stop the probe
+/// from measuring the shipping SQL.
 pub const AFTER_CURSOR: &str =
-    " AND (items.updated_at < ? OR (items.updated_at = ? AND items.id > ?))";
+    " AND ((items.updated_at < ?) OR (items.updated_at = ? AND items.id > ?))";
 
-/// The row shape of one grid page, as its own fragment. Public for the same reason
+/// The row shape of one grid page, as its own function. Public for the same reason
 /// [`planned_where`] is: `filter_scale_probe` times the `OFFSET` page this stage
 /// replaced against the shipping statement, and a counter-example that selected a
-/// different column list would be comparing different work — the thumbnail `EXISTS`
+/// different column list would be comparing different work - the thumbnail `EXISTS`
 /// alone is a correlated subquery per row.
-pub const PAGE_COLUMNS: &str = "SELECT id, kind, title, status, version,
+///
+/// Beyond the columns the grid renders, it carries **one column per sort key**
+/// (`_key0`, `_key1`, ...). That is what makes #90's cursor rule true rather than
+/// aspirational: the cursor is rebuilt from the sort key plus the id, and the only
+/// honest source for a row's size or stamp is the value SQLite ordered that row by. A
+/// caller that asked for `sort:size` cannot reconstruct the key from the columns it was
+/// shown, and guessing from what the tile printed is how a page 2 starts in the wrong
+/// place.
+pub fn page_columns(sort: &[Sort]) -> String {
+    let mut keys = String::new();
+    for (i, s) in sort.iter().enumerate() {
+        keys.push_str(&format!(", {} AS _key{i}", s.field.expr()));
+    }
+    format!(
+        "SELECT id, kind, title, status, version,
                 EXISTS (SELECT 1 FROM media m WHERE m.item_id = items.id AND m.kind = 'thumb'),
-                updated_at
-         FROM items";
+                updated_at{keys}
+         FROM items"
+    )
+}
 
-/// The page statement: the one predicate, then the cursor, then the limit. Public
-/// so `filter_scale_probe` times and explains the string production runs instead of
-/// a paraphrase of it — the `OFFSET` variant the probe compares that against is the
-/// shape this replaced, and it exists nowhere else in the codebase.
+/// The cursor predicate for one sort, in exactly the order `Sort::order_clause`
+/// spells: the rows strictly after the cursor row. Written as one OR per key, because
+/// that is what a lexicographic comparison means - "everything before this key equal,
+/// and past it here" - with a final arm that ties on every key and moves on the id.
+///
+/// Three rules keep it honest rather than merely short:
+///
+/// * a key whose cursor value is `None` (an unmeasured fact, which sorts **last**) has
+///   no "after" arm at all: nothing follows the last group except by a later key or the
+///   id. Its "equal" arm is `expr IS NULL`.
+/// * a nullable key's "after" arm is `expr IS NULL OR expr <op> ?`: an unmeasured row
+///   does come after a measured one, in either direction, because nulls are last.
+/// * a column that cannot be NULL gets no null arm, which is what keeps the grid's own
+///   order able to range-seek on `items_updated_idx` - see the plan test.
+///
+/// `None` means "this cursor is not a position in this order": the cursor names the
+/// order it was read from, and one from a different sort cannot locate a row here, so
+/// the caller reads page 1 (#90).
+pub fn after_clause(sort: &[Sort], cursor: &PageCursor) -> Option<(String, Vec<Value>)> {
+    if cursor.sort != Sort::spec(sort) || cursor.keys.len() != sort.len() {
+        return None;
+    }
+    // A column that cannot be NULL has no unmeasured group, so a cursor saying it does
+    // is not a position in this order at all.
+    for (i, key) in sort.iter().enumerate() {
+        if !key.field.nullable() && cursor.keys[i].is_none() {
+            return None;
+        }
+    }
+    // Each arm is built left to right and its parameters are pushed in the same order
+    // its `?` marks appear, which is the rule every fragment in this crate follows.
+    let equal = |key: &Sort, value: &Option<CursorValue>, params: &mut Vec<Value>| {
+        let expr = key.field.expr();
+        if !key.field.nullable() {
+            let bound = value.as_ref()?;
+            params.push(bound.bind());
+            return Some(format!("{expr} = ?"));
+        }
+        match value {
+            // Rows in the unmeasured group are tied on this key by definition.
+            None => Some(format!("({expr} IS NULL)")),
+            Some(v) => {
+                params.push(v.bind());
+                Some(format!("({expr} IS NOT NULL AND {expr} = ?)"))
+            }
+        }
+    };
+    let after = |key: &Sort, value: &CursorValue, params: &mut Vec<Value>| -> String {
+        let expr = key.field.expr();
+        let op = if key.dir == Dir::Desc { "<" } else { ">" };
+        params.push(value.bind());
+        if key.field.nullable() {
+            format!("({expr} IS NULL OR {expr} {op} ?)")
+        } else {
+            format!("{expr} {op} ?")
+        }
+    };
+
+    let mut arms: Vec<String> = Vec::with_capacity(sort.len() + 1);
+    let mut params: Vec<Value> = Vec::new();
+    for (i, key) in sort.iter().enumerate() {
+        let Some(value) = cursor.keys[i].as_ref() else {
+            continue;
+        };
+        let mut parts: Vec<String> = Vec::with_capacity(i + 1);
+        for (earlier, earlier_key) in sort.iter().zip(cursor.keys.iter()).take(i) {
+            parts.push(equal(earlier, earlier_key, &mut params)?);
+        }
+        parts.push(after(key, value, &mut params));
+        arms.push(format!("({})", parts.join(" AND ")));
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(sort.len() + 1);
+    for (key, key_value) in sort.iter().zip(cursor.keys.iter()) {
+        parts.push(equal(key, key_value, &mut params)?);
+    }
+    parts.push("items.id > ?".to_string());
+    params.push(Value::Text(cursor.id.clone()));
+    arms.push(format!("({})", parts.join(" AND ")));
+    Some((format!(" AND ({})", arms.join(" OR ")), params))
+}
+
+/// The page statement: the one predicate, then the cursor, then the order, then the
+/// limit. Public so `filter_scale_probe` times and explains the string production runs
+/// instead of a paraphrase of it - the `OFFSET` variant the probe compares that against
+/// is the shape this replaced, and it exists nowhere else in the codebase.
+///
+/// The order is whatever the plan's `sort:` terms asked for (#90), and the cursor is
+/// read against that same order: a cursor from a different sort is ignored, which is
+/// the card's "changing the sort resets to page 1".
 pub fn page_statement(
     scope: Scope,
     plan: &Plan,
     after: Option<&PageCursor>,
     limit: i64,
 ) -> (String, Vec<Value>) {
-    let mut sql = format!("{PAGE_COLUMNS}{}", planned_where(scope, plan));
+    let sort = plan.order();
+    let mut sql = format!("{}{}", page_columns(sort), planned_where(scope, plan));
     let mut params = plan.params.clone();
     if let Some(cursor) = after {
-        sql.push_str(AFTER_CURSOR);
-        params.push(Value::Text(cursor.updated_at.clone()));
-        params.push(Value::Text(cursor.updated_at.clone()));
-        params.push(Value::Text(cursor.id.clone()));
+        if let Some((clause, cursor_params)) = after_clause(sort, cursor) {
+            sql.push_str(&clause);
+            params.extend(cursor_params);
+        }
     }
-    sql.push_str(GRID_ORDER);
+    sql.push_str(&Sort::order_clause(sort));
     sql.push_str(" LIMIT ?");
     params.push(Value::Int(limit));
     (sql, params)
@@ -1607,17 +1784,19 @@ pub fn search_items(
     after: Option<&PageCursor>,
     with_count: bool,
 ) -> rusqlite::Result<SearchPage> {
+    let (items, next_cursor) = page_rows(conn, scope, plan, limit, after)?;
     Ok(SearchPage {
-        items: page_items(conn, scope, plan, limit, after)?,
+        items,
         total: with_count
             .then(|| count_matches(conn, scope, plan))
             .transpose()?,
         needs_facts: plan.needs_facts() && facts_missing(conn, &plan.unmeasured)?,
         shapes: plan.shapes.iter().map(|note| note.to_string()).collect(),
+        next_cursor,
     })
 }
 
-/// One page of the grid, **without** the paired total.
+/// One page of the grid, **without** the paired total or a cursor.
 ///
 /// The same statement, order and cursor rules as [`search_items`]; this is the half
 /// a keystroke can afford while the total waits for the query the user commits to.
@@ -1630,14 +1809,45 @@ pub fn page_items(
     limit: i64,
     after: Option<&PageCursor>,
 ) -> rusqlite::Result<Vec<ItemSummary>> {
+    Ok(page_rows(conn, scope, plan, limit, after)?.0)
+}
+
+/// One page plus the cursor for the row it ended on (#90).
+///
+/// The cursor is read from the same rows the caller is shown, which is the only way
+/// "the cursor is rebuilt from the sort key plus id" can be true: the page's own
+/// `_keyN` columns are the values SQLite ordered by, so a page two continues where
+/// page one stopped whatever the order was - `sort:size`, `sort:status sort:title`, or
+/// the default stamp order - without the caller knowing which.
+pub fn page_rows(
+    conn: &Connection,
+    scope: Scope,
+    plan: &Plan,
+    limit: i64,
+    after: Option<&PageCursor>,
+) -> rusqlite::Result<(Vec<ItemSummary>, Option<PageCursor>)> {
+    let sort = plan.order();
+    let spec = Sort::spec(sort);
+    let keys = sort.len();
     let (sql, params) = page_statement(scope, plan, after, limit);
     let mut stmt = conn.prepare_cached(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), map_item_summary)?;
-    let mut items = Vec::new();
-    for row in rows {
-        items.push(row?);
+    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+    let mut items: Vec<ItemSummary> = Vec::new();
+    let mut cursor: Option<PageCursor> = None;
+    while let Some(row) = rows.next()? {
+        let summary = map_item_summary(row)?;
+        let mut values = Vec::with_capacity(keys);
+        for i in 0..keys {
+            values.push(read_key(row, 7 + i)?);
+        }
+        cursor = Some(PageCursor {
+            sort: spec.clone(),
+            keys: values,
+            id: summary.id.clone(),
+        });
+        items.push(summary);
     }
-    Ok(items)
+    Ok((items, cursor))
 }
 
 /// How many items the predicate matches across the whole library. With an empty
@@ -1659,8 +1869,9 @@ pub fn search_item_ids(
     plan: &Plan,
 ) -> rusqlite::Result<Vec<String>> {
     let sql = format!(
-        "SELECT items.id FROM items{}{GRID_ORDER}",
-        planned_where(scope, plan)
+        "SELECT items.id FROM items{}{}",
+        planned_where(scope, plan),
+        Sort::order_clause(plan.order())
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(plan.params.iter()), |r| {
@@ -1849,6 +2060,12 @@ pub fn suggest(
         // and emitting them twice would be two autocomplete rows per stage.
         if key != "status" {
             for value in closed_values(key) {
+                // `sort:status` is the one value the grammar knows and this view does
+                // not: a media item has no pipeline stage to order by (D14), so the
+                // parser refuses the term and the dropdown must not offer it.
+                if key == "sort" && *value == "status" && scope == Scope::Media {
+                    continue;
+                }
                 if completes(value) {
                     rows.push(Suggestion {
                         token: format!("{minus}{key}:{value}"),
@@ -3112,6 +3329,19 @@ pub(crate) fn legacy_ids(conn: &Connection, kind: &str, source: Option<&str>) ->
 mod tests {
     use super::*;
 
+    /// A cursor in the grid's own order, written by hand. Production mints every
+    /// cursor itself (`page_rows` hands a page back the keys of its own last row), so
+    /// this exists only for the tests that want to hand in a cursor no page could have
+    /// produced - the row-value counter-example - and for the ones that read a page and
+    /// then continue from it.
+    fn stamp_cursor(stamp: &str, id: &str) -> PageCursor {
+        PageCursor {
+            sort: Sort::spec(Sort::GRID),
+            keys: vec![Some(CursorValue::Text(stamp.to_string()))],
+            id: id.to_string(),
+        }
+    }
+
     #[test]
     fn schema_initializes_and_is_idempotent() {
         let conn = Connection::open_in_memory().unwrap();
@@ -3552,10 +3782,10 @@ mod tests {
             Some(2),
             "the committed query pays for the total"
         );
-        let cursor = PageCursor {
-            updated_at: first.items[0].updated_at.clone(),
-            id: first.items[0].id.clone(),
-        };
+        let cursor = first
+            .next_cursor
+            .clone()
+            .expect("a page with a row has a cursor");
         let second = search_items(&conn, Scope::Games, &plan, 1, Some(&cursor), false).unwrap();
         assert_eq!(
             second
@@ -4664,11 +4894,10 @@ mod tests {
                 true,
             )
             .unwrap();
-            let last = page.items.last().expect("a page of the fixture has a row");
-            cursor = Some(PageCursor {
-                updated_at: last.updated_at.clone(),
-                id: last.id.clone(),
-            });
+            cursor = Some(
+                page.next_cursor
+                    .expect("a page of the fixture has a row, so a cursor"),
+            );
             paged.extend(page.items.into_iter().map(|i| i.id));
         }
         assert_eq!(
@@ -4706,10 +4935,10 @@ mod tests {
         let first = search_items(&conn, Scope::Media, &Plan::default(), 2, None, true).unwrap();
         let shown: Vec<String> = first.items.iter().map(|i| i.id.clone()).collect();
         assert_eq!(shown, ["q_big", "q_small"]);
-        let cursor = PageCursor {
-            updated_at: first.items[1].updated_at.clone(),
-            id: first.items[1].id.clone(),
-        };
+        let cursor = first
+            .next_cursor
+            .clone()
+            .expect("two rows on the page, so a cursor");
         conn.execute("DELETE FROM items WHERE id IN ('q_big','q_small')", [])
             .unwrap();
 
@@ -4768,10 +4997,7 @@ mod tests {
     #[test]
     fn a_row_value_cursor_is_the_wrong_comparison_for_a_mixed_direction_order() {
         let conn = query_fixture();
-        let cursor = PageCursor {
-            updated_at: "1760000500".into(),
-            id: "q_big".into(),
-        };
+        let cursor = stamp_cursor("1760000500", "q_big");
         // What ships: `AFTER_CURSOR`, `<` on the stamp and `>` on the id inside the tie.
         let page = search_items(
             &conn,
@@ -6010,5 +6236,283 @@ mod tests {
                 .needs_facts,
             "and the page is allowed to say so"
         );
+    }
+
+    // ---------- #90: the order, and the cursor that walks it ----------
+
+    /// The grid's order exists as one hand-written string and as a generated clause,
+    /// and this pins that they are the same text: the page, the select-all id list and
+    /// this probe's counter-example are three readers of one order, and a fallback that
+    /// drifts from the generated one means they quietly disagree.
+    #[test]
+    fn the_grid_order_is_the_generated_sort_clause() {
+        assert_eq!(Sort::order_clause(Sort::GRID), GRID_ORDER);
+        assert_eq!(Sort::order_clause(Plan::default().order()), GRID_ORDER);
+    }
+
+    /// The generated cursor for the grid's own order is the string that shipped before
+    /// #90 added a builder: same `<` on the stamp, same `>` on the id inside the tie,
+    /// same three binds in the same order. A clause that merely read *equivalently*
+    /// would let the shipping paging statement change shape without anyone noticing.
+    #[test]
+    fn the_default_cursor_is_what_after_clause_builds() {
+        let cursor = stamp_cursor("1760000500", "q_big");
+        let (clause, params) = after_clause(Sort::GRID, &cursor).expect("a grid-order cursor");
+        assert_eq!(clause, AFTER_CURSOR, "{clause}");
+        assert_eq!(
+            params,
+            vec![
+                Value::Text("1760000500".into()),
+                Value::Text("1760000500".into()),
+                Value::Text("q_big".into()),
+            ],
+            "stamp, stamp, id - the same three binds in the same order"
+        );
+    }
+
+    /// Reads every page by cursor. A paging bug shows up here as a row seen twice or
+    /// never at all, which is the failure that matters, rather than as a wrong first
+    /// page. The page bound is the guard: a broken cursor would otherwise loop forever.
+    fn walk(conn: &Connection, plan: &Plan, limit: i64) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        let mut cursor: Option<PageCursor> = None;
+        for _ in 0..64 {
+            let page =
+                search_items(conn, Scope::Media, plan, limit, cursor.as_ref(), false).unwrap();
+            if page.items.is_empty() {
+                return seen;
+            }
+            seen.extend(page.items.into_iter().map(|i| i.id));
+            cursor = page.next_cursor;
+        }
+        panic!("the walk never ended after 64 pages of {limit}: {seen:?}");
+    }
+
+    /// A page hands back the keys SQLite ordered it by - a number for a byte count, a
+    /// string for a stamp, `None` for a fact nobody measured - and walking by that
+    /// cursor visits every row exactly once. That is #90's whole claim in one test: the
+    /// cursor is rebuilt from the sort key plus the id, whatever the sort was.
+    #[test]
+    fn a_page_walk_by_size_visits_every_row_once() {
+        let conn = query_fixture();
+        let plan = query::parse("sort:size:desc", Scope::Media).unwrap().plan();
+        let all = search_item_ids(&conn, Scope::Media, &plan).unwrap();
+        assert_eq!(
+            all,
+            ["q_big", "q_video", "q_small", "q_disk", "q_unprobed"],
+            "biggest first, and the two nobody measured last, tied and broken by id"
+        );
+        for limit in [1, 2, 3, 4] {
+            assert_eq!(walk(&conn, &plan, limit), all, "pages of {limit}");
+        }
+        // And the key really is the number, not the stamp: a text-bound size would
+        // compare across storage classes and order by type instead of by value.
+        let page = search_items(&conn, Scope::Media, &plan, 2, None, false).unwrap();
+        let cursor = page.next_cursor.expect("two rows, so a cursor");
+        assert_eq!(cursor.sort, "size:desc");
+        assert_eq!(
+            cursor.keys,
+            vec![Some(CursorValue::Int(900_000))],
+            "the page ended on the 900 000 B clip: {cursor:?}"
+        );
+    }
+
+    /// Two keys where the first is unmeasured for every row, so it ties: the second
+    /// key, then the id, have to carry the order, or the walk repeats rows and skips
+    /// others. The tied key also exercises the `IS NULL` equality arm, the one place a
+    /// cursor has to say "this row's fact is missing" rather than "zero".
+    #[test]
+    fn a_two_key_sort_with_a_tied_first_key_walks_once() {
+        let conn = query_fixture();
+        let plan = query::parse("sort:circle sort:title:desc", Scope::Media)
+            .unwrap()
+            .plan();
+        let all = search_item_ids(&conn, Scope::Media, &plan).unwrap();
+        assert_eq!(
+            all,
+            ["q_unprobed", "q_small", "q_disk", "q_video", "q_big"],
+            "every circle is missing, so the titles run Z to A"
+        );
+        for limit in [1, 2, 3] {
+            assert_eq!(walk(&conn, &plan, limit), all, "pages of {limit}");
+        }
+    }
+
+    /// A fact nobody measured sorts last in **both** directions: it is the absence of a
+    /// measurement, not a zero, and a zero would put it at the front of an ascending
+    /// sort (invariant 27).
+    #[test]
+    fn an_unmeasured_fact_sorts_last_in_both_directions() {
+        let conn = query_fixture();
+        let asc = query::parse("sort:size:asc", Scope::Media).unwrap().plan();
+        let ids = search_item_ids(&conn, Scope::Media, &asc).unwrap();
+        assert_eq!(
+            ids,
+            ["q_small", "q_video", "q_big", "q_disk", "q_unprobed"],
+            "the measured three smallest first, then the two unmeasured - never first"
+        );
+        let desc = query::parse("sort:size:desc", Scope::Media).unwrap().plan();
+        let back = search_item_ids(&conn, Scope::Media, &desc).unwrap();
+        assert_eq!(
+            back[3..],
+            ["q_disk", "q_unprobed"],
+            "and last when it flips"
+        );
+
+        // The page that ends inside the measured group hands a **number** to the page
+        // that reads the unmeasured group: a null row is after every measured one.
+        let three = search_items(&conn, Scope::Media, &asc, 3, None, false).unwrap();
+        let over = search_items(
+            &conn,
+            Scope::Media,
+            &asc,
+            2,
+            three.next_cursor.as_ref(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            over.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["q_disk", "q_unprobed"],
+            "the two unmeasured rows, in id order, and nothing from the measured group"
+        );
+        // A cursor inside the unmeasured group has no "after this key" arm at all - it
+        // moves on the id, and does not wrap back to the measured rows.
+        let four = search_items(&conn, Scope::Media, &asc, 4, None, false).unwrap();
+        let last = search_items(
+            &conn,
+            Scope::Media,
+            &asc,
+            2,
+            four.next_cursor.as_ref(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            last.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["q_unprobed"],
+            "one row left, and it is the one after q_disk"
+        );
+    }
+
+    /// An item has several sources and no "own" one, so the source key is the
+    /// alphabetically first slug - a rule, not a fact the vault claimed, and pinned
+    /// here so it cannot drift into "whichever row SQLite reached first".
+    #[test]
+    fn the_source_key_is_the_alphabetically_first_slug() {
+        let conn = query_fixture();
+        conn.execute(
+            "INSERT INTO sources (item_id, site, url) VALUES
+                ('q_big','local','file:///D:/example/fixture/again'),
+                ('q_big','e-hentai','https://eh.example/fixture/0')",
+            [],
+        )
+        .unwrap();
+        let plan = query::parse("sort:source sort:title", Scope::Media)
+            .unwrap()
+            .plan();
+        assert_eq!(
+            search_item_ids(&conn, Scope::Media, &plan).unwrap(),
+            ["q_big", "q_small", "q_video", "q_unprobed", "q_disk"],
+            "e-hentai before ehentai, then the gelbooru pair by title, then local"
+        );
+    }
+
+    /// A cursor belongs to the order it was read from. Change the sort and the old keys
+    /// are not a position in the new one, so the read starts at page 1 (#90) instead of
+    /// comparing against columns that mean something else.
+    #[test]
+    fn a_cursor_from_another_sort_starts_at_page_one() {
+        let conn = query_fixture();
+        let by_title = query::parse("sort:title", Scope::Media).unwrap().plan();
+        let first = search_items(&conn, Scope::Media, &by_title, 2, None, false).unwrap();
+        assert_eq!(
+            first
+                .items
+                .iter()
+                .map(|i| i.id.as_str())
+                .collect::<Vec<_>>(),
+            ["q_big", "q_video"],
+            "Fixture big, Fixture clip"
+        );
+        let cursor = first.next_cursor.expect("two rows, so a cursor");
+        assert_eq!(cursor.sort, "title:asc");
+        assert_eq!(
+            cursor.keys,
+            vec![Some(CursorValue::Text("Fixture clip".into()))],
+            "the key is the value the ORDER BY used: {cursor:?}"
+        );
+
+        // The same cursor against the stamp order: not a position there, so the grid
+        // starts over rather than skipping rows it cannot locate.
+        let page = search_items(
+            &conn,
+            Scope::Media,
+            &Plan::default(),
+            2,
+            Some(&cursor),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            page.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["q_big", "q_small"],
+            "page 1 of the newest-first order, which is what a shared stamp gives"
+        );
+        // And a cursor with the wrong number of keys is the same refusal.
+        let two_keys = PageCursor {
+            sort: "status:asc,title:asc".into(),
+            keys: vec![Some(CursorValue::Text("seen".into()))],
+            id: "q_big".into(),
+        };
+        let plan = query::parse("sort:status sort:title", Scope::Games)
+            .unwrap()
+            .plan();
+        assert!(
+            after_clause(plan.order(), &two_keys).is_none(),
+            "the keys are one short of the order the cursor claims"
+        );
+    }
+
+    /// The page carries the key columns it ordered by, and only when asked for them:
+    /// the grid's own order pays for one extra column, a two-key sort for two, and the
+    /// cursor has nowhere honest to come from if they are not there.
+    #[test]
+    fn a_page_selects_one_column_per_sort_key() {
+        assert_eq!(page_columns(Sort::GRID).matches("_key").count(), 1);
+        assert_eq!(page_columns(&[]).matches("_key").count(), 0);
+        let two = query::parse("sort:size sort:title", Scope::Media)
+            .unwrap()
+            .sorts;
+        let sql = page_columns(&two);
+        assert_eq!(sql.matches("_key").count(), 2, "{sql}");
+        assert!(sql.contains("items.title AS _key1"), "{sql}");
+        assert!(sql.contains("_key0"), "{sql}");
+    }
+
+    /// The dropdown must not offer a word the box would then refuse: `sort:status` is
+    /// grammar, but a media item has no pipeline stage to order by (D14).
+    #[test]
+    fn the_media_box_offers_only_the_sorts_it_accepts() {
+        let conn = query_fixture();
+        let media_rows = suggestions(&conn, "sort:", Scope::Media);
+        assert!(
+            !media_rows.iter().any(|r| r.0 == "sort:status"),
+            "the media view refuses this term: {media_rows:?}"
+        );
+        assert_eq!(media_rows.len(), 8, "{media_rows:?}");
+        let games_rows = suggestions(&conn, "sort:", Scope::Games);
+        assert!(
+            games_rows.iter().any(|r| r.0 == "sort:status"),
+            "the games view does have a pipeline: {games_rows:?}"
+        );
+        assert_eq!(games_rows.len(), 9, "{games_rows:?}");
+        for (token, kind, count) in &media_rows {
+            assert_eq!(*kind, "value", "{token}");
+            assert_eq!(
+                *count, None,
+                "a sort field is grammar, not a countable fact about this vault"
+            );
+        }
     }
 }

@@ -198,6 +198,223 @@ impl DateValue {
     }
 }
 
+/// Which way a `sort:` field runs. Spelled on the value — `sort:size:asc` — because
+/// the box has no other place to put it (#90).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Asc,
+    Desc,
+}
+
+impl Dir {
+    fn sql(self) -> &'static str {
+        match self {
+            Dir::Asc => "ASC",
+            Dir::Desc => "DESC",
+        }
+    }
+}
+
+/// What a `sort:` term orders the grid by (#90). The set is closed like every other
+/// vocabulary here, and it is only what this vault can already read: a field the vault
+/// has no column or fact for is not offered, and an unmeasured fact sorts **last**
+/// rather than being guessed into place (invariant 27).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortField {
+    Title,
+    Circle,
+    Status,
+    Added,
+    Updated,
+    /// The bytes of the item's biggest measured original — the same two places
+    /// `size>` compares ([`fact_pair`]), so `sort:size` orders exactly the set
+    /// `size>100mb` selects.
+    Size,
+    /// `duration_ms`, read by `length:`. The word is the filter's word: one fact, one
+    /// name, so `sort:length` and `length>1:30` cannot be two different durations.
+    Length,
+    Width,
+    /// The site slug. An item can carry several sources and has no "own" one, so the
+    /// key is the alphabetically first slug — a rule, printed in `how this query ran`,
+    /// not a fact the vault claimed.
+    Source,
+}
+
+impl SortField {
+    /// The sortable fields, in the order `sort:` autocompletes them.
+    const ALL: &'static [(Self, &'static str)] = &[
+        (SortField::Title, "title"),
+        (SortField::Circle, "circle"),
+        (SortField::Status, "status"),
+        (SortField::Added, "added"),
+        (SortField::Updated, "updated"),
+        (SortField::Size, "size"),
+        (SortField::Length, "length"),
+        (SortField::Width, "width"),
+        (SortField::Source, "source"),
+    ];
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(_, name)| *name == value)
+            .map(|(field, _)| *field)
+    }
+
+    /// The same list as words, built from [`SortField::ALL`] at compile time so the
+    /// vocabulary the parser reads and the vocabulary the autocomplete offers cannot
+    /// drift apart - and a length mismatch fails the build rather than a test.
+    const NAMES: [&'static str; 9] = {
+        let mut out = [""; 9];
+        let mut i = 0;
+        while i < 9 {
+            out[i] = Self::ALL[i].1;
+            i += 1;
+        }
+        out
+    };
+
+    /// The box's word for this field.
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(field, _)| *field == self)
+            .map(|(_, name)| *name)
+            .unwrap_or("?")
+    }
+
+    /// What the field reads, as SQL. The fact keys are the **same** two places the
+    /// matching filter reads (`media` for the vault's own originals, `sources` for a
+    /// disk or link measurement), so sorting and filtering cannot disagree about an
+    /// item's size. `MAX` over both sides ignores an unmeasured NULL and returns NULL
+    /// when neither side was measured, which is what makes the nulls-last rule below
+    /// mean "nobody measured this" rather than "this is zero".
+    pub fn expr(self) -> String {
+        match self {
+            // Both stamps are TEXT holding epoch seconds, all one width, which
+            // `db.rs`'s stamp-width test pins — the same reason `GRID_ORDER` has always
+            // ordered them as text.
+            SortField::Title => "items.title".to_string(),
+            SortField::Circle => "items.circle".to_string(),
+            SortField::Status => "items.status".to_string(),
+            SortField::Added => "items.created_at".to_string(),
+            SortField::Updated => "items.updated_at".to_string(),
+            SortField::Size => fact_key("bytes"),
+            SortField::Length => fact_key("duration_ms"),
+            SortField::Width => fact_key("width"),
+            SortField::Source => "(SELECT MIN(s.site) FROM sources AS s WHERE \
+                                  s.item_id = items.id)"
+                .to_string(),
+        }
+    }
+
+    /// Whether the column can hold a NULL. The five `items` columns are `NOT NULL` in
+    /// the schema except `circle`; every fact key is unmeasured-until-probed, so it
+    /// can. This is what decides whether the `ORDER BY` needs a nulls-last arm: a
+    /// column that cannot be NULL does not need one, and leaving it out is what keeps
+    /// the grid's own order index-usable ([`Sort::order_clause`]).
+    pub fn nullable(self) -> bool {
+        !matches!(
+            self,
+            SortField::Title | SortField::Status | SortField::Added | SortField::Updated
+        )
+    }
+
+    /// The direction `sort:<field>` means when the box spells no direction: newest
+    /// first for the stamps, biggest first for a magnitude, A→Z for a name.
+    fn default_dir(self) -> Dir {
+        match self {
+            SortField::Added
+            | SortField::Updated
+            | SortField::Size
+            | SortField::Length
+            | SortField::Width => Dir::Desc,
+            SortField::Title | SortField::Circle | SortField::Status | SortField::Source => {
+                Dir::Asc
+            }
+        }
+    }
+}
+
+/// One `sort:` term, resolved to a field and a direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sort {
+    pub field: SortField,
+    pub dir: Dir,
+}
+
+impl Sort {
+    /// The order the grid ships in: newest first, the id breaking every tie. One
+    /// entry, so a caller always has at least one key to page on.
+    pub const GRID: &'static [Sort] = &[Sort {
+        field: SortField::Updated,
+        dir: Dir::Desc,
+    }];
+
+    pub fn grid() -> Vec<Sort> {
+        Sort::GRID.to_vec()
+    }
+
+    /// The order for a query: the `sort:` terms in the order they were typed (left to
+    /// right is precedence, #90), or the grid's own order when the box spells none.
+    pub fn for_query(query: &Query) -> Vec<Sort> {
+        if query.sorts.is_empty() {
+            Sort::grid()
+        } else {
+            query.sorts.clone()
+        }
+    }
+
+    /// The full `ORDER BY` for a list of keys: each key as written, then the id
+    /// tie-break. The tie-break is not decoration and `db.rs::GRID_ORDER` says why —
+    /// an importer stamps a batch in the same second, and without a unique place in the
+    /// order no row can name a position to resume after, so a paged walk repeats rows
+    /// and drops others. Every sort ends in it for the same reason.
+    pub fn order_clause(sort: &[Sort]) -> String {
+        let keys = sort
+            .iter()
+            .map(|s| s.order_term())
+            .collect::<Vec<String>>()
+            .join(", ");
+        format!(" ORDER BY {keys}, items.id")
+    }
+
+    /// The order expression for this key, with unmeasured facts last. `expr IS NULL`
+    /// sorts 0 before 1, so a measured row always precedes an unmeasured one in both
+    /// directions; a key that cannot be NULL gets no arm at all.
+    fn order_term(&self) -> String {
+        let expr = self.field.expr();
+        if self.field.nullable() {
+            format!("{expr} IS NULL, {expr} {}", self.dir.sql())
+        } else {
+            format!("{expr} {}", self.dir.sql())
+        }
+    }
+
+    /// The cursor's own description of the order it was read from, so a page handed
+    /// back after the sort changed is recognised as a different order instead of
+    /// being compared against keys that mean something else (#90: changing the sort
+    /// resets to page 1).
+    pub fn spec(sort: &[Sort]) -> String {
+        sort.iter()
+            .map(|s| format!("{}:{}", s.field.name(), s.dir.sql().to_ascii_lowercase()))
+            .collect::<Vec<String>>()
+            .join(",")
+    }
+}
+
+/// The SQL for one fact measured in two places: the vault's own original row, and the
+/// `sources` row that caches a disk or link measurement. `MAX` is an aggregate, so it
+/// skips a NULL and answers NULL when nothing was measured — a zero-size item and an
+/// unmeasured item stay distinguishable (invariant 27).
+fn fact_key(column: &str) -> String {
+    format!(
+        "(SELECT MAX(v) FROM (SELECT m.{column} AS v FROM media AS m WHERE \
+         m.item_id = items.id AND {ORIGINAL_MEDIA} UNION ALL SELECT s.{column} FROM \
+         sources AS s WHERE s.item_id = items.id))"
+    )
+}
+
 /// One term's meaning. The AST is deliberately flat: space is AND, and there is
 /// no grouping in this grammar (plan §4).
 #[derive(Clone, Debug, PartialEq)]
@@ -289,6 +506,11 @@ pub struct Term {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Query {
     pub terms: Vec<Term>,
+    /// The `sort:` terms, in the order they were typed (#90). They live apart from
+    /// `terms` because they order the grid instead of selecting from it: nothing that
+    /// builds a `WHERE` fragment ever sees one, so no planner path has to remember to
+    /// skip it. A chip is still a chip — the chip row renders the box's own tokens.
+    pub sorts: Vec<Sort>,
 }
 
 impl Query {
@@ -362,11 +584,28 @@ impl Query {
                 one
             });
         }
+        // A `sort:` on a fact column belongs in `unmeasured` as much as a filter on it
+        // does: ordering the grid by a size nobody measured is not an answer, it is
+        // every row tied, and the caller has to be able to say that (invariant 27).
+        for sort in &self.sorts {
+            let key = match sort.field {
+                SortField::Size => Some(FactKey::CachedBytes),
+                SortField::Length => Some(FactKey::Duration),
+                SortField::Width => Some(FactKey::Pixels),
+                _ => None,
+            };
+            if let Some(key) = key {
+                if !unmeasured.contains(&key) {
+                    unmeasured.push(key);
+                }
+            }
+        }
         Plan {
             sql: fragments.join(" AND "),
             params,
             unmeasured,
             shapes,
+            sort: Sort::for_query(self),
         }
     }
 }
@@ -394,8 +633,23 @@ fn bad(token: &str, message: impl Into<String>) -> ParseError {
 /// what a vault happens to contain.
 pub const KEYWORDS: &[&str] = &[
     "type", "ext", "source", "tag", "has", "stored", "status", "circle", "rating", "size",
-    "length", "width", "height", "ratio", "id", "added", "updated",
+    "length", "width", "height", "ratio", "id", "added", "updated", "sort",
 ];
+
+/// What a `keyword:…` token turned into: a predicate, or the grid's order (#90). The
+/// two stay separate types so a sort can never be handed to the `WHERE` builder.
+enum Predicate {
+    Node(Node),
+    Sort(Sort),
+}
+
+/// What one token turned into at the term level: a term that selects rows, or a
+/// `sort:` that only orders them. `db.rs` reads the second list as the page's
+/// `ORDER BY`, and the query box still shows it as a chip like any other term.
+enum Parsed {
+    Term(Term),
+    Sort(Sort),
+}
 
 /// Keywords only the Games view may use.
 pub const GAMES_ONLY_KEYWORDS: &[&str] = &["status"];
@@ -420,9 +674,17 @@ pub fn closed_values(key: &str) -> &'static [&'static str] {
         "has" => &["thumb", "tags"],
         "stored" => &["vault", "disk", "local-only", "link"],
         "status" => STATUSES,
+        // The grid's order words (#90). Grammar, not a fact about this vault, so the
+        // suggester offers all nine with no count beside them - a field every row ties
+        // on is still a field the user is allowed to ask for.
+        "sort" => SORT_FIELDS,
         _ => &[],
     }
 }
+
+/// The words `sort:` accepts, in the order the autocomplete shows them (#90). Derived
+/// from the field list at compile time, so the parser and the suggester cannot drift.
+pub const SORT_FIELDS: &[&str] = &SortField::NAMES;
 
 /// The keywords a view accepts, in the order the autocomplete should show them.
 pub fn keywords(scope: Scope) -> Vec<&'static str> {
@@ -472,11 +734,15 @@ fn parse_terms(tokens: &[String], scope: Scope) -> Result<Query, ParseError> {
             ),
         ));
     }
-    let mut terms = Vec::with_capacity(tokens.len());
+    let mut terms: Vec<Term> = Vec::with_capacity(tokens.len());
+    let mut sorts: Vec<Sort> = Vec::new();
     for token in tokens {
-        terms.push(parse_term(token, scope)?);
+        match parse_term(token, scope)? {
+            Parsed::Term(term) => terms.push(term),
+            Parsed::Sort(sort) => sorts.push(sort),
+        }
     }
-    Ok(Query { terms })
+    Ok(Query { terms, sorts })
 }
 
 /// Parse the query box's contents for a view. An empty box is an empty query,
@@ -717,7 +983,7 @@ fn tokenize(input: &str) -> Result<Vec<String>, ParseError> {
     Ok(out)
 }
 
-fn parse_term(token: &str, scope: Scope) -> Result<Term, ParseError> {
+fn parse_term(token: &str, scope: Scope) -> Result<Parsed, ParseError> {
     let (negated, rest) = match token.strip_prefix('-') {
         Some(rest) if !rest.is_empty() => (true, rest),
         Some(_) => {
@@ -746,7 +1012,20 @@ fn parse_term(token: &str, scope: Scope) -> Result<Term, ParseError> {
             }
         }
         None => match parse_predicate(rest, token, scope)? {
-            Some(node) => node,
+            Some(Predicate::Sort(sort)) => {
+                // `-sort:title` excludes nothing: an order is not a set. Refused with
+                // the sentence that says so rather than ignored, which is the same rule
+                // every other bad term in this grammar is held to.
+                if negated {
+                    return Err(bad(
+                        token,
+                        "`sort:` orders the grid, it does not select rows, so there is \
+                         nothing to exclude - write sort:title without the '-'",
+                    ));
+                }
+                return Ok(Parsed::Sort(sort));
+            }
+            Some(Predicate::Node(node)) => node,
             // Not a keyword, so a tag name — `female:big_breasts` and an unknown
             // `foo:bar` both stay literal, which is what keeps site vocabulary
             // importable (plan §4).
@@ -755,11 +1034,11 @@ fn parse_term(token: &str, scope: Scope) -> Result<Term, ParseError> {
             },
         },
     };
-    Ok(Term {
+    Ok(Parsed::Term(Term {
         text: token.to_string(),
         negated,
         node,
-    })
+    }))
 }
 
 /// The inner text of a fully quoted value, or `None` if it is not quoted.
@@ -814,7 +1093,7 @@ fn split_cmp(text: &str) -> (Cmp, &str) {
 }
 /// Turns `key…value` into a node. `token` is the whole term, so an error message
 /// can quote what the user actually typed.
-fn parse_predicate(rest: &str, token: &str, scope: Scope) -> Result<Option<Node>, ParseError> {
+fn parse_predicate(rest: &str, token: &str, scope: Scope) -> Result<Option<Predicate>, ParseError> {
     let key_len = rest.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
     if key_len == 0 {
         return Ok(None);
@@ -853,8 +1132,79 @@ fn parse_predicate(rest: &str, token: &str, scope: Scope) -> Result<Option<Node>
         ));
     }
     let value = unquoted(raw).unwrap_or(raw);
+    // `sort:` orders the grid instead of narrowing it, so it never reaches the WHERE
+    // builder: it comes back as its own kind of predicate and `parse_terms` puts it in
+    // `Query::sorts` (#90).
+    if key == "sort" {
+        return Ok(Some(Predicate::Sort(sort_term(value, token, scope)?)));
+    }
     let node = build(&key, cmp, value, token)?;
-    Ok(Some(node))
+    Ok(Some(Predicate::Node(node)))
+}
+
+/// The fields this view can order by, spelled the way they are typed:
+/// `sort:title sort:size …`. `status` is a Games word (D14), so the media list leaves it
+/// out: an error that told a media grid to type `sort:status` would send the reader to a
+/// term this same view then refuses.
+fn sort_words(scope: Scope) -> String {
+    SORT_FIELDS
+        .iter()
+        .filter(|f| !(**f == "status" && scope == Scope::Media))
+        .map(|f| format!("sort:{f}"))
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+/// `sort:<field>[:asc|:desc]` (#90). An unknown field is an error naming the fields
+/// the grid can order by, never a term that is quietly ignored: a box that reads
+/// `sort:tile` and shows the usual order looks like a sort that did nothing.
+fn sort_term(value: &str, token: &str, scope: Scope) -> Result<Sort, ParseError> {
+    let (name, dir) = match value.split_once(':') {
+        Some((name, spelled)) => match spelled.to_ascii_lowercase().as_str() {
+            "asc" => (name, Dir::Asc),
+            "desc" => (name, Dir::Desc),
+            other => {
+                return Err(bad(
+                    token,
+                    format!(
+                        "`{other}` is not a direction - the two are :asc and :desc, as in \
+                         sort:{}:asc",
+                        name
+                    ),
+                ))
+            }
+        },
+        None => (value, Dir::Asc),
+    };
+    let Some(field) = SortField::parse(&name.to_ascii_lowercase()) else {
+        return Err(bad(
+            token,
+            format!(
+                "`sort:{name}` is not something the grid can order by - the words are {}",
+                sort_words(scope)
+            ),
+        ));
+    };
+    // D14 in the grammar rather than in the rails: a media item has no pipeline status
+    // to order by, which is why the media box already refuses `status:` as a filter.
+    if field == SortField::Status && scope == Scope::Media {
+        return Err(bad(
+            token,
+            format!(
+                "`status:` is a Games word, so this view cannot order by it - the fields \
+                 here are {}",
+                sort_words(scope)
+            ),
+        ));
+    }
+    Ok(Sort {
+        field,
+        dir: if value.contains(':') {
+            dir
+        } else {
+            field.default_dir()
+        },
+    })
 }
 
 /// The "what can I type here" half of an error message.
@@ -1362,7 +1712,8 @@ pub struct Plan {
     pub params: Vec<Value>,
     /// The facts this query reads that a vault may never have measured — see
     /// [`FactKey`]. Empty means every predicate is answerable from data the vault
-    /// already holds.
+    /// already holds. A `sort:` on a fact column lands here too: ordering by a size
+    /// nobody measured is not an answer either, it is a grid where every row ties.
     pub unmeasured: Vec<FactKey>,
     /// How each tag term in this plan was shaped and on what numbers, in the order the
     /// terms were typed (see [`ShapeNote`]). Empty when the plan has no tag term in it,
@@ -1370,11 +1721,27 @@ pub struct Plan {
     /// probe and the UI's query diagnostic print it, which is how "the plan changed" stops
     /// being a guess (decision 13, condition 4).
     pub shapes: Vec<ShapeNote>,
+    /// The grid's order for this query: the `sort:` terms in typed order, or the grid's
+    /// own newest-first order when the box spells none (#90). It travels on the plan so
+    /// the page, its cursor and *select all* cannot each re-derive the order and drift:
+    /// one statement, three readers, the same agreement `GRID_ORDER` was written to keep.
+    pub sort: Vec<Sort>,
 }
 
 impl Plan {
     pub fn is_empty(&self) -> bool {
         self.sql.is_empty()
+    }
+
+    /// The order to run this plan in: what the query's `sort:` terms asked for, or the
+    /// grid's own newest-first order for a plan with none - which is what
+    /// [`Plan::default`] means, and what every reader that never heard of #90 gets.
+    pub fn order(&self) -> &[Sort] {
+        if self.sort.is_empty() {
+            Sort::GRID
+        } else {
+            &self.sort
+        }
     }
 
     /// True when some predicate in this query reads a column nobody has measured
@@ -3122,6 +3489,20 @@ mod tests {
     fn every_keyword_reaches_a_node() {
         // Catches a keyword added to KEYWORDS with no arm in `build`.
         for key in KEYWORDS {
+            // `sort:` is the one keyword that never reaches a node: it orders the grid
+            // instead of narrowing it (#90), so it is checked here for the split rather
+            // than for a node - a keyword landing in neither list is the hole this test
+            // exists to catch.
+            if *key == "sort" {
+                let q = games("sort:title");
+                assert!(
+                    q.terms.is_empty(),
+                    "sort:title built a predicate: {:?}",
+                    q.terms
+                );
+                assert_eq!(q.sorts.len(), 1, "{key}: reached neither a node nor a sort");
+                continue;
+            }
             let value = match *key {
                 "type" => "video",
                 "ext" => "gif",
@@ -3883,5 +4264,252 @@ mod tests {
                 "{key}: would have to invent the number, and an un-measured fact is not a value"
             );
         }
+    }
+
+    // ---------- #90: the grid's order is a term you type ----------
+
+    /// A `sort:` term orders and selects nothing: a box holding only `sort:title` is
+    /// the whole library, in title order. It is not a predicate, so the plan must not
+    /// grow a `WHERE` out of it.
+    #[test]
+    fn a_sort_term_orders_the_grid_and_selects_nothing() {
+        let q = media("sort:title");
+        assert!(
+            q.terms.is_empty(),
+            "a sort term is not a predicate: {:?}",
+            q.terms
+        );
+        assert_eq!(
+            q.sorts,
+            [Sort {
+                field: SortField::Title,
+                dir: Dir::Asc
+            }]
+        );
+        let plan = q.plan();
+        assert!(
+            plan.sql.is_empty(),
+            "the plan grew a WHERE out of an order: {}",
+            plan.sql
+        );
+        assert!(plan.params.is_empty());
+        assert_eq!(plan.order(), q.sorts.as_slice());
+        // A query with no `sort:` term keeps the order the grid always had.
+        assert_eq!(media("big_breasts").plan().order(), Sort::GRID);
+        assert_eq!(Plan::default().order(), Sort::GRID);
+    }
+
+    /// Each field's own default, because `sort:title` and `sort:size` are both "the
+    /// obvious thing" and they are opposite: a name reads A to Z, a magnitude reads
+    /// biggest first, a stamp reads newest first.
+    #[test]
+    fn a_sort_without_a_direction_means_the_fields_own() {
+        for (text, field, dir) in [
+            ("sort:title", SortField::Title, Dir::Asc),
+            ("sort:circle", SortField::Circle, Dir::Asc),
+            ("sort:source", SortField::Source, Dir::Asc),
+            ("sort:added", SortField::Added, Dir::Desc),
+            ("sort:updated", SortField::Updated, Dir::Desc),
+            ("sort:size", SortField::Size, Dir::Desc),
+            ("sort:length", SortField::Length, Dir::Desc),
+            ("sort:width", SortField::Width, Dir::Desc),
+        ] {
+            let q = media(text);
+            assert_eq!(
+                q.sorts,
+                [Sort { field, dir }],
+                "{text} got the wrong default"
+            );
+        }
+        // The spelling wins over the default, both ways.
+        assert_eq!(
+            media("sort:title:desc").sorts,
+            [Sort {
+                field: SortField::Title,
+                dir: Dir::Desc
+            }]
+        );
+        assert_eq!(
+            media("sort:size:asc").sorts,
+            [Sort {
+                field: SortField::Size,
+                dir: Dir::Asc
+            }]
+        );
+        assert_eq!(
+            media("sort:SIZE:DESC").sorts,
+            [Sort {
+                field: SortField::Size,
+                dir: Dir::Desc
+            }],
+            "the keyword's value is case-insensitive, like every other keyword"
+        );
+    }
+
+    /// Left to right is precedence, and a sort term sitting beside a predicate changes
+    /// what it does not: the predicate still selects exactly what it selected alone.
+    #[test]
+    fn sort_terms_are_precedence_left_to_right() {
+        let q = games("sort:status sort:title:desc");
+        assert_eq!(
+            q.sorts,
+            [
+                Sort {
+                    field: SortField::Status,
+                    dir: Dir::Asc
+                },
+                Sort {
+                    field: SortField::Title,
+                    dir: Dir::Desc
+                },
+            ]
+        );
+        let plain = media("big_breasts -has:tags").plan();
+        let sorted = media("big_breasts sort:size:asc -has:tags").plan();
+        assert_eq!(
+            sorted.sql, plain.sql,
+            "adding an order changed which rows match: {} vs {}",
+            sorted.sql, plain.sql
+        );
+        assert_eq!(sorted.params, plain.params);
+        assert_eq!(
+            sorted.sort,
+            [Sort {
+                field: SortField::Size,
+                dir: Dir::Asc
+            }],
+            "the order travels on the plan, which is the only thing keeping the page, \
+             its cursor and the id list in step"
+        );
+    }
+
+    /// An unknown sort field is a parse error, never an ignored term (#90): a box that
+    /// reads `sort:tile` and then shows the usual order looks like a sort that quietly
+    /// did nothing, which is the failure the card names.
+    #[test]
+    fn a_bad_sort_term_says_what_to_type() {
+        let e = error("sort:tile", Scope::Media);
+        assert!(e.message.contains("sort:title"), "{}", e.message);
+        assert_eq!(e.token, "sort:tile");
+        // The list of words is the list **this view** takes: pointing a media grid at
+        // `sort:status` would send the reader to a term it refuses two keystrokes later.
+        assert!(
+            !e.message.contains("sort:status"),
+            "the media hint offered a field this view refuses: {}",
+            e.message
+        );
+        assert!(
+            error("sort:tile", Scope::Games)
+                .message
+                .contains("sort:status"),
+            "the games view does have a stage to order by"
+        );
+        let e = error("sort:", Scope::Media);
+        assert!(e.message.contains("sort:title"), "{}", e.message);
+        let e = error("sort:size:sideways", Scope::Media);
+        assert!(e.message.contains(":asc"), "{}", e.message);
+        // An operator is not a direction either.
+        let e = error("sort>title", Scope::Media);
+        assert!(e.message.contains("no > or <"), "{}", e.message);
+        // `-sort:title` excludes nothing: an order is not a set.
+        let e = error("-sort:title", Scope::Media);
+        assert!(e.message.contains("orders the grid"), "{}", e.message);
+        // D14: the media view has no pipeline status to order by, the same reason it
+        // has no `status:` to filter by.
+        let e = error("sort:status", Scope::Media);
+        assert!(e.message.contains("Games word"), "{}", e.message);
+        assert!(
+            !e.message.contains("sort:status"),
+            "the hint must not offer the word it just refused: {}",
+            e.message
+        );
+        assert_eq!(
+            games("sort:status").sorts,
+            [Sort {
+                field: SortField::Status,
+                dir: Dir::Asc
+            }],
+            "the games view does have it"
+        );
+    }
+
+    /// `sort:` is reserved like every other keyword, so a tag genuinely spelled
+    /// `sort:size` stays reachable through the quoted form - the same anti-import rule
+    /// that keeps `ext:gif` a keyword and `tag:"ext:gif"` a tag.
+    #[test]
+    fn a_tag_named_sort_is_still_reachable_quoted() {
+        assert!(KEYWORDS.contains(&"sort"));
+        let q = media(r#"tag:"sort:size""#);
+        assert_eq!(q.terms.len(), 1, "{:?}", q.terms);
+        assert!(matches!(&q.terms[0].node, Node::ExactTag { name } if name == "sort:size"));
+        assert!(q.sorts.is_empty());
+        // A bare `sort:x` is the keyword, never a tag name.
+        assert!(error("sort:nope", Scope::Media)
+            .message
+            .contains("order by"));
+    }
+
+    /// Ordering by a fact the vault has not read is not an answer: every row ties, and
+    /// the plan reports which fact is missing so the caller can say "not measured yet"
+    /// instead of showing a grid that looks sorted (invariant 27).
+    #[test]
+    fn sorting_by_an_unmeasured_fact_reports_the_fact() {
+        assert_eq!(
+            media("sort:size").plan().unmeasured,
+            vec![FactKey::CachedBytes]
+        );
+        assert_eq!(
+            media("sort:length").plan().unmeasured,
+            vec![FactKey::Duration]
+        );
+        assert_eq!(media("sort:width").plan().unmeasured, vec![FactKey::Pixels]);
+        assert!(media("sort:title").plan().unmeasured.is_empty());
+        assert!(media("sort:circle sort:title").plan().unmeasured.is_empty());
+        // A filter and an order on the same fact are one entry, not two.
+        assert_eq!(
+            media("size>1mb sort:size").plan().unmeasured,
+            vec![FactKey::CachedBytes]
+        );
+        // An order alone still selects everything.
+        let plan = media("sort:size").plan();
+        assert!(plan.sql.is_empty(), "{}", plan.sql);
+        assert!(plan.needs_facts());
+    }
+
+    /// The cursor names the order its keys were read from, so a cursor from another
+    /// sort cannot be mistaken for a position in this one. One spelling, generated.
+    #[test]
+    fn a_sort_spec_spells_keys_and_directions_in_order() {
+        assert_eq!(Sort::spec(Sort::GRID), "updated:desc");
+        assert_eq!(
+            Sort::spec(&games("sort:size sort:title:asc sort:added:desc").sorts),
+            "size:desc,title:asc,added:desc"
+        );
+        assert_eq!(Sort::spec(&[]), "");
+    }
+
+    /// The `ORDER BY` text, for the default and for a typed order: id tie-break last,
+    /// always, and an unmeasured fact ahead of its own value so nulls land in the last
+    /// group in either direction.
+    #[test]
+    fn the_order_clause_puts_unmeasured_facts_last_and_the_id_last() {
+        let grid = Sort::order_clause(Sort::GRID);
+        assert_eq!(grid, " ORDER BY items.updated_at DESC, items.id");
+        let by_size = Sort::order_clause(&media("sort:size:asc").sorts);
+        assert!(
+            by_size.contains("IS NULL"),
+            "a size nobody measured has to sort last, not as a zero: {by_size}"
+        );
+        assert!(by_size.ends_with(", items.id"), "{by_size}");
+        // A column that cannot be NULL needs no null arm, and gets none: that is what
+        // keeps the grid's own order one SQLite can drive from an index.
+        let by_title = Sort::order_clause(&media("sort:title").sorts);
+        assert_eq!(by_title, " ORDER BY items.title ASC, items.id");
+        // The size key is the same two places `size>` compares, so sorting and
+        // filtering cannot disagree about an item's size.
+        let size = media("sort:size").sorts[0].field.expr();
+        assert!(size.contains("FROM media AS m"), "{size}");
+        assert!(size.contains("FROM sources AS s"), "{size}");
+        assert!(size.contains("m.kind IN ('full','video')"), "{size}");
     }
 }

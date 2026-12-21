@@ -159,12 +159,15 @@ function writePng(file, w, h) {
 
 /** Three stored pictures in three folders — `import_image_files` makes **one item per
  *  folder**, so one folder each is what gives three grid rows. Tags are then written on
- *  two of them and one stays bare, which is what typing `-has:tags` has to find. Titles
- *  are deliberate: the folder name becomes the item title. */
+ *  two of them and one stays bare, which is what typing `-has:tags` has to find.
+ *  `batch_title` (`importer.rs:1085`) names a **one-file** batch from the file's own stem,
+ *  not from the folder — measured, not assumed: three files all called `page-1.png` came
+ *  back as three items titled `page-1`, which is why the stems differ here. A `sort:title`
+ *  case cannot tell three rows apart when they carry one title. */
 const FIXTURES = [
-  { dir: 'summer-witch-big-breasts-anal', file: 'page-1.png', w: 900, h: 700 },
-  { dir: 'summer-witch-big-breasts', file: 'page-1.png', w: 700, h: 500 },
-  { dir: 'untagged-tile', file: 'page-1.png', w: 500, h: 400 },
+  { dir: 'summer-witch-big-breasts-anal', file: 'probe-one.png', w: 900, h: 700 },
+  { dir: 'summer-witch-big-breasts', file: 'probe-two.png', w: 700, h: 500 },
+  { dir: 'untagged-tile', file: 'probe-three.png', w: 500, h: 400 },
 ];
 
 /** Three game folders for the games grid (stage S6). The shape is the one the
@@ -683,27 +686,44 @@ function assertFreshExe() {
     return;
   }
   const exeTime = fs.statSync(EXE).mtimeMs;
-  let newest = 0;
-  let newestFile = '';
-  const walk = (dir) => {
-    if (!fs.existsSync(dir)) return;
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const f = path.join(dir, e.name);
-      if (e.isDirectory()) walk(f);
-      else {
-        const t = fs.statSync(f).mtimeMs;
-        if (t > newest) {
-          newest = t;
-          newestFile = f;
+  /** The newest file under a tree, or 0 when the tree is not there. */
+  const newestIn = (dir) => {
+    let newest = 0;
+    let newestFile = '';
+    const walk = (d) => {
+      if (!fs.existsSync(d)) return;
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const f = path.join(d, e.name);
+        if (e.isDirectory()) walk(f);
+        else {
+          const t = fs.statSync(f).mtimeMs;
+          if (t > newest) {
+            newest = t;
+            newestFile = f;
+          }
         }
       }
-    }
+    };
+    walk(dir);
+    return { newest, newestFile };
   };
-  walk(path.join(REPO, 'apps/desktop/src'));
-  walk(path.join(REPO, 'apps/desktop/dist'));
-  if (newest > exeTime) {
+  const src = newestIn(path.join(REPO, 'apps/desktop/src'));
+  const dist = newestIn(path.join(REPO, 'apps/desktop/dist'));
+  if (Math.max(src.newest, dist.newest) > exeTime) {
+    const older = src.newest >= dist.newest ? src : dist;
     throw new Error(
-      `${EXE} is older than ${newestFile}; rebuild it (npm run build in apps\\desktop, then cargo build -p goonflow-desktop) before probing the UI`,
+      `${EXE} is older than ${older.newestFile}; rebuild it (npm run build in apps\\desktop, then cargo build -p goonflow-desktop) before probing the UI`,
+    );
+  }
+  // The exe being fresh is not enough: `cargo build` embeds whatever `dist` already
+  // holds, and it does not re-run the frontend build. A tree where `src` is newer than
+  // `dist` therefore has a fresh binary showing markup that was built before the last
+  // edit — which is how a Rust-side wire change and a stale bundle end up in one run,
+  // answering each other with "missing field". The bundle is what the exe shows, so it
+  // has to be newer than the sources it was built from.
+  if (src.newest > dist.newest) {
+    throw new Error(
+      `apps\\desktop\\dist is older than ${src.newestFile}: the exe was rebuilt, but it embeds a bundle built before that edit. Run npm run build in apps\\desktop, then cargo build -p goonflow-desktop`,
     );
   }
 }
@@ -741,11 +761,13 @@ function renderReport(seen) {
     'this card cites was unreadable on any other machine.',
     '',
     'The vault is a throwaway one the probe builds itself: three disk-imported pictures in',
-    'three folders (the image importer makes one item per folder), two tagged `big_breasts`,',
-    'one of those also `anal` with site `ehentai`, plus 900 stub video paths so the library',
-    'is 903 rows and the view\'s 300-row page has two more pages behind it. The exe is the',
-    'tree\'s own debug build; `app_status.vaultRoot` is re-checked against the throwaway path',
-    'before any query is typed.',
+    'three folders (the image importer makes one item per folder), each titled from its own',
+    'file name — `batch_title` gives a **one-file** batch the file\'s stem, and the folder',
+    'name only when several files arrive together. Distinct titles are what let `sort:title`',
+    'tell three rows apart. Two are tagged `big_breasts`, one of those also `anal` with site',
+    '`ehentai`, plus 900 stub video paths so the library is 903 rows and the view\'s 300-row',
+    'page has two more pages behind it. The exe is the tree\'s own debug build;',
+    '`app_status.vaultRoot` is re-checked against the throwaway path before any query is typed.',
     '',
     'The games fixtures are imported beside the paging ones rather than at the games cases,',
     'because the facts cases need un-read `local` rows in **both** grids: three game folders',
@@ -1247,6 +1269,125 @@ async function main() {
       ...(!/showing 300 of 903/.test(s.pagingHint || '') ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}`] : []),
     ]);
 
+
+    // 11b. #90: the grid's order is a term you type, and *Load more* keeps walking in
+    //      it. 903 rows over a 300-row page is the only place this can be measured live:
+    //      the cursor has to carry the key the ORDER BY actually used, so page 2 under
+    //      `sort:title` continues the title order instead of the stamp order. The unit
+    //      tests pin the generated SQL and the generated cursor; what this pins is that
+    //      the grid renders that order, that a page boundary does not repeat or drop a
+    //      row, and that changing the order starts the grid over instead of continuing a
+    //      walk whose keys now mean something else.
+    const tileTitles = () =>
+      ev(withSnap('[...document.querySelectorAll(".tile-title")].map((b) => (b.textContent || "").trim())'));
+    const ascending = (a) => a.every((t, i) => i === 0 || a[i - 1] <= t);
+    const descending = (a) => a.every((t, i) => i === 0 || a[i - 1] >= t);
+    const dupCount = (a) => a.length - new Set(a).size;
+    // Which titles repeat, when one does. A repeat is either the fixture naming two items
+    // the same thing (harmless, and the probe has to say so) or the walk showing a row
+    // twice (a bug), and the two are told apart by *what* repeated, not by the count.
+    const repeats = (a) => {
+      const seen = new Map();
+      for (const t of a) seen.set(t, (seen.get(t) || 0) + 1);
+      return [...seen.entries()].filter(([, n]) => n > 1).map(([t, n]) => n + 'x ' + t);
+    };
+    s = await shot('type sort:title', PAGE.type('sort:title'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    let order = await tileTitles();
+    failures += record('sort:title orders the grid and selects nothing', s, [
+      ...(s.chipTerms.join(' ') !== 'sort:title'
+        ? [`the chip row says ${JSON.stringify(s.chipTerms)} - an order is a term like any other`]
+        : []),
+      ...(!/903 matches/.test(s.count || '')
+        ? [`the count line reads ${JSON.stringify(s.count)}; ordering must not narrow the result`]
+        : []),
+      ...(order.length !== 300 ? [`the page rendered ${order.length} tile titles, expected 300`] : []),
+      ...(!ascending(order)
+        ? [`the tiles are not in title order: first ${JSON.stringify(order.slice(0, 3))}, last ${JSON.stringify(order.slice(-3))}`]
+        : []),
+      ...(!/showing 300 of 903/.test(s.pagingHint || '')
+        ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}`]
+        : []),
+    ]);
+    s = await shot('load more under the sort', PAGE.clickWhere('.query-paging button', 'Load more'));
+    order = await tileTitles();
+    failures += record('page 2 continues the order it was reading', s, [
+      ...(order.length !== 600
+        ? [`the grid holds ${order.length} tile titles after load-more, expected 600`]
+        : []),
+      ...(!ascending(order)
+        ? [`page 2 broke the title order at the seam: ${JSON.stringify(order.slice(298, 302))}`]
+        : []),
+      ...(dupCount(order)
+        ? [`the walk showed ${dupCount(order)} tile(s) twice: ${JSON.stringify(repeats(order))} - the cursor did not carry the key the sort used`]
+        : []),
+      ...(!/showing 600 of 903/.test(s.pagingHint || '')
+        ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}: an append may not drop a paid total`]
+        : []),
+    ]);
+    // A new order is a different question, so the keys the grid was holding are not a
+    // position in it: the read starts at page 1 (#90). 300 tiles on screen is the
+    // measurement - a cursor carried across the change would have appended instead.
+    s = await shot('flip the direction', PAGE.type('sort:title:desc'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    order = await tileTitles();
+    failures += record('a new order starts at page 1', s, [
+      ...(order.length !== 300
+        ? [`the grid holds ${order.length} tiles after the sort changed, expected page 1's 300`]
+        : []),
+      ...(!descending(order) ? [`the tiles are not Z to A: ${JSON.stringify(order.slice(0, 3))}`] : []),
+      ...(!/903 matches/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}`] : []),
+    ]);
+    // The field list autocompletes like any other keyword, and this view does not offer
+    // a field it would then refuse (D14: a media item has no pipeline stage).
+    s = await shot('type sort:', PAGE.type('sort:'));
+    failures += record('sort: autocompletes its fields', s, [
+      ...(s.suggest.length < 8 ? [`only ${s.suggest.length} candidates for sort: ${JSON.stringify(s.suggest)}`] : []),
+      ...(!s.suggest.some((x) => /sort:title/.test(x))
+        ? [`no sort:title among ${JSON.stringify(s.suggest)}`]
+        : []),
+      ...(s.suggest.some((x) => /sort:status/.test(x))
+        ? [`the media list offers sort:status, which this view refuses: ${JSON.stringify(s.suggest)}`]
+        : []),
+    ]);
+    // An unknown field is an error naming the words, never a term that quietly does
+    // nothing: a grid that stayed in the usual order would read as a sort that failed.
+    s = await shot('type a field that does not exist', PAGE.type('sort:tile'));
+    s = await shot('wait', null);
+    failures += record('sort:tile is refused, not ignored', s, [
+      ...(!s.error ? ['no inline error for an unknown sort field'] : []),
+      ...(s.error && !/sort:title/.test(s.error)
+        ? [`the error does not say what to type: ${JSON.stringify(s.error)}`]
+        : []),
+      ...(s.tiles.length !== 0
+        ? [`the grid shows ${s.tiles.length} tiles under a query that does not parse`]
+        : []),
+    ]);
+    // The other half of D14, measured rather than assumed: a media item has no pipeline
+    // stage, so the field this view does not offer is refused when it is typed anyway. A
+    // term that parsed and then ordered nothing would read as a sort that quietly did
+    // nothing.
+    s = await shot('type the games-only field', PAGE.type('sort:status'));
+    s = await shot('wait', null);
+    failures += record('sort:status is refused on the media grid', s, [
+      ...(!s.error ? ['no inline error for a sort field this view does not have'] : []),
+      ...(s.error && !/Games word/.test(s.error)
+        ? [`the error does not say why the field is not here: ${JSON.stringify(s.error)}`]
+        : []),
+      ...(s.error && !/sort:title/.test(s.error)
+        ? [`the error does not say what to type instead: ${JSON.stringify(s.error)}`]
+        : []),
+      ...(s.tiles.length !== 0
+        ? [`the grid shows ${s.tiles.length} tiles under a query that does not parse`]
+        : []),
+    ]);
+    s = await shot('clear the box', PAGE.type(''));
+    s = await shot('Enter', PAGE.press('Enter'));
+    failures += record('the box is empty again', s, [
+      ...(s.tiles.length !== 300 ? [`the grid holds ${s.tiles.length} tiles, expected page 1's 300`] : []),
+      ...(!/903 matches/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}`] : []),
+    ]);
+
     // 12. provenance, now that the vault holds two kinds of local item: the image
     //     importer stores bytes into `media` and writes **no** `sources` row, while the
     //     video importer records a path as a `local` source. The two importers answer
@@ -1435,6 +1576,41 @@ async function main() {
       ...(s.activity.length ? [`the strip still carries a finished row: ${JSON.stringify(s.activity)}`] : []),
     ]);
 
+    // 17c. #90, the case the unit tests cannot fake: an order over a fact **every** row is
+    //      missing. `sort:length` here is 903 rows tied - three pictures have no
+    //      duration, and the 900 stub files hold no container the sweep could read - so
+    //      the cursor's only key is null on every page and the id tie-break is what makes
+    //      the walk move. It also has to stop apologising: the sweep read every row, so
+    //      a tied order is an answer, not "not measured yet" (invariant 27 cuts both ways).
+    s = await shot('type sort:length', PAGE.type('sort:length'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    order = await tileTitles();
+    failures += record('an order over a fact nobody measured', s, [
+      ...(s.factsRow ? [`the facts card is up although the sweep read every row: ${JSON.stringify(s.empty)}`] : []),
+      ...(!/903 matches/.test(s.count || '')
+        ? [`count line ${JSON.stringify(s.count)}; an order still selects everything`]
+        : []),
+      ...(order.length !== 300 ? [`page 1 rendered ${order.length} tiles`] : []),
+      ...(dupCount(order)
+        ? [`a tied order repeated ${dupCount(order)} tiles on page 1: ${JSON.stringify(repeats(order))}`]
+        : []),
+    ]);
+    s = await shot('load more over a tied order', PAGE.clickWhere('.query-paging button', 'Load more'));
+    order = await tileTitles();
+    failures += record('a tied order still pages by its keys', s, [
+      ...(order.length !== 600
+        ? [`the grid holds ${order.length} tiles after load-more, expected 600`]
+        : []),
+      ...(dupCount(order)
+        ? [`the tied walk repeated ${dupCount(order)} tiles: ${JSON.stringify(repeats(order))} - a null key is not a position to resume after`]
+        : []),
+      ...(!/showing 600 of 903/.test(s.pagingHint || '')
+        ? [`the loaded count reads ${JSON.stringify(s.pagingHint)}`]
+        : []),
+    ]);
+    s = await shot('clear the box', PAGE.type(''));
+    s = await shot('Enter', PAGE.press('Enter'));
+
     // 18. *Possible dupes* still opens, and the Vault section still names this vault
     s = await shot('open possible dupes', PAGE.clickWhere('.sidebar .nav-item', 'Possible dupes'));
     failures += record('the dupes panel', s, [
@@ -1502,6 +1678,24 @@ async function main() {
       ...(!/Nothing matches/.test(s.empty || '') ? [`the empty state says ${JSON.stringify(s.empty)}`] : []),
       ...(s.factsRow ? ['an unmeasured-facts row for a term that only needs a column'] : []),
     ]);
+
+    // 22b. #90 on this grid: `status:` is a Games word (D14), so `sort:status` is offered
+    //      and taken here — the media view refuses the same term, which is its own case
+    //      above. Three fixtures sit on three stages, so this order has three right
+    //      answers, in the alphabet's order: downloaded, played, wishlist.
+    s = await shot('type the order term', PAGE.type('sort:status'));
+    s = await shot('Enter', PAGE.press('Enter'));
+    order = await tileTitles();
+    failures += record('the games grid orders by pipeline stage', s, [
+      ...(s.chipTerms.join(' ') !== 'sort:status' ? [`the chip row says ${JSON.stringify(s.chipTerms)}`] : []),
+      ...(!/\b3 matches\b/.test(s.count || '') ? [`count line ${JSON.stringify(s.count)}; an order must not narrow the result`] : []),
+      ...(order.join(' ') !== 'Gamma Game Beta Game Alpha Game'
+        ? [`the tiles are not in stage order: ${JSON.stringify(order)}`]
+        : []),
+      ...(dupCount(order) ? [`a stage order repeated a tile: ${JSON.stringify(repeats(order))}`] : []),
+    ]);
+    s = await shot('clear the box', PAGE.type(''));
+    s = await shot('Enter', PAGE.press('Enter'));
 
     // 23. the five stages as autocomplete rows, each wearing the count that term
     //     answers on top of the query already typed (plan §5). An empty stage is still

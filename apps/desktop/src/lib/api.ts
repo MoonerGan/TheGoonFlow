@@ -282,12 +282,15 @@ export type QueryView = "media" | "games";
  *  measured, so a zero `total` is "not measured yet", not an answer. `shapes` prints
  *  how each tag term was planned — `big_breasts: 60164 of 80000 items -> probe`, in
  *  typed order — which is what makes "this grid is slow" a report someone can check
- *  (decision 13, condition 4). */
+ *  (decision 13, condition 4). `nextCursor` is where this page stopped, in the order the
+ *  query asked for: the grid hands it back unchanged for the next page (#90), and `null`
+ *  means the page was empty, so there is nothing to continue after. */
 export type SearchPage = {
   items: ItemSummary[];
   total: number | null;
   needsFacts: boolean;
   shapes: string[];
+  nextCursor: PageCursor | null;
 };
 
 /** One autocomplete row. `token` is the whole term to insert — `-type:video`
@@ -301,12 +304,20 @@ export type Suggestion = {
   count: number | null;
 };
 
-/** Where the grid stopped: the sort key of the last row actually on screen. The
- *  next page means "the rows after this one", never "skip N rows" — a bulk delete
- *  during a paged walk shifts an offset, and at 100k items one delete hid 1 200
- *  surviving rows from a reader that used one (TESTING item 45). `updatedAt` is the
- *  stamp **as stored**, compared as text, because that is how the grid orders. */
-export type PageCursor = { updatedAt: string; id: string };
+/** Where the grid stopped: the sort key(s) of the last row actually on screen, plus the
+ *  id that breaks every tie. The next page means "the rows after this one", never "skip
+ *  N rows" — a bulk delete during a paged walk shifts an offset, and at 100k items one
+ *  delete hid 1 200 surviving rows from a reader that used one (TESTING item 45).
+ *
+ *  The backend mints this from the row its own page ended on (`SearchPage.nextCursor`),
+ *  which is what #90 needs: a `sort:` term can order the grid by a column the tile never
+ *  shows, so the view cannot build a cursor out of what it was printed. `sort` names the
+ *  order the keys belong to (`updated:desc`, `size:desc,title:asc`); one read from a
+ *  different order is not a position in this one, so it answers page 1 — that is what
+ *  changing the sort does to the page you were on. A key keeps its own type: a stamp is
+ *  text, a byte count is a number, and `null` is a fact nobody measured, which is the
+ *  group that sorts last. */
+export type PageCursor = { sort: string; keys: (number | string | null)[]; id: string };
 
 export const searchItems = (
   view: QueryView,
