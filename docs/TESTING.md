@@ -3325,4 +3325,77 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         not measured. *A locked vault mid-round*: Lock and re-unlock were measured before and
         after a round, never during one. *Firefox*: the browser half of #66 is a different card.
 
+    67. **Can the sentence the viewer prints move the thing it is describing?**
+        `tools\viewer-layout-probe.js`'s chrome cases (#71). The card reported a Fit percentage that
+        moved between presses. Measured in the app's own exe, in the probe's scratch folder, three
+        generated PNGs in a throwaway vault. The first two rows are the run **before** the edit; the
+        injected round further down reproduces them in the run after it.
+
+        | one 600×400 picture, a 1380×860 window | bar | stage | the bar's line says | what Fit then prints |
+        | --- | --- | --- | --- | --- |
+        | **before the change**, at 1:1 | 63 px | 755 px | `· Fit would be 181%` | - |
+        | **before**, after pressing Fit | **116 px** | **702 px** | `· Fit is enlarging it to fill the window` | **168%** |
+        | **after the change**, at 1:1 | 63 px | 755 px | `· Fit would be 181%` | **181%** |
+        | **after**, after pressing Fit | 63 px | 755 px | `· Fit is enlarging it to fill the window` | 181% |
+
+        The cause is the second row. The fact line and the button row share one flex bar, and that bar
+        was allowed to wrap: a longer sentence made the bar 53 px taller, so the stage became 53 px
+        shorter, so Fit - which measures the stage - laid the picture out at a different size. The
+        words about the number moved the number. The wide (2400×1600) and tall (1200×3000) frames never
+        wrapped, because their sentences are shorter; that is why this read as a small-picture quirk
+        rather than as a bar that can move.
+
+        The fix is that the bar is one line and nothing else. It does not wrap; the fact line clips to
+        the room it has, with an ellipsis; the buttons keep their own width (`flex: 0 0 auto`), so the
+        text yields to them and never the other way round. The clipped sentence is the tooltip, and it
+        is the *same string*: `infoLine` in `Viewer.svelte` builds the line once and the markup uses it
+        as both text and tooltip, because a line and its tooltip written twice are two sentences that
+        can disagree. The card's other question - whether `Fit would be N%` should be computed against
+        the box as it would be **with Fit selected** - needed no second computation: with the bar fixed
+        both states measure the same box, so the promise is now the button's own number.
+
+        What the probe asserts now, and both widths it asserts it at:
+
+        | check | 1380×860 (the app's default window) | 1100×640 (its own `minWidth`/`minHeight` floor) |
+        | --- | --- | --- |
+        | the bar has one height across on-open / 1:1 / Fit | 63 px in every state of all three pictures | 63 px in every state |
+        | the stage does not move across those states | 755 px throughout | 535 px throughout |
+        | what the line says Fit would do is what Fit prints | `Fit would be 181%` → printed `181%` | `Fit would be 126%` → printed `126%` |
+        | clipping may cost text, not buttons | nothing clipped: 669 px of text in 669 px | clipped: 741 px of text in 389 px, and the tooltip carries the whole line; buttons at 421…1084 of 1100 px |
+
+        A check that cannot fail proves nothing, so the probe puts the old rule back on purpose - one
+        injected `<style>` with `.viewer-bar { flex-wrap: wrap }` - and runs the same round on the small
+        picture first. It reproduces the card: bar `116 → 63 → 116 px`, stage `702 → 755 → 702`, the
+        line promising `181%` and Fit printing `168%`, and all three chrome notes fire. The style is
+        removed before the floor pass. A baseline round that did **not** reproduce would fail the probe
+        with a line saying the check was not exercised, rather than blaming the app.
+
+        The probe also prints the stage's *visible* box beside the app's own number and the two differ
+        on purpose: at 1:1 on the 2400×1600 frame the probe's frame box read `1338×713` with scrollbars
+        up while the app's Fit stayed `45%`, because the app measures the stage's border box - a
+        scrollbar is not a smaller window (that is the 2026-11-22 rule, unchanged here).
+
+        | gate | result |
+        | --- | --- |
+        | `node tools\viewer-layout-probe.js` | exit `0` - `VERDICT: all cases OK`: three picture rounds, the injected old rule, the floor pass; 0 instances left after teardown |
+        | `node tools\view-zoom-check.js` | exit `0` - `view-zoom: ALL PASS`. `lib/view-zoom.ts` is untouched by this card: the arithmetic was never the bug |
+        | `tsc --noEmit` / `vite build` / `svelte-check --threshold warning` | exit `0` / `0` / 0 errors, 0 warnings |
+        | `node --check tools\viewer-layout-probe.js` | exit `0` |
+        | `cargo test --workspace --all-targets` | exit `0` - **379 passed, 0 failed, 15 ignored**, item 66's numbers; no Rust changed in this card |
+        | `cargo clean -p goon-core -p goonflow-desktop` then `cargo clippy --workspace --all-targets` | exit `0` with the same **4** pre-existing warnings item 66 listed (`companion.rs`, `video.rs`, `videothumb.rs` ×2). §7's "clippy reports 0" is **still not met at HEAD** |
+        | `node tools\char-audit.js` | **CLEAN, 143 files** - 142 in item 66's run, and the 143rd is `media_serve.rs`, which `bd7e1e2` made a tracked file |
+        | `node tools\plan-refs.js` | exit `1` - **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**, item 65's four numbers again, so nothing this card wrote moved a plan pointer; no file under `docs\plan` was edited |
+
+        **Not measured, and said rather than assumed.** *A window narrower than 1100 px*: the app
+        refuses to shrink below it, so the bar's behaviour past that floor is not measured. *Manual
+        zoom at the floor*: the probe clicks 1:1 and Fit, never − / + there. *Fullscreen*: there the bar
+        is absolutely positioned and takes no part in the stage's height - read from `app.css`, not
+        measured. *A long item title*: the fixtures import the title `media`, so the title's own clip is
+        unexercised. *Another DPI or font*: where the line starts to clip is pixel-dependent and only
+        this box was measured. *The filmstrip appearing and disappearing* between a one-frame and a
+        three-frame item still changes the stage's height - that is content changing the layout, and
+        this card makes no claim against it and measured no stability there. *The user's own material*:
+        `tools\viewer-real-media-probe.js` was not run (it needs `GOON_PROBE_CASES` and host cookies),
+        so real library items at two window sizes stay not measured, as in item 61.
+
 ## 4. House rules that prevent whole classes of damage

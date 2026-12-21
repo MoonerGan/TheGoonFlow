@@ -1268,7 +1268,15 @@ textarea:focus {
   gap: 1rem;
   padding: 0.6rem 1rem 0.9rem;
   border-top: 1px solid var(--border);
-  flex-wrap: wrap;
+  /* #71: one line, always. This bar used to wrap, and a wrapped bar took 53 px
+     away from the stage — the box Fit measures the picture against — so the
+     sentence the bar prints moved the number it was describing. Measured in the
+     live viewer (`tools\viewer-layout-probe.js`) on a 600x400 picture: at 1:1 the
+     bar was 63 px tall, the stage 755 px, and the line said `Fit would be 181%`;
+     pressing Fit printed the longer sentence `Fit is enlarging it to fill the
+     window`, the bar wrapped to 116 px, the stage fell to 702 px, and Fit drew
+     168%. The whole line is the tooltip instead of a second row. */
+  flex-wrap: nowrap;
 }
 
 /* #42: fullscreen is the picture, all of it. The bar leaves the layout, floats
@@ -1303,7 +1311,25 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
+  /* #71: the fact line must not be allowed to make the bar taller. It is clipped
+     to one line, and `min-width: 0` is what stops its length from forcing the
+     button row onto a second flex line — the wrap that moved the stage. */
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+}
+
+.viewer-info strong,
+.viewer-info .hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The buttons keep their own width; the text yields to them, never the other way
+   round (#71). */
+.viewer-bar .row {
+  flex: 0 0 auto;
 }
 
 .viewer-zoom {

@@ -54,6 +54,14 @@ const CASES = [
   { want: 'small', w: 600, h: 400 },
 ];
 
+// The window the app refuses to shrink below (`minWidth` in tauri.conf.json): the
+// narrowest bar the user can actually get, which is where a clipped info line has
+// to stay one line (#71).
+const MIN_W = Number(process.env.GOON_PROBE_MIN_W || 1100);
+// `minHeight` in the same file: the floor is a window, not only a width, and the
+// app is asked to live inside it.
+const MIN_H = Number(process.env.GOON_PROBE_MIN_H || 640);
+
 // ---------- a small solid-colour PNG encoder: exact sizes, no dependencies ----------
 const crcTable = (() => {
   const t = new Int32Array(256);
@@ -122,11 +130,19 @@ const MEASURE = `const measure = () => {
   const media = cv && cv.classList.contains('shown') ? cv : poster;
   const readout = document.querySelector('.zoom-readout');
   const info = document.querySelectorAll('.viewer-info .hint');
+  const hint = info[info.length - 1];
   return {
     viewport: { w: window.innerWidth, h: window.innerHeight },
     stage: r(stage),
     stageVisible: stage ? { cw: stage.clientWidth, ch: stage.clientHeight, sw: stage.scrollWidth, sh: stage.scrollHeight } : null,
     bar: r(document.querySelector('.viewer-bar')),
+    row: r(document.querySelector('.viewer-bar .row')),
+    hint: hint ? {
+      client: hint.clientWidth,
+      scroll: hint.scrollWidth,
+      clipped: hint.scrollWidth > hint.clientWidth + 1,
+      title: hint.getAttribute('title'),
+    } : null,
     box: r(box),
     media: r(media),
     mediaTag: media ? media.tagName.toLowerCase() : null,
@@ -245,6 +261,53 @@ const isContained = (s) =>
 const ownPixels = (s) =>
   s.canvasPixels && s.canvasPixels.w ? s.canvasPixels : s.posterNatural && s.posterNatural.w ? s.posterNatural : null;
 
+/**
+ * The #71 invariants for one round: a list of `['label', measurement]` states and
+ * the state whose readout shows what Fit actually did.
+ *
+ * The chrome must not move the box Fit measures against. Measured here on
+ * 2026-12-21 with the bar allowed to wrap: a 600x400 picture at 1:1 had a 63 px bar
+ * and a 755 px stage and printed `Fit would be 181%`; pressing Fit printed the
+ * longer sentence `Fit is enlarging it to fill the window`, the bar wrapped to
+ * 116 px, the stage fell to 702 px, and Fit drew 168% - the sentence about the
+ * number was what changed the number. Clipping the line, which is what the app does
+ * now, may cost text; it may not cost buttons or push the row out of the window.
+ */
+function chromeNotes(states, fitState, tag) {
+  const notes = [];
+  const where = tag ? `at the ${tag} width, ` : '';
+  const barHeights = states.map(([, m]) => (m.bar ? m.bar.h : null));
+  if (barHeights.some((h) => h === null)) notes.push(`${where}no bar to measure`);
+  else if (new Set(barHeights).size !== 1) {
+    notes.push(`${where}the bar changed height across states (${barHeights.join(' -> ')} px): its text moved the stage`);
+  }
+  const stageHeights = states.map(([, m]) => (m.stage ? m.stage.h : null)).filter((h) => h !== null);
+  if (new Set(stageHeights).size !== 1) {
+    notes.push(`${where}the stage changed height across states (${stageHeights.join(' -> ')})`);
+  }
+  for (const [lbl, m] of states) {
+    const promised = m.info && m.info.match(/Fit would be (\d+)%/);
+    if (promised && fitState && fitState.readout && fitState.readout.trim() !== `${promised[1]}%`) {
+      notes.push(`${where}${lbl} the line promised Fit at ${promised[1]}% and Fit printed ${fitState.readout.trim()}`);
+    }
+  }
+  for (const [lbl, m] of states) {
+    if (m.row && m.row.x + m.row.w > m.viewport.w + 2) {
+      notes.push(`${where}${lbl}: the button row runs past the window (right edge ${m.row.x + m.row.w} of ${m.viewport.w})`);
+    }
+  }
+  for (const [lbl, m] of states) {
+    if (m.hint && m.hint.clipped && !(m.hint.title || '').includes((m.info || '').slice(0, 20))) {
+      notes.push(`${where}${lbl}: the tooltip is not the clipped line`);
+    }
+  }
+  return notes;
+}
+
+/** Which states print more line than the bar has room for. Not a failure - that is
+ *  what the tooltip is for, and the note says so. */
+const clippedStates = (states) => states.filter(([, m]) => m.hint && m.hint.clipped).map(([lbl]) => lbl);
+
 function report(label, s) {
   if (s.err) {
     console.log(`  ${label.padEnd(9)} ${s.err}`);
@@ -255,6 +318,7 @@ function report(label, s) {
   const scale = own && s.media ? (s.media.w / own.w).toFixed(3) : '?';
   const pressed = s.buttons.map((b) => `${b.label}${b.pressed === 'true' ? '[on]' : ''}${b.disabled ? '[disabled]' : ''}`).join(' ');
   console.log(`  ${label.padEnd(9)} stage ${s.stage.w}x${s.stage.h} visible ${s.stageVisible.cw}x${s.stageVisible.ch} scroll ${s.stageVisible.sw}x${s.stageVisible.sh}  box ${s.box.w}x${s.box.h}`);
+  console.log(`             bar ${s.bar ? s.bar.h : '?'} px tall · buttons ${s.row ? s.row.x + '…' + (s.row.x + s.row.w) : '?'} of ${s.viewport.w} · info line ${s.hint ? (s.hint.scroll + ' px of text in ' + s.hint.client + ' px' + (s.hint.clipped ? ', clipped, full text in the tooltip' : '')) : '?'}`);
   console.log(`             media ${drawn} (${s.mediaTag}) own ${own ? own.w + 'x' + own.h : '?'} poster ${s.posterNatural ? s.posterNatural.w + 'x' + s.posterNatural.h : '-'} drawn/own ${scale} transform ${s.transform} contained ${isContained(s) ? 'YES' : 'NO'}`);
   console.log(`             readout ${JSON.stringify(s.readout)}  buttons ${pressed}`);
   console.log(`             info ${JSON.stringify(s.info)}`);
@@ -424,6 +488,10 @@ async function main() {
       if (!s.fit.err && (s.fit.media.w !== s.opened.media.w || s.fit.media.h !== s.opened.media.h)) {
         notes.push('Fit did not return to the opening size');
       }
+      // #71: the chrome must not move the box Fit measures against, the sentence
+      // about Fit must agree with what the button prints, and clipping the info line
+      // may cost text but never buttons.
+      notes.push(...chromeNotes([['on open', s.opened], ['after 1:1', s.one], ['after Fit', s.fit]], ''));
       dumps.push({ label: `${c.want} ${c.w}x${c.h}`, opened: s.opened, one: s.one, fit: s.fit, notes });
       if (notes.length) {
         failures += 1;
@@ -432,6 +500,87 @@ async function main() {
         console.log(`  OK: contained, 1:1 draws ${c.w}px, Fit returns to the fitted size`);
       }
     }
+    // A check that cannot fail proves nothing. This puts the rule this card is about
+    // back for one round - the bar allowed to wrap - and reports whether the checks
+    // above noticed. It is a check on the checks: a round that does NOT reproduce is
+    // a probe problem, and it is printed as one rather than as an app problem.
+    console.log('\n--- the pre-fix rule put back on purpose: .viewer-bar { flex-wrap: wrap } ---');
+    try {
+      const smallCase = CASES.find((c) => c.want === 'small') || CASES[CASES.length - 1];
+      const smallKey = `${smallCase.w}x${smallCase.h}`;
+      let at = await ev(withMeasure('measure()'));
+      for (let g = 0; g < 12 && keyOf(at) !== smallKey; g += 1) at = await ev(withMeasure(PAGE.nextFrame));
+      if (keyOf(at) !== smallKey) throw new Error(`never stepped to the ${smallKey} picture (on screen: ${keyOf(at)})`);
+      await ev("(() => { const s = document.createElement('style'); s.id = 'goon-71-baseline'; s.textContent = '.viewer-bar{flex-wrap:wrap;}'; document.head.appendChild(s); return 1; })()");
+      await new Promise((r) => setTimeout(r, 900));
+      const o = await ev(withMeasure('measure()'));
+      const one = await ev(withMeasure(PAGE.clickZoom('1:1')));
+      const fit = await ev(withMeasure(PAGE.clickZoom('Fit')));
+      report('on open', o);
+      report('after 1:1', one);
+      report('after Fit', fit);
+      const baseNotes = chromeNotes([['on open', o], ['after 1:1', one], ['after Fit', fit]], fit, 'old rule');
+      if (baseNotes.length) {
+        console.log(`  the checks fire on the old rule: ${baseNotes.join(' · ')}`);
+      } else {
+        console.log('  PROBLEM: the checks did not fire on the old rule, so the bar-stability check is not exercised here');
+        failures += 1;
+      }
+      dumps.push({ label: 'old rule injected', opened: o, one, fit, notes: baseNotes });
+    } catch (e) {
+      const why = String((e && e.message) || e);
+      console.log(`  not measured: ${why.slice(0, 160)}`);
+      dumps.push({ label: 'old rule injected', err: why, notes: [] });
+    } finally {
+      try {
+        await ev("(() => { const s = document.getElementById('goon-71-baseline'); if (s) s.remove(); return 1; })()");
+      } catch {
+        /* the page is gone */
+      }
+      await new Promise((r) => setTimeout(r, 700));
+    }
+
+    // The same invariants where the bar has the least room: the window at the size
+    // the app itself refuses to shrink below. The info line is expected to clip
+    // here; the bar and the buttons are not.
+    console.log(`\n--- at the app's own floor: a ${MIN_W}x${MIN_H} window (tauri.conf.json minWidth/minHeight) ---`);
+    const narrowNotes = [];
+    let narrowDump = null;
+    try {
+      const win = await send('Browser.getWindowForTarget', {});
+      await send('Browser.setWindowBounds', {
+        windowId: win.windowId,
+        bounds: { width: MIN_W, height: MIN_H },
+      });
+      await new Promise((r) => setTimeout(r, 1500));
+      const o = await ev(withMeasure('measure()'));
+      const one = await ev(withMeasure(PAGE.clickZoom('1:1')));
+      const fit = await ev(withMeasure(PAGE.clickZoom('Fit')));
+      narrowDump = { opened: o, one, fit };
+      report('on open', o);
+      report('after 1:1', one);
+      report('after Fit', fit);
+      const states = [['on open', o], ['after 1:1', one], ['after Fit', fit]];
+      narrowNotes.push(...chromeNotes(states, fit, 'floor'));
+      const clipped = clippedStates(states);
+      console.log(
+        clipped.length
+          ? `  the info line clips in ${clipped.join(', ')}; the tooltip carries the whole line`
+          : '  the info line still fits whole at this width',
+      );
+      if (narrowNotes.length) {
+        failures += 1;
+        console.log(`  PROBLEMS: ${narrowNotes.join(' · ')}`);
+      } else {
+        console.log('  OK: one line of bar, buttons inside the window, Fit agrees with the line');
+      }
+      dumps.push({ label: `floor ${MIN_W}x${MIN_H}`, opened: o, one, fit, notes: narrowNotes });
+    } catch (e) {
+      const why = String((e && e.message) || e);
+      console.log(`  not measured: the window would not resize (${why.slice(0, 160)})`);
+      dumps.push({ label: `floor ${MIN_W}x${MIN_H}`, err: why, notes: [] });
+    }
+
     console.log(`\nVERDICT: ${failures ? `${failures} case(s) broken` : 'all cases OK'}`);
     process.exitCode = failures ? 1 : 0;
   } finally {

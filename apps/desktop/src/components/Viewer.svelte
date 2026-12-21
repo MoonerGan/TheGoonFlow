@@ -298,6 +298,32 @@
     return "";
   });
 
+  /**
+   * The bar's whole fact line, built once. The bar is one line (#71), so this is
+   * the string that gets clipped at a narrow window — and it is the same string
+   * the tooltip carries, because a line and its tooltip that were written twice
+   * are two sentences that can disagree.
+   */
+  const infoLine = $derived.by(() => {
+    const bits: string[] = [`${idx + 1}/${items.length}`];
+    if (frames.length > 1) bits.push(`picture ${f + 1}/${frames.length}`);
+    if (shown?.kind === "full") bits.push("full-res in vault");
+    else if (shown?.kind === "video") bits.push("stored video");
+    else if (shown) bits.push("preview only");
+    if (shown) bits.push(shown.mime);
+    if (sized) bits.push(`${natural?.w}×${natural?.h} px, shown at ${scalePct ?? "?"}%${zoomNote}`);
+    if (mediaCache.bytes > 0)
+      bits.push(`${mediaCache.entries} in cache · ${Math.round(mediaCache.bytes / 1048576)} MB`);
+    return bits.join(" · ");
+  });
+
+  /** The clipped line in full, plus the one thing the short form cannot say. */
+  const infoTitle = $derived(
+    mediaCache.bytes > 0
+      ? `${infoLine} · this cache holds still pictures in memory; a streamed video is not held here`
+      : infoLine,
+  );
+
   /** + / −: leaving Fit means the user owns the number from here on. */
   function zoomBy(factor: number) {
     if (!sized) return;
@@ -869,15 +895,10 @@
     }}
   >
     <div class="viewer-info">
-      <strong>{item?.title ?? ""}</strong>
-      <span class="hint">
-        {idx + 1}/{items.length}
-        {#if frames.length > 1}· picture {f + 1}/{frames.length}{/if}
-        {#if shown?.kind === "full"}· full-res in vault{:else if shown?.kind === "video"}· stored video{:else if shown}· preview only{/if}
-        {#if shown}· {shown.mime}{/if}
-        {#if natural && natural.w > 0 && natural.h > 0}· {natural.w}×{natural.h} px, shown at {scalePct ?? "?"}%{zoomNote}{/if}
-        {#if mediaCache.bytes > 0}<span title="still pictures this page holds in memory; a streamed video is not held here">· {mediaCache.entries} in cache · {Math.round(mediaCache.bytes / 1048576)} MB</span>{/if}
-      </span>
+      <strong title={item?.title ?? ""}>{item?.title ?? ""}</strong>
+      <!-- One line, clipped, full text on hover (#71): the bar's height is the
+           stage's leftover, and the stage is what Fit measures against. -->
+      <span class="hint" title={infoTitle}>{infoLine}</span>
     </div>
     <div class="row">
       <button onclick={() => step(-1)} title="previous picture, then the previous item (←)">◀</button>

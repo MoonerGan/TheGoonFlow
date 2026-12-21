@@ -1698,6 +1698,20 @@ tools/
 
     `docs/TESTING.md` item 66 carries what was measured, and the codecs this box cannot make.
 
+49. **A number the interface prints must not change the thing it measures** (#71). The viewer's
+    control bar is the stage's leftover, and the stage is what Fit measures the picture against — so a
+    bar that grows when its own sentence gets longer moves the number that sentence is describing.
+    Measured: a 600×400 frame at 1:1 printed `Fit would be 181%`, pressing Fit printed the longer
+    `Fit is enlarging it to fill the window`, the bar grew 63 px → 116 px, the stage fell
+    755 px → 702 px, and Fit drew 168%. So the bar is **one line**: it does not wrap, the fact line
+    clips with an ellipsis and its full text is the tooltip, and the buttons keep their width so the
+    text yields to them. The same test applies to anything printed beside a measurement — a count that
+    wraps, a label that gains a word: if the layout can react to the text, the number it quotes is not
+    stable. `tools\viewer-layout-probe.js` asserts one bar height across on-open / 1:1 / Fit at the
+    default window and at the app's own `minWidth` floor, that what the line promises Fit is what Fit
+    prints, and that clipping may cost text and never buttons — and it can put the old wrapping rule
+    back with an injected `<style>`, so the notes are shown to be able to fail.
+
 ## 5. Testing
 
 ```powershell
@@ -1785,7 +1799,13 @@ Set-Location apps\desktop
   contract were both green while the live app printed `0×0 px, shown at ?%` and disabled
   1:1. It asserts the app's own words — contained at Fit, 1:1 drawing the frame's own
   pixel count, the whole picture inside the stage's scroll area, and no `?` or `0×0` in
-  the readout or the info line. The copy has no `flow.cfg`, so no real vault is ever
+  the readout or the info line. Since #71 it asserts the chrome's geometry
+  too: one bar height across on-open / 1:1 / Fit at the default window **and** at the app's own
+  `minWidth` floor, the `Fit would be N%` promise equal to the number Fit then prints, and no
+  button row pushed past the window. It can also put the pre-fix rule back — one injected
+  `<style>` with `.viewer-bar { flex-wrap: wrap }` — and reports whether those notes fired, since
+  a chrome check that cannot fail reports success (the same mistake #73 took out of the guard).
+  The copy has no `flow.cfg`, so no real vault is ever
   attached, and like the other live tools it stops running instances first because the
   single-instance plugin would otherwise hand off.
 - Generated fixtures pass for arithmetic the engine agrees with, which is not the same
