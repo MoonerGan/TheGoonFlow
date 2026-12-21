@@ -450,6 +450,7 @@
   Browser
 </div>
 {#if companion}
+  {@const c = companion}
   <div class="row">
     <button
       onclick={doPair}
@@ -457,19 +458,19 @@
     >
       Pair a browser
     </button>
-    {#if companion.paired}
+    {#if c.paired}
       <span
         class="chip"
-        title="what that browser's extension called itself, at {new Date(companion.paired.at * 1000).toLocaleString()}"
-        >paired · GoonFlow Clip {companion.paired.version}</span
+        title="what that browser's extension called itself, at {new Date(c.paired.at * 1000).toLocaleString()}"
+        >paired · GoonFlow Clip {c.paired.version}</span
       >
     {/if}
   </div>
   <div class="row">
-    <span class="chip">port <strong>{companion.port}</strong></span>
-    <button class="ghost" onclick={() => copy("port", String(companion.port))}>Copy</button>
-    <span class="chip token-chip">token <strong>{companion.token}</strong></span>
-    <button class="ghost" onclick={() => copy("token", companion.token)}>Copy</button>
+    <span class="chip">port <strong>{c.port}</strong></span>
+    <button class="ghost" onclick={() => copy("port", String(c.port))}>Copy</button>
+    <span class="chip token-chip">token <strong>{c.token}</strong></span>
+    <button class="ghost" onclick={() => copy("token", c.token)}>Copy</button>
   </div>
 {:else}
   <p class="hint">companion port unavailable — clipping is off this run</p>
