@@ -1730,6 +1730,23 @@ tools/
     probe caught the Copy button answering its own honest "copy failed" with nothing on screen that
     carried the full sha. `docs/TESTING.md` item 68 carries what was measured.
 
+51. **Two copies of one program need a mechanical parity check, and its allowlist has to fail when
+    it goes stale** (#70). The clip extension ships twice — a Chromium tree and a Firefox tree — and
+    the only thing keeping them in step was someone remembering, so a fix landing in one browser was
+    invisible to every gate in the repo. Parity is therefore a check, `tools\extension-check.js`, and
+    it has to fail in **both** directions: a difference nobody wrote down is a failure, and a
+    difference that was written down and has *stopped* happening is a failure too. An allowlist that
+    can only shrink silently is a drift detector with a memory hole, and the drift it would have hid
+    is one that already happened here — the Firefox copy of `popup.js` grew an `api` shim for its own
+    namespace while `options.js` and the shared `background.js` kept calling `chrome.*`. The other
+    rule every check in this repo follows and this one states out loud: a check that has never
+    reported anything cannot be told apart from a check that cannot see, so the tool ships with rounds
+    that doctor copies of both trees in `%TEMP%` (`--self-check`) and print that each note fired. One
+    thing stays in one place: the policy about where the extension may send bytes belongs to
+    `companion.rs`'s host test, and the JS tool compares the two trees to each other instead of
+    inventing a second answer to "which hosts are allowed". `docs/TESTING.md` item 69 carries what was
+    measured.
+
 ## 5. Testing
 
 ```powershell
@@ -1770,6 +1787,7 @@ Frontend (Svelte 5 — there is no JS test runner in this repo):
 Set-Location apps\desktop
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\view-zoom-check.js  # viewer zoom arithmetic
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\query-suggest-check.js  # query box completion arithmetic
+& "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\extension-check.js      # the two clip trees are still one program (#70)
 & "$env:ProgramFiles\nodejs\npm.cmd" run build                        # vite: types + bundle
 & "$env:ProgramFiles\nodejs\npm.cmd" exec --yes svelte-check -- --threshold warning
 ```
@@ -1780,6 +1798,18 @@ Set-Location apps\desktop
   a byte count — belongs in a pure module with a check like this one: the reported
   `NaN%` came from `mediaEl` written without its `()`, i.e. dividing by a function
   reference (`undefined`).
+- `tools\extension-check.js` (#70) owns the two clip extension trees: every shared file is
+  byte-identical or differs only by a delta the tool names, both sides must call the same
+  context-menu ids, route names, `fetch` call sites and host grants, and every route and cookie
+  host has to appear in `companion.rs` as well — the one file that knows what the app serves. The
+  policy that only loopback may be fetched, and that the cookie hosts are exactly the sites the
+  app accepts cookies for, stays in
+  `companion.rs::extension_sends_to_loopback_only_and_its_cookie_hosts_match_the_app`: this tool is
+  the parity half, and it repeats the loopback rule on purpose, because that test only runs under
+  `cargo test` and a gate that cannot fail on its own is not a gate. `--self-check` doctores eight
+  copies of both trees under `%TEMP%` and prints that every note fired — including the one that
+  keeps an allowlist honest: a documented delta that stops happening is reported, so the list
+  cannot widen by forgetting.
 - `svelte-check` is **not** a devDependency (nothing is vendored for the frontend), so
   it runs through `npm exec --yes`. It must print 0 errors **and** 0 warnings: that is
   what catches a `currentTarget` typed as `Element`, a possibly-null ref, and the

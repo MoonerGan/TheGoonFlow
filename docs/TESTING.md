@@ -23,6 +23,7 @@ node tools\plan-refs.js                                              # citation 
 node tools\scratch-census.js                                          # #83: what test scratch is still in %TEMP% (entries, bytes, age, by family). A census, not a gate - exit 0 measured, 4 no temp folder. Measured 2026-12-20: 3 190 entries, 557.7 MiB, oldest 0.1 d
 node tools\codec-id.js <file>                                         # #74: the codec a container declares, read from its own header, never from the extension. Read-only; exit 0 answered / 1 unreadable / 4 no file named
 node tools\query-suggest-check.js                                    # #95: the query box's completion arithmetic — what a candidate replaces in the box, the field word that must not take a space, when a token is a word at all (a comparison is not), and the arrow keys that wrap. No vault, no window; quote the count it printed ("23 arithmetic cases OK")
+node tools\extension-check.js                                          # #70: the two clip extension trees must still be one program - byte-identical files, or a difference the tool names; the same context-menu ids, route names, fetch call sites and host grants on both sides, and every route and cookie host also present in companion.rs. Quote both counts ("50 parity case(s), 5 documented delta(s), 0 failure(s)"). --self-check doctores copies of both trees under %TEMP% and prints "8/8 guard cases OK"; same rule as probe-guard-check - a parity check that never fired is not a pass
 ```
 
 **The formatting gate is rustfmt over the files your change touched, not
@@ -3496,5 +3497,79 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         are unmeasured for this rule. *A decoy name that happens to contain the app's name*: the check
         flags any title containing `goon`, the sha or the commit, and only the stock `Flow` and the
         doctored title were exercised — an operator-chosen name that collides was not tried.
+
+    69. **Do the two clip extension trees still ship the same program?** `tools\extension-check.js`
+        (#70). `extensions\goonflow-clip` (Chromium, MV3) and
+        `extensions\goonflow-clip-firefox` are two folders kept in step by hand, and nothing in the
+        build failed when they drifted: the only guard was
+        `companion.rs::extension_sends_to_loopback_only_and_its_cookie_hosts_match_the_app`, which
+        reads the manifests and the `fetch` lines but never compares the two trees to each other. So a
+        fix could land in one browser and silently not the other.
+
+        What the tool counts, measured on the trees as shipped (exit `0`):
+
+        | what is compared | result |
+        | --- | --- |
+        | files in either tree | 8 names, 7 in both, 1 legitimately one-sided (`README.md`, chromium only); every shared pair either byte-identical or covered by a named delta |
+        | byte-identical pairs | `background.js`, `pair.js`, `options.html`, `popup.html`, `icon48.png` |
+        | documented deltas that fired | 5 — `manifest.json: background` (service_worker vs scripts), `manifest.json: browser_specific_settings` (gecko id equal, `strict_min_version` 121 vs 109), `popup.js` api shim, `popup.js` api→chrome namespace (1 line), `popup.js` "add-on" vs "extension" wording (1 line) |
+        | the contract, both sides | 4 context-menu ids, 5 route names, 6 `fetch` call sites, 5 host grants — equal on both sides |
+        | cross-language membership | all 5 routes and all 3 cookie hosts appear in `companion.rs`, which is the only file that knows what the app serves |
+        | totals | **50 parity case(s), 5 documented delta(s), 0 failure(s)**, `VERDICT: all cases OK` |
+
+        A parity check that has never failed is worth nothing, so the tool runs its own rounds
+        (`--self-check`) against doctored copies it makes in `%TEMP%\goon-ext-check-*` and removes
+        afterwards. **8/8 guard cases OK**, exit `0`, and each note names what it saw:
+
+        | the round | what was doctored | what the check said |
+        | --- | --- | --- |
+        | control | copies of both trees, untouched | clean, as expected |
+        | a fix in one tree only | one title string changed in the chromium `background.js` | fired: first difference at `background.js:14`, the two title strings quoted |
+        | a context-menu id renamed | `gf-clip-selection` → `gf-clip-select` in the firefox copy | fired: the same line, plus `context-menu ids match` naming both lists |
+        | a fetch to a remote host | `fetch("https://example.invalid/x")` appended to the firefox `background.js` | fired: the file delta, plus `the fetch call sites … match: chromium 6 / firefox 7` |
+        | a cookie host swapped | `exhentai.org` → `exhentai.example` in the firefox manifest | fired: both host arrays printed, so the grant and the parity note both name it |
+        | a route only one tree calls | a `fetch` of `/api/brand-new` added to the chromium `popup.js` | fired: the code line, plus `the routes each tree calls match` |
+        | a file in one tree only | `extra.js` added to the firefox copy | fired: `extra.js one-sided: only in firefox, and the allowlist says nobody` |
+        | a documented delta taken away | the `api` shim line deleted from the firefox `popup.js`, its `api.cookies` call left behind | fired by refusing to apply the delta: "expected the line … exactly once, found 0" |
+
+        That last round is the rule that keeps an allowlist honest: a documented delta that stops
+        happening is reported, so the list cannot quietly grow wider than the two trees.
+
+        Three install sentences did not match the vendor's own documentation, and all three were in
+        front of a person trying to load the Firefox copy:
+
+        | the sentence said | what the vendor page says | what the doc says now |
+        | --- | --- | --- |
+        | Firefox: `about:add-ons` → gear → **Load Temporary Add-on…** (USER-GUIDE) | temporary loading is `about:debugging` → **This Firefox** → **Load Temporary Add-on…**, choosing any file inside the extension; `about:add-ons` only offers *Install Add-on From File*, which wants a signed package | the `about:debugging` route, and why `about:add-ons` is the wrong page |
+        | "temporary Firefox add-ons never pick up manifest changes on their own", so remove and re-load (USER-GUIDE, troubleshooting) | **Reload** on the add-on's card re-parses `manifest.json`, so a permission or manifest-key change takes effect | press **Reload**; the restart rule stays, because a temporary add-on is still dropped when Firefox closes |
+        | "Chrome/Edge/Firefox show a scarier install prompt" for the `cookies` grant (USER-GUIDE) and "Firefox lists the same two things in its add-on permission prompt" (README) | a temporary install "doesn't fully mimic the behavior of a signed extension" — install-time permission requests are **not displayed** | the Firefox temporary route shows no prompt, so the four grants must be read in `manifest.json`; Chrome, Edge and a signed install do show them |
+
+        The README also now states the other limitation the same page lists: local storage survives a
+        temporary add-on's removal and a browser restart. For this extension the only thing kept there
+        is the pairing port and token, and the app rotates the token on every start, so what survives is
+        refused rather than trusted.
+
+        | gate | result |
+        | --- | --- |
+        | `node --check tools\extension-check.js` | exit `0` |
+        | `node tools\extension-check.js` | exit `0` — 50 parity cases, 5 deltas, 0 failures (the run above) |
+        | `node tools\extension-check.js --self-check` | exit `0` — **8/8 guard cases OK**, scratch folder removed afterwards |
+        | `cargo test -p goonflow-desktop --lib extension_sends_to_loopback` | exit `0` — `companion::tests::extension_sends_to_loopback_only_and_its_cookie_hosts_match_the_app ... ok`, 1 passed, 0 failed, 192 filtered out: the Rust guard for the host list and the loopback rule, still green beside the new JS one |
+        | `cargo test --workspace --all-targets` | **not re-run**: this increment changes no Rust and no frontend code (one JS tool, the README, three sentences in the USER-GUIDE), and the only Rust check that speaks for it is the host test above. HEAD was 382 passed, 0 failed, 15 ignored before this increment |
+        | `node tools\char-audit.js` | **CLEAN, 146 files** — measured with the new tool staged, so the bare run counts it; before staging it reported **CLEAN, 145 files** and the tool was audited by name |
+        | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**, item 65's four numbers unchanged; no file under `docs\plan` was edited |
+
+        **Not measured, and said rather than assumed.** No browser of any kind was run for this card:
+        there is no browser on this box, and the app's own exe is the only browser here. So the install
+        sentences above are corrected **against Mozilla's own pages** (the temporary-installation page,
+        last updated 2026-10-18, and the Chrome-incompatibilities page, last updated 2026-11-27), not
+        against a browser someone watched. *Whether a clean Chrome, Edge or Firefox really ends with a
+        working clip* — the card's third acceptance bullet — is unmeasured and needs a person. *Whether
+        Firefox's `chrome.*` alias returns promises*: the Firefox tree uses `api.*` (its own `browser`
+        namespace) in `popup.js` and plain `chrome.*` in `options.js` and `background.js`, Mozilla's page
+        calls the namespace and promise difference historical and names Chrome as the late side, and
+        nothing here settles whether the shared `background.js` behaves the same in Firefox. *The
+        service-worker claim behind the two folders* (`dom.serviceWorkers.enabled=false` on hardened
+        profiles) is the README's, not re-measured.
 
 ## 4. House rules that prevent whole classes of damage

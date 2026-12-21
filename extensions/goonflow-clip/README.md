@@ -27,14 +27,27 @@ Firefox's MV3 service-worker support is gated behind browser settings (and
 hardened/privacy-tuned Firefox profiles disable service workers entirely; this
 variant needs no service workers at all).
 
-**Temporary (any Firefox 109+):**
+**Temporary (the manifest's own floor is Firefox 109, `strict_min_version`):**
 1. Open `about:debugging#/runtime/this-firefox`.
 2. Click **Load Temporary Add-on…**
 3. Firefox asks for a *file*: pick the `manifest.json` *inside*
    `extensions/goonflow-clip-firefox`.
 
 The extension loads instantly, but **temporary add-ons are removed when Firefox
-closes** — reload it this way after each restart, or make it permanent:
+closes** — reload it this way after each restart, or make it permanent. Two things
+about that route are not like a signed install, and both matter here:
+
+- **No permission prompt.** A temporary add-on does not show install-time
+  permission requests, so the `cookies` / three-host grant below is never put in
+  front of you. Read the four lines in that folder's `manifest.json` before
+  loading. A signed install (and Chrome/Edge) does show them.
+- **Storage survives.** Temporary-install state is not fully isolated: local
+  storage stays after the add-on is removed and the browser restarts. What this
+  extension keeps there is the pairing port and token, and the app's token
+  changes on every start, so a leftover pair is refused, not trusted.
+
+To pick up an edit, press **Reload** on the add-on's card in `about:debugging` — it
+re-parses `manifest.json`, so a permission change lands.
 
 **Permanent (Developer Edition / Nightly only):**
 1. In `about:config` set `xpinstall.signatures.required` to `false`.
@@ -122,7 +135,10 @@ hyphen even though the host `e-hentai.org` does.
   you load the extension: *"Read your browsing history"* (that is what the
   `cookies` permission is called in the warning) and *"Read and change all your
   data on the websites you visit on: f95zone.to, e-hentai.org, exhentai.org"*.
-  Firefox lists the same two things in its add-on permission prompt. That is a
+  Firefox lists the same two things in its add-on permission prompt — on a
+  **signed** install. The temporary route from `about:debugging` shows no
+  install-time permission prompt at all, so on that route the grant is only what
+  you read in the manifest. That is a
   real trust question, not a formality: with those grants the extension can read
   your **login cookies** (including `HttpOnly` ones) on those three hosts, which
   is exactly what a session hijacker would want.
@@ -161,6 +177,14 @@ that are actually real:
   shows up as the "no cookies for this host" line rather than a wrong cookie.
 - `strict_min_version` differs (121 vs 109) because only the Chrome build needs
   MV3 service workers.
+
+Nothing here is kept true by memory: `node tools\extension-check.js` (run from the
+repo root) compares the two folders file by file, fails on any difference that is
+not one of the deltas that file names, checks that both trees call the same
+routes, menus and hosts, and fails if a documented delta stops happening.
+`node tools\extension-check.js --self-check` runs the same comparison against
+doctored copies in `%TEMP%` and prints that each failure it claims can happen
+actually does.
 
 ## Files
 - `manifest.json` — MV3 manifest, context-menu + storage + notifications +

@@ -259,11 +259,13 @@ Firefox are not the same animal here:
   and Firefox disables service workers by default on hardened profiles
   (`dom.serviceWorkers.enabled=false`), which kills the Chrome build before it
   starts — and it does that for **every** install, temporarily loaded or
-  permanently signed. `about:add-ons` → gear icon (top right) → **Load Temporary
-  Add-on…** → pick that folder's `manifest.json`. Temporary add-ons are dropped
-  when Firefox restarts, so re-load after each restart (or have the add-on
-  signed for a permanent install). If you edit the extension's files, *remove*
-  it and load it again — Firefox does not reload a manifest on the fly.
+  permanently signed. Open `about:debugging` → **This Firefox** → **Load Temporary
+  Add-on…** → pick any file inside that folder (`manifest.json` is the obvious
+  one). Not `about:add-ons`: that page's gear only offers *Install Add-on From
+  File*, which wants a signed package. Temporary add-ons are dropped **when
+  Firefox restarts**, so re-load after each restart (or have the add-on signed for
+  a permanent install). To pick up an edit, press **Reload** on the add-on's card —
+  it re-parses `manifest.json`, so a permission change takes effect.
 
 **Click the toolbar icon** — that's the whole UI: it shows whether the app is
 reachable and whether the vault is locked, and **Clip this page** is one button.
@@ -283,9 +285,12 @@ startup, or on a timer — every action is a click you made in the popup.
 
 **One thing to be aware of since #38:** the manifest now asks for the `cookies`
 permission plus read/write access to `f95zone.to`, `e-hentai.org` and
-`exhentai.org`, so Chrome/Edge/Firefox show a scarier install prompt than before
+`exhentai.org`, so the install prompt is scarier than before
 (*"Read your browsing history"* and *"read and change all your data on … those
-three sites"*). That is only there so the popup can offer **Send this page's
+three sites"*). **On Firefox's temporary route you will not see that prompt**: a
+temporary add-on does not show install-time permission requests, so read the four
+grants in that folder's `manifest.json` before you load it. Chrome, Edge, and a
+signed Firefox install do show it. That is only there so the popup can offer **Send this page's
 sign-in cookie** on those three hosts: it reads that browser's own jar (which
 sees the `HttpOnly` session keys a hand-copy misses) and posts it to
 `127.0.0.1:port`, into the same encrypted vault the *Settings* box writes to. The
@@ -591,7 +596,7 @@ proxy if you set one).
 | f95 card has no tile but the item shows real art | That item was clipped before AVIF decoding landed (#52): f95 serves its cover as AVIF, the vault kept the bytes and no thumbnail was ever made. Open the item → **Re-fetch metadata** and the card gets its tile. Newly clipped items need nothing. HEIF/HEIC is still a format this build cannot decode - those store fine and the item says the thumbnail is missing, out loud. |
 | Clip stored the picture but no tags/source | The link pointed straight at a file with **no post id anywhere in it** (`img3.gelbooru.com/images/2b/34/….jpg`). The image is stored anyway and the item says *"no post could be identified"*. Where the site can look a file up by hash, the app matches it back to its post — but only when the post's md5 **and** file size both match the bytes it downloaded, so it never guesses a wrong post. Fix the rest by hand: open the item, paste the real post page into **Sources**, then **Re-fetch metadata**. Find them in bulk by typing `-has:tags` in the query box. |
 | ▶ next to MTool started the tool but the game did not open | Recent MTool builds (NW.js `MToolClient`) accept **no** game on the command line — their list is drag-and-drop, so nothing was ever going to start. The app now uses the game's own `StartWithTool.bat` / `MTool_Game.exe` when the repack ships one, otherwise it opens MTool and puts the game's exe path **on your clipboard** for you to drop in (the message under the mod list says which happened and shows the path). |
-| Extension icon does nothing / only *Pin · Manage* | Out of date load: remove the add-on and load it again (temporary Firefox add-ons never pick up manifest changes on their own). The Chrome folder also cannot work in Firefox — use `extensions/goonflow-clip-firefox`. The popup says what it sees: *Nothing on port N* = the app isn't running or its port changed (re-copy port + token), *vault is LOCKED* = unlock it first. |
+| Extension icon does nothing / only *Pin · Manage* | Out of date load: press **Reload** on the add-on's card in `about:debugging` — that re-parses `manifest.json`, so a manifest or permission change lands. A temporary Firefox add-on is also gone after every restart, so load it again. The Chrome folder cannot work in Firefox — use `extensions/goonflow-clip-firefox`. The popup says what it sees: *Nothing on port N* = the app isn't running or its port changed (re-copy port + token), *vault is LOCKED* = unlock it first. |
 | A *Possible dupes* pair is not actually a dupe | **Keep both**. It records a dismissal in the vault (both entries stay untouched) and that pair never comes back. |
 | The window disappeared but the app is still using the exe (a rebuild or delete fails with *"failed to remove file GoonFlow.exe"*) | A hidden instance is still running — that is the panic-key state: a short press locks **and hides** the window. Run the app again: it reveals the existing window instead of starting a second copy (or press the panic key again), then close it with the window's X or **Lock**. |
 | The panic key does nothing when pressed | Look at the top bar: a red **panic key NOT armed** pill means the combination could not be registered (another program, or an older GoonFlow instance, already owns it). Hover the pill for what conflicted; *Settings* says the same under the panic key, where you can set a different one. |
