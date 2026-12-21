@@ -536,6 +536,23 @@ textarea:focus {
   font-size: 0.85rem;
 }
 
+/* #99: the clipboard can refuse a write — measured in the live app, where the Copy
+   button answered its own honest "copy failed" — so the build's record has to be
+   readable and selectable on the page, not only reachable through the clipboard. */
+.build-record {
+  display: block;
+  margin-top: 0.4rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;

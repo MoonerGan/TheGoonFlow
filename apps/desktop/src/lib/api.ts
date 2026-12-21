@@ -35,6 +35,22 @@ export type AppStatus = {
 
 
 export const getStatus = () => invoke<AppStatus>("app_status");
+
+/** #99: which bytes this window is running. `commit` is empty when git could not be
+ *  asked at build time and `dirty` is null when the count was never known - null is
+ *  not zero, and a sha from a folder that disagreed with its commit names the folder,
+ *  not the commit (#80). `exeSha256` is the file this process runs from, so two builds
+ *  of one commit are still told apart. */
+export type BuildInfo = {
+  version: string;
+  commit: string;
+  dirty: number | null;
+  builtAt: number;
+  exeSha256: string;
+  exeBytes: number;
+};
+
+export const getBuildInfo = () => invoke<BuildInfo>("build_info");
 export const getDefaultVaultDir = () => invoke<string>("default_vault_dir");
 export const listVolumes = () => invoke<Volume[]>("list_volumes");
 

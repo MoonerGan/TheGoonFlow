@@ -1712,6 +1712,24 @@ tools/
     prints, and that clipping may cost text and never buttons — and it can put the old wrapping rule
     back with an injected `<style>`, so the notes are shown to be able to fail.
 
+50. **A running window has to be able to name its own bytes, and that identity is a build-time
+    fact** (#99). Which commit the binary came from, and how many tracked files disagreed with it at
+    that moment, only exist while the tree is being compiled: `build.rs` captures them through
+    `src\gitstamp.rs` and bakes them in with `cargo:rustc-env`, `build_info` reads them back with
+    `env!`, and the sha256 of the running file is taken at runtime because that is the one fact a
+    moving tree cannot answer. Two of its rules are the #80 rule wearing a different hat. An unknown
+    count is **unknown**, never `0`: a sha taken where tracked files disagreed with their commit names
+    a folder, not the commit, so `parse_dirty("")` returning a number would be that mistake inside the
+    app. And the same measure `tools\run-release.ps1` records is the one used here — two implementations
+    of a count is two numbers, which is why the counting lives in one file that `build.rs` includes and
+    a test runs against a real throwaway repository. The other rule is the decoy (#27): this identity
+    lives in the settings panel, and a window title that carries the sha, the commit or the app's name
+    is a leak — `tools\build-identity-probe.js` fails a run for it, and shows that check firing by
+    pointing the app's own `set_chrome` at a title quoting them. A fact a person may have to hand over
+    also has to be **text on the page**, not only a clipboard payload: the first measured run of that
+    probe caught the Copy button answering its own honest "copy failed" with nothing on screen that
+    carried the full sha. `docs/TESTING.md` item 68 carries what was measured.
+
 ## 5. Testing
 
 ```powershell
@@ -1808,6 +1826,23 @@ Set-Location apps\desktop
   The copy has no `flow.cfg`, so no real vault is ever
   attached, and like the other live tools it stops running instances first because the
   single-instance plugin would otherwise hand off.
+- `tools\build-identity-probe.js` measures the other direction of the same honesty: a window
+  saying **what it is**. It launches a byte copy of the debug exe in
+  `%TEMP%\goon-build-identity-probe` with its own throwaway vault, hashes those bytes in node, and
+  requires that `build_info` names them — sha, size, commit, compile moment — that the settings
+  panel shows them as a chip, a tooltip and a selectable line, and that no window title carries any
+  of it. Two rounds make that worth something: one presents a **second file** (the same exe with one
+  byte appended) as the subject, so the sha, size and chip notes must fire; the other points the
+  app's own `set_chrome` at a title quoting the commit and the sha prefix, so the decoy note must
+  fire. A note that fails to fire ends the run as a failed check, never as a pass. Patching the
+  answer from inside the page is not available — `__TAURI_INTERNALS__.invoke` is
+  `writable: false, configurable: false`, and the probe prints that — which is why the baseline
+  swaps the subject instead: an earlier draft of this probe patched `invoke`, the assignment was
+  silently refused, and it reported `all cases OK` from a round that had changed nothing at all. The
+  Copy button is clicked with real input events for the same family of reason: measured on the same
+  button, a synthetic `.click()` got the app's "copy failed" answer while a real pointer event got
+  its "copied" one. And the toast stack is cleared before that click, because `toast()` re-times an
+  identical line instead of stacking it (#88), so a second identical toast is no new node to count.
 - Generated fixtures pass for arithmetic the engine agrees with, which is not the same
   as the library. `tools\viewer-real-media-probe.js` is the probe for **the material
   users actually keep**: it clips the links in
@@ -1953,6 +1988,13 @@ Set-Location apps\desktop
   also the box's `title`, so it can be read as a tooltip instead of a row. Same rule
   in the viewer: `.viewer-note` is `position: absolute` over the stage, so no caption
   buys its width out of the picture.
+- **A control bar that sits beside a measurement gets one line and no more** (#71). The viewer's
+  bar is the stage's leftover, and the stage is the box Fit measures the picture against, so a bar
+  that wraps when its own sentence grows moves the percentage that sentence is printing: measured
+  `63 → 116 px` of bar, `755 → 702 px` of stage, and a promised `181%` drawn as `168%`. So
+  `.viewer-bar` is `flex-wrap: nowrap`, the fact line is `min-width: 0; overflow: hidden` with an
+  ellipsis whose whole text is the tooltip, and the buttons are `flex: 0 0 auto` — the same track
+  rule as the site row above, applied to a bar that had grown by accident rather than by design.
 - **Zoom and other on-screen arithmetic is a pure module.** `lib/view-zoom.ts` owns
   fit / scale / ceiling / percent and `tools\view-zoom-check.js` asserts it, because a
   component cannot be tested. Model (rewritten 2026-11-22, measured by
@@ -2022,6 +2064,12 @@ Set-Location apps\desktop
   it as well as `tools\webview-range-probe.js` does: that probe reads the answers, requires
   `Cache-Control: no-store` on each, requires the port to refuse connections after Lock, and
   requires that no answer carries a body whole.
+- Every build names itself (invariant 50): `build.rs` stamps the commit, the count of tracked files
+  that disagreed with it at that moment, and the compile moment into the exe, and Settings prints
+  those with the sha256 of the file it is running from. A build cut from a dirty tree is labelled
+  dirty — the same count `tools\run-release.ps1` records — so a report can tell `commit a3485eb`
+  from `this folder`. Nothing of it is written to a file: the answer is given on request, and
+  `tools\build-identity-probe.js` checks it against the bytes it launched.
 - Commit style: small, milestone-scoped (`M0: …`, `M1: gelbooru ingestor …`).
 - Never commit vault material: `.gitignore` covers `flow.cfg`, vault dirs,
   `target/`, `node_modules/`, build logs under `tools/*.log`. Shape counts too: a

@@ -6,6 +6,7 @@
   import {
     checkSiteCookie,
     clearSiteCookie,
+    getBuildInfo,
     getChrome,
     getPanicInfo,
     getProxy,
@@ -22,6 +23,7 @@
     setScrubOnLock,
     setSiteSetting,
     siteStats,
+    type BuildInfo,
     type ChromeInfo,
     type CompanionStatus,
     type CookieVerdict,
@@ -59,6 +61,10 @@
   let scrubbing = $state(false);
   let chrome = $state<ChromeInfo | null>(null);
   let chromeDraft = $state("");
+  /** #99: what this window is running. Read once - the answer is a property of the
+   *  file, not of the session, and reading it means hashing the exe. */
+  let build = $state<BuildInfo | null>(null);
+  let buildErr = $state("");
 
   onMount(async () => {
     try {
@@ -84,7 +90,39 @@
     try {
       chrome = await getChrome();
     } catch {}
+    try {
+      build = await getBuildInfo();
+    } catch (e) {
+      buildErr = String(e);
+    }
   });
+
+  /** #99: the same facts twice, on purpose: as one sentence for the tooltip, and as one
+   *  line that is both the clipboard payload and text on the page. The probe measured the
+   *  clipboard refusing a write, so an identity that only exists in the clipboard is an
+   *  identity a window cannot always give. The dirty count says which question it
+   *  answered: a sha taken where tracked files disagreed with the commit names the
+   *  folder, not the commit (#80). */
+  const buildHint = $derived(
+    build
+      ? `this window's own bytes · sha256 ${build.exeSha256} · ${build.exeBytes.toLocaleString()} bytes` +
+        ` · version ${build.version} · compiled ${new Date(build.builtAt * 1000).toLocaleString()}` +
+        ` · built from ${build.commit || "a tree with no git"}` +
+        (build.dirty === null
+          ? " · whether any tracked file differed from that commit is unknown, so this sha may name a folder"
+          : build.dirty === 0
+            ? " · nothing tracked differed from that commit, so this sha names it"
+            : ` · ${build.dirty} tracked file(s) differed from that commit, so this sha names this folder, not the commit`)
+      : "",
+  );
+
+  const buildRecord = $derived(
+    build
+      ? `sha256 ${build.exeSha256} · ${build.exeBytes} B · commit ${build.commit || "unknown"}` +
+        ` · dirty ${build.dirty === null ? "unknown" : build.dirty}` +
+        ` · built ${new Date(build.builtAt * 1000).toISOString()}`
+      : "",
+  );
 
   /** #66: one click → the app mints a single-use offer and the OS opens it. The
    *  answer comes back from the browser, not from this window, so the panel looks
@@ -499,3 +537,21 @@
     cannot be a session and names the key that is missing.
   </p>
 </details>
+
+<!-- #99: the window has to be able to say what it is. The title bar carries the decoy
+     name on purpose, so identity lives here: one chip and a Copy button, the full
+     sentence in the tooltip. -->
+<div class="group-title" title="what these bytes are, so a report can name them instead of saying “the app”">
+  This build
+</div>
+{#if build}
+  <div class="row">
+    <span class="chip build-id" title={buildHint}>
+      build {build.commit || "no commit"} · sha {build.exeSha256.slice(0, 8)}
+    </span>
+    <button class="ghost" onclick={() => copy("build id", buildRecord)}>Copy</button>
+  </div>
+  <code class="build-record" title="select it if the button is refused">{buildRecord}</code>
+{:else}
+  <p class="hint build-id">{buildErr || "this build cannot name its own bytes"}</p>
+{/if}

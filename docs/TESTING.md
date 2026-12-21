@@ -3398,4 +3398,84 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         `tools\viewer-real-media-probe.js` was not run (it needs `GOON_PROBE_CASES` and host cookies),
         so real library items at two window sizes stay not measured, as in item 61.
 
+    68. **Can a running window say which bytes it is?** `tools\build-identity-probe.js` (#99). The
+        card came from the operator testing #22: "cannot tell which build was being run", and the
+        files agreed — `app_status` answered no version at all, the only version on screen was
+        `paired · GoonFlow Clip {version}`, which is the **browser extension's** version, and the
+        title bar carries the decoy name. So a report about a window had nothing to point at.
+
+        The three things the card had to decide, and what was decided:
+
+        | the card's question | the answer in the code |
+        | --- | --- |
+        | where build identity goes | a `build_info` command and one block at the bottom of Settings: a chip, a tooltip, and the same facts as a selectable line. It is not bolted onto `app_status`, which the lock screen and the activity strip poll, because this reads the whole exe |
+        | what identity is safe to show | the decoy holds: nothing in the title bar, and the panel never prints the project's name — the chip reads `build 0405787 · sha 36233f73`. A string naming a commit and a hash of bytes is the shape that keeps #27 intact |
+        | what a record may claim | it says which question it answered: `dirty 6` is printed beside the commit, so a sha taken from a tree that disagreed with its commit is labelled as naming a folder (#80). The count is `git diff --name-only HEAD`, the same measure `tools\run-release.ps1` records |
+
+        Measured in the app's exe — a byte copy in `%TEMP%\goon-build-identity-probe`, its own
+        throwaway vault, its `flow.cfg` and `chrome.cfg` removed first, and the sha computed here in
+        node from the bytes that were launched:
+
+        | what the app says about itself | value |
+        | --- | --- |
+        | sha256 of the running file | `36233f73…afab5d`, equal to the node hash of the 38,308,864 B copy that was launched |
+        | its size | 38,308,864 B, equal to the file's size |
+        | commit at build time | `0405787` |
+        | tracked files that disagreed with it | 6 (this folder differs by 7 now — one of them was added after the build, and untracked files count for neither) |
+        | compiled at | 2026-12-21T20:11:35Z |
+        | what Settings prints | chip `build 0405787 · sha 36233f73`, a 280-char tooltip carrying the whole sha, and `sha256 36233f73… · 38308864 B · commit 0405787 · dirty 6 · built 2026-12-21T20:11:35.000Z` as text |
+        | the window chrome | `main` titled `Flow` (1396×899), `document.title` `Flow` — no sha, commit or app name anywhere in it |
+
+        The two rounds that make those lines worth anything, both run before the clean round is
+        reported:
+
+        | round | what was doctored | result |
+        | --- | --- | --- |
+        | A | a second file, the same exe with one byte appended, is presented as the subject | 5 notes fired: sha mismatch (`36233f73…` vs `d4bc0677…`), size mismatch (`38308864` vs `38308865`), the chip and tooltip do not carry that sha, and the on-page record is missing it |
+        | C | the app's own `set_chrome` set the title to `Flow build 0405787 36233f73` | the decoy note fired on `36233f73`; clearing it returned the title to `Flow` |
+        | B | nothing | no notes, `VERDICT: all cases OK`, exit `0`, 0 instances left after teardown |
+
+        A baseline note that does **not** fire stops the run as "a check that cannot fail", and that
+        rule earned its keep while this probe was being written. The first draft patched
+        `window.__TAURI_INTERNALS__.invoke` inside the page to fake a wrong sha and a leaky title; the
+        assignment is silently refused — the probe now prints the descriptor,
+        `writable: false, configurable: false` — and the draft reported `all cases OK` from a round
+        that had changed nothing. So the baseline swaps the **subject** instead, which is a file with
+        real bytes rather than a fabricated number.
+
+        What the probe found on its first green-looking run, and what it changed: the Copy button
+        answered its own honest `copy failed — select it by hand`, and **nothing on screen carried the
+        full sha** — the tooltip was the only place it existed. The panel now prints the record as a
+        selectable line, so the clipboard is a convenience and not the only path. Measured on the same
+        button afterwards: a synthetic `.click()` got `copy failed`, and a real pointer event at the
+        button's rect (`214,765 63×37` inside a 1380×860 viewport) got `build id copied`. Why the two
+        answers differ is not measured here; that the two answers differ is.
+
+        | gate | result |
+        | --- | --- |
+        | `node tools\build-identity-probe.js` | exit `0` — `VERDICT: all cases OK`: round A (5 notes fired), round C (decoy note fired), clean round (no notes), 0 instances left after teardown |
+        | `node --check tools\build-identity-probe.js` | exit `0` |
+        | `cargo test -p goonflow-desktop --lib build_identity_tests` | exit `0` — 3 passed: `a_build_can_name_its_own_bytes`, `an_unknown_dirty_count_stays_unknown`, `the_dirty_count_follows_a_real_repository` |
+        | `cargo test --workspace --all-targets` | exit `0` — **382 passed, 0 failed, 15 ignored**: item 67's 379 plus these 3 |
+        | `cargo clean -p goonflow-desktop` then `cargo clippy --workspace --all-targets` | exit `0` with the same **4** warnings item 66 and item 67 listed (`companion.rs`, `video.rs`, `videothumb.rs` ×2) — no warning from `build.rs`, `gitstamp.rs` or the new tests. §7's "clippy reports 0" is **still not met at HEAD**. Only `goonflow-desktop` was cleaned this time, because only that crate changed |
+        | `tsc --noEmit` / `vite build` / `svelte-check --threshold warning` | exit `0` / `0` / 0 errors, 0 warnings |
+        | `node tools\char-audit.js` | **CLEAN, 143 files**, plus **CLEAN** on the two new files (`src-tauri\src\gitstamp.rs`, `tools\build-identity-probe.js`) and the rewritten `build.rs` audited by name — they are untracked at audit time, so the bare run cannot see them |
+        | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**, item 65's four numbers unchanged; no file under `docs\plan` was edited |
+
+        **Not measured, and said rather than assumed.** *A shipped exe that printed `dirty 0`*: this
+        checkout was dirty at every build in this session, so the clean-tree branch is measured only in
+        the real-repository test (a throwaway `%TEMP%\goon-gitstamp-*` repo whose count went 0 → 1 → 1 →
+        2 as its files changed) and in `parse_dirty`, never against a built binary. *Which file the app
+        hashed*: the copy that was launched and the original are byte-identical, so a matching sha shows
+        the answer is true of these bytes, not that the app read this particular path. *A release
+        build*: everything above ran against `target/debug/GoonFlow.exe`; the release artifact and
+        `tools\run-release.ps1`'s own record were never compared. *Two builds of one commit*: whether
+        they hash alike was not measured, and `run-release.ps1` already says they need not, which is why
+        commit, count and sha are printed together rather than the sha alone. *A person's hand at the
+        keyboard*: the clipboard write was driven by an input event from DevTools, not by a person.
+        *A second window's title*: `list_windows` answered one window, so the extra windows #22 opened
+        are unmeasured for this rule. *A decoy name that happens to contain the app's name*: the check
+        flags any title containing `goon`, the sha or the commit, and only the stock `Flow` and the
+        doctored title were exercised — an operator-chosen name that collides was not tried.
+
 ## 4. House rules that prevent whole classes of damage

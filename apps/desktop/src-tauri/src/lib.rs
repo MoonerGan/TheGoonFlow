@@ -4,6 +4,12 @@ mod companion;
 mod cookies;
 mod extract;
 mod facts;
+// #99: the one place the commit and the dirty-file count are measured. `build.rs`
+// compiles the same file with `include!`, and the lib only sees it under `cfg(test)` so
+// the counting logic that gets baked into the exe is the logic a test measures, without
+// shipping a second copy in the binary.
+#[cfg(test)]
+mod gitstamp;
 mod http;
 mod importer;
 mod ingest;
@@ -396,6 +402,209 @@ fn app_status(state: tauri::State<'_, AppState>) -> AppStatus {
 #[tauri::command]
 fn default_vault_dir(state: tauri::State<'_, AppState>) -> String {
     state.exe_dir.join("goonflow-vault").display().to_string()
+}
+
+/// #99: which bytes this window is running.
+///
+/// A report about a running window had nothing to point at: the title bar carries the
+/// decoy name, and the only version on screen was the browser extension's — a different
+/// program. So the app answers for itself with the two things that identify a binary:
+/// what it was compiled from (`build.rs` writes the commit and the count of tracked
+/// files that disagreed with it at that moment), and the sha256 of the file this process
+/// is running from, which stays true when the tree was dirty and the sha could only ever
+/// name a folder (#80).
+///
+/// Its own command rather than another field on `app_status`: that one is polled by the
+/// lock screen and the activity strip, and this reads the whole exe.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildInfo {
+    /// the version this binary was compiled from
+    version: &'static str,
+    /// short HEAD at compile time; empty when git could not be asked
+    commit: &'static str,
+    /// tracked files whose content differed from that commit at build time — the same
+    /// count `tools\run-release.ps1` records. `None` means it was never known, which is
+    /// not the same as zero: a clean tree is a claim, an unknown is not.
+    dirty: Option<u32>,
+    /// when this binary was compiled, in unix seconds
+    built_at: u64,
+    /// sha256 of the running file, lowercase hex
+    exe_sha256: String,
+    /// that file's size, so a hash is never quoted without its subject
+    exe_bytes: u64,
+}
+
+/// The identity is read once: the file this process runs from is not going to change
+/// underneath it, and hashing a 38 MB exe is not something a settings panel should pay
+/// for twice. A failure is remembered too — retrying cannot fix a missing exe.
+static EXE_IDENTITY: std::sync::OnceLock<Result<(String, u64), String>> = std::sync::OnceLock::new();
+
+fn exe_identity() -> &'static Result<(String, u64), String> {
+    EXE_IDENTITY.get_or_init(|| {
+        use sha2::Digest;
+        let path = std::env::current_exe().map_err(|e| format!("this process cannot say which file it is: {e}"))?;
+        let mut file =
+            std::fs::File::open(&path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        let mut hasher = sha2::Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut total: u64 = 0;
+        loop {
+            let n = std::io::Read::read(&mut file, &mut buf)
+                .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            total += n as u64;
+        }
+        Ok((format!("{:x}", hasher.finalize()), total))
+    })
+}
+
+/// `build.rs` leaves `GOON_GIT_DIRTY` empty when git could not be asked, and empty is
+/// not zero: claiming a clean tree is a claim that has to be earned (#80).
+fn parse_dirty(raw: &str) -> Option<u32> {
+    if raw.is_empty() {
+        None
+    } else {
+        raw.parse().ok()
+    }
+}
+
+#[tauri::command]
+fn build_info() -> Result<BuildInfo, String> {
+    let (sha, bytes) = match exe_identity() {
+        Ok(v) => v.clone(),
+        Err(e) => return Err(e.clone()),
+    };
+    Ok(BuildInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        commit: env!("GOON_GIT_COMMIT"),
+        dirty: parse_dirty(env!("GOON_GIT_DIRTY")),
+        built_at: env!("GOON_BUILT_AT").parse().unwrap_or(0),
+        exe_sha256: sha,
+        exe_bytes: bytes,
+    })
+}
+
+#[cfg(test)]
+mod build_identity_tests {
+    use super::*;
+    use crate::gitstamp::{diff_from_head, head_short};
+    use std::process::Command;
+
+    /// The shape has to hold whatever the tree looked like at build time, because a
+    /// report pastes this string into a card and a wrong one is worse than none. What
+    /// git answered is not checkable here (the test exe is not the app exe), so this
+    /// checks the shape and that the exe really was read.
+    #[test]
+    fn a_build_can_name_its_own_bytes() {
+        let info = build_info().expect("this test runs from a file that can be hashed");
+        assert_eq!(info.exe_sha256.len(), 64, "sha256 as hex is 64 chars");
+        assert!(info.exe_sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(info.exe_bytes > 0, "a file with no size cannot be identified");
+        let c = info.commit;
+        assert!(
+            c.is_empty() || (c.len() >= 7 && c.bytes().all(|b| b.is_ascii_hexdigit())),
+            "commit {c:?} is neither empty nor a hex sha prefix"
+        );
+        // 2023-11-14: anything older than that means build.rs did not write a time.
+        assert!(info.built_at > 1_700_000_000, "built_at {} is not a plausible time", info.built_at);
+    }
+
+    #[test]
+    fn an_unknown_dirty_count_stays_unknown() {
+        assert_eq!(parse_dirty(""), None, "git could not be asked: not a clean tree");
+        assert_eq!(parse_dirty("0"), Some(0), "a real zero is a clean tree");
+        assert_eq!(parse_dirty("3"), Some(3));
+        assert_eq!(parse_dirty("not a number"), None, "junk is unknown, not zero");
+    }
+
+    /// The count is a claim about a repository, so it is measured against one rather
+    /// than against a fixture. This is the #80 rule applied to the tool itself: the
+    /// number a report pastes has to have been shown to move when the tree moves.
+    ///
+    /// It runs in a throwaway folder the scratch guard removes (`%TEMP%\goon-gitstamp-*`),
+    /// never in this checkout, and it is the reason `build.rs` includes this file instead
+    /// of keeping its own copy: two implementations of a count is two numbers.
+    #[test]
+    fn the_dirty_count_follows_a_real_repository() {
+        let dir = Scratch::new("goon", "gitstamp");
+        git(dir.path(), &["init", "-q"]);
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        git(dir.path(), &["add", "a.txt"]);
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "user.name=goon-probe",
+                "-c",
+                "user.email=probe@invalid",
+                "commit",
+                "-q",
+                "-m",
+                "one",
+            ],
+        );
+
+        let head = head_short(dir.path()).expect("a repository with a commit has a HEAD");
+        assert!(
+            head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()),
+            "HEAD {head:?} is neither empty nor a short sha"
+        );
+        assert_eq!(
+            diff_from_head(dir.path()),
+            Some(0),
+            "a tree that matches its commit is clean, and the count says so"
+        );
+
+        std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        assert_eq!(
+            diff_from_head(dir.path()),
+            Some(1),
+            "one edited tracked file is one difference from the commit"
+        );
+
+        // The distinction the card leans on: a file sitting in the folder untracked is
+        // not a tree that disagrees with its commit, so the sha still names that commit.
+        // This checkout's own probe tool is untracked for exactly this reason.
+        std::fs::write(dir.path().join("new.txt"), "untracked\n").unwrap();
+        assert_eq!(
+            diff_from_head(dir.path()),
+            Some(1),
+            "an untracked file is untidy, not a tree that disagrees with its commit"
+        );
+
+        git(dir.path(), &["add", "new.txt"]);
+        assert_eq!(
+            diff_from_head(dir.path()),
+            Some(2),
+            "once a new file is in the index it is part of what differs from the commit"
+        );
+    }
+
+    /// Runs git in `dir` and says so loudly when git is not there to be asked — a
+    /// machine without git cannot measure this, and a silent skip would report green
+    /// for a check that never ran (invariant 42).
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| {
+                panic!("git is not runnable ({e}), so the dirty count cannot be measured")
+            });
+        if !out.status.success() {
+            panic!(
+                "git {args:?} in {} failed: {}",
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        String::from_utf8_lossy(&out.stdout).to_string()
+    }
 }
 
 #[tauri::command]
@@ -3300,6 +3509,7 @@ pub fn run() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             app_status,
+            build_info,
             open_window,
             list_windows,
             close_window,
