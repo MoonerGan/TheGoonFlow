@@ -7,11 +7,13 @@ because `.gitignore` covers `*.log` and `tools/*.log`, which is why every consol
 this card cites was unreadable on any other machine.
 
 The vault is a throwaway one the probe builds itself: three disk-imported pictures in
-three folders (the image importer makes one item per folder), two tagged `big_breasts`,
-one of those also `anal` with site `ehentai`, plus 900 stub video paths so the library
-is 903 rows and the view's 300-row page has two more pages behind it. The exe is the
-tree's own debug build; `app_status.vaultRoot` is re-checked against the throwaway path
-before any query is typed.
+three folders (the image importer makes one item per folder), each titled from its own
+file name — `batch_title` gives a **one-file** batch the file's stem, and the folder
+name only when several files arrive together. Distinct titles are what let `sort:title`
+tell three rows apart. Two are tagged `big_breasts`, one of those also `anal` with site
+`ehentai`, plus 900 stub video paths so the library is 903 rows and the view's 300-row
+page has two more pages behind it. The exe is the tree's own debug build;
+`app_status.vaultRoot` is re-checked against the throwaway path before any query is typed.
 
 The games fixtures are imported beside the paging ones rather than at the games cases,
 because the facts cases need un-read `local` rows in **both** grids: three game folders
@@ -289,7 +291,132 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 16. a site term, positively
+## 16. sort:title orders the grid and selects nothing
+
+- box: `sort:title`
+- count line: `903 matches · 903 in the library`
+- chips: `sort:title`
+- autocomplete rows:
+  - `sort:title`
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 903`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 17. page 2 continues the order it was reading
+
+- box: `sort:title`
+- count line: `903 matches · 903 in the library`
+- chips: `sort:title`
+- autocomplete rows:
+  - `sort:title`
+- paging: `Load more` (enabled), `Back to start` (enabled)
+- paging hint: `showing 600 of 903`
+- facts row: absent
+- tiles on screen: 600
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 18. a new order starts at page 1
+
+- box: `sort:title:desc`
+- count line: `903 matches · 903 in the library`
+- chips: `sort:title:desc`
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 903`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 19. sort: autocompletes its fields
+
+- box: `sort:`
+- count line: `… matches · 903 in the library`
+- chips: `sort:`
+- inline error: ``sort:` is not something the grid can order by - the words are sort:title sort:circle sort:added sort:updated sort:size sort:length sort:width sort:source`
+- autocomplete rows:
+  - `sort:title`
+  - `sort:circle`
+  - `sort:added`
+  - `sort:updated`
+  - `sort:size`
+  - `sort:length`
+  - `sort:width`
+  - `sort:source`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing shown: the box does not parse. clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 20. sort:tile is refused, not ignored
+
+- box: `sort:tile`
+- count line: `… matches · 903 in the library`
+- chips: `sort:tile`
+- inline error: ``sort:tile` is not something the grid can order by - the words are sort:title sort:circle sort:added sort:updated sort:size sort:length sort:width sort:source`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing shown: the box does not parse. clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 21. sort:status is refused on the media grid
+
+- box: `sort:status`
+- count line: `… matches · 903 in the library`
+- chips: `sort:status`
+- inline error: ``status:` is a Games word, so this view cannot order by it - the fields here are sort:title sort:circle sort:added sort:updated sort:size sort:length sort:width sort:source`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing shown: the box does not parse. clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 22. the box is empty again
+
+- box: none
+- count line: `903 matches · 903 in the library`
+- chips: none
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 903`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- query block: sidebar owns box = true, suggest = false, chips = false, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 23. a site term, positively
 
 - box: `source:local`
 - count line: `900 matches · 903 in the library`
@@ -307,7 +434,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 17. the same term negated
+## 24. the same term negated
 
 - box: `-source:local`
 - count line: `3 matches · 903 in the library`
@@ -325,7 +452,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 18. rows nobody has read
+## 25. rows nobody has read
 
 - box: `length>30s`
 - count line: `not measured yet · 903 in the library`
@@ -343,7 +470,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 19. the games grid asks the same question
+## 26. the games grid asks the same question
 
 - box: `size>100mb`
 - count line: `not measured yet · 3 in the library`
@@ -361,7 +488,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 20. the click, and what the run showed
+## 27. the click, and what the run showed
 
 - box: `size>100mb`
 - count line: `not measured yet · 3 in the library`
@@ -379,7 +506,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 21. a finished job answers as a toast, not as a row
+## 28. a finished job answers as a toast, not as a row
 
 - box: `size>100mb`
 - count line: `0 matches · 3 in the library`
@@ -395,7 +522,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 22. a toast opens its detail
+## 29. a toast opens its detail
 
 - box: `size>100mb`
 - count line: `0 matches · 3 in the library`
@@ -413,7 +540,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 23. the detail closes, and nothing is left behind
+## 30. the detail closes, and nothing is left behind
 
 - box: `size>100mb`
 - count line: `0 matches · 3 in the library`
@@ -428,7 +555,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 24. measured, so the zero is an answer
+## 31. measured, so the zero is an answer
 
 - box: `length>30s`
 - count line: `0 matches · 903 in the library`
@@ -443,7 +570,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 25. a folder is not a file, so it carries no extension
+## 32. a folder is not a file, so it carries no extension
 
 - box: `-ext:gif`
 - count line: `0 matches · 3 in the library`
@@ -458,7 +585,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 26. sizes the disk pass read
+## 33. sizes the disk pass read
 
 - box: `size<10`
 - count line: `900 matches · 903 in the library`
@@ -474,7 +601,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 27. an extension nothing here is called
+## 34. an extension nothing here is called
 
 - box: `ext:gif`
 - count line: `0 matches · 903 in the library`
@@ -489,7 +616,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 28. the same extension negated
+## 35. the same extension negated
 
 - box: `-ext:gif`
 - count line: `903 matches · 903 in the library`
@@ -505,7 +632,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 29. a claimed run answers once, in the stack
+## 36. a claimed run answers once, in the stack
 
 - box: `-ext:gif`
 - count line: `903 matches · 903 in the library`
@@ -521,11 +648,47 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 30. the dupes panel
+## 37. an order over a fact nobody measured
 
-- box: `-ext:gif`
+- box: `sort:length`
 - count line: `903 matches · 903 in the library`
-- chips: `-ext:gif`
+- chips: `sort:length`
+- autocomplete rows:
+  - `sort:length`
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 903`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 38. a tied order still pages by its keys
+
+- box: `sort:length`
+- count line: `903 matches · 903 in the library`
+- chips: `sort:length`
+- autocomplete rows:
+  - `sort:length`
+- paging: `Load more` (enabled), `Back to start` (enabled)
+- paging hint: `showing 600 of 903`
+- facts row: absent
+- tiles on screen: 600
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 39. the dupes panel
+
+- box: none
+- count line: `903 matches · 903 in the library`
+- chips: none
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -537,7 +700,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 31. the games grid opens on the whole library
+## 40. the games grid opens on the whole library
 
 - box: none
 - count line: `3 matches · 3 in the library`
@@ -553,7 +716,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 32. status: selects the stage and the count follows it
+## 41. status: selects the stage and the count follows it
 
 - box: `status:wishlist`
 - count line: `1 match · 3 in the library`
@@ -571,7 +734,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 33. two stages ANDed is named, not rendered as a search
+## 42. two stages ANDed is named, not rendered as a search
 
 - box: `status:played status:wishlist`
 - count line: `0 matches · 3 in the library`
@@ -589,7 +752,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 34. a stage with nothing on it
+## 43. a stage with nothing on it
 
 - box: `status:tracking`
 - count line: `0 matches · 3 in the library`
@@ -606,7 +769,25 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 35. the five stages, with their counts
+## 44. the games grid orders by pipeline stage
+
+- box: `sort:status`
+- count line: `3 matches · 3 in the library`
+- chips: `sort:status`
+- autocomplete rows:
+  - `sort:status`
+- paging: `That is all of it` (disabled)
+- paging hint: `showing 3 of 3`
+- facts row: absent
+- tiles on screen: 3
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 45. the five stages, with their counts
 
 - box: `status:`
 - count line: `… matches · 3 in the library`
@@ -628,7 +809,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 36. the queue that used to be a preset, on the games grid
+## 46. the queue that used to be a preset, on the games grid
 
 - box: `-has:tags`
 - count line: `1 match · 3 in the library`
@@ -646,7 +827,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 37. a bare word is a tag on this view too
+## 47. a bare word is a tag on this view too
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
@@ -666,7 +847,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 38. a stage and a tag together
+## 48. a stage and a tag together
 
 - box: `status:played probe-tag`
 - count line: `1 match · 3 in the library`
@@ -686,7 +867,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 39. a chip click edits the box, not a parallel state
+## 49. a chip click edits the box, not a parallel state
 
 - box: `probe-tag`
 - count line: `… matches · 3 in the library`
@@ -706,7 +887,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 40. the query the chip left behind, committed
+## 50. the query the chip left behind, committed
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
@@ -726,7 +907,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 41. the games sidebar kept its own panels
+## 51. the games sidebar kept its own panels
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`

@@ -126,7 +126,7 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\panic-hold-test.ps1` | holding 3 s escalates to the crypto-erase path |
 | `tools\panic-stale-test.ps1` | a stale erase marker from an old run does not fire (and the watcher really notices a fresh one) |
 | `tools\window-probe.ps1` | enumerates every window a running instance owns, with styles + pixel proof — how the 16×16 hand-off window was shown to paint nothing |
-| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: one sidebar query box that owns its suggestions, its chips and its count line (#85 #86), `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the *not measured yet* row for an unprobed fact, a finished run answering as one short toast line whose click holds its sentence (#88), the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), typing `-has:tags` where a preset used to be, chip clicks editing the box, and sidebars that are only *Query* / *Queues* / *Vault* and *Query* / *Queues* / *Match* / *Vault* (#85), so a rail or a preset that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
+| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: one sidebar query box that owns its suggestions, its chips and its count line (#85 #86), `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the *not measured yet* row for an unprobed fact, a finished run answering as one short toast line whose click holds its sentence (#88), the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, an order typed in the same box (`sort:title`, `sort:size:asc`, and `sort:status` where the view has stages) that *Load more* keeps walking in and that a changed order resets to page 1 (#90), and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), typing `-has:tags` where a preset used to be, chip clicks editing the box, and sidebars that are only *Query* / *Queues* / *Vault* and *Query* / *Queues* / *Match* / *Vault* (#85), so a rail or a preset that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
 | `tools\bulk-store-probe.js` | the #73 bulk *Store* (select mode) in a live session: a copy of the **debug** exe of the tree it lives in, at `%TEMP%\goon-bulk-store-probe` with its own throwaway vault, real DOM clicks on the button, and a loopback fixture host as the only source. Two cases: a two-row selection read **before / during / after a Stop** (the button's four states, the ledger row's `cancelled`/`finished`, and the window after the run's one-line answer has left the corner on its own while `list_jobs` still holds the cancelled-and-finished row — the case that cost the button for a session under the old rule), and a 4000-row selection whose files were never written, so the **examination** is measured mid-pass with a Stop pressed inside it and the fixture host's own request counter proving nothing was fetched. Compares its run against the tracked `docs\probes\bulk-store-probe.md` in the same three states as the row above (item 54) |
 | `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read, **or whose reply does not carry the `PROBE-GUARD-OK` sentinel that proves the query ran** — makes the caller refuse and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions, and a refusal exits `4` (*not measured*), not `1` (item 54) |
 | `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
@@ -884,15 +884,18 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
          times by cursor instead of five times by offset, and adds the end of the walk:
          the page after the last row is empty **while `total` still says 5**, which is
          the pair the header renders ("5 matches · 5 total", nothing left to load).
-       - `the_page_cursor_travels_the_wire_on_the_grid_sort_key` (desktop) pins the
-         serde spelling: `{"updatedAt":…,"id":…}` is protocol, and a cursor whose field
-         name drifted would deserialize as "no cursor", i.e. page one forever, which
-         reads like a 300-item library rather than like a bug. Its five rows all share
-         one `updated_at` — an importer's batch — so only the id arm of the cursor can
-         make progress, and pages of two visit every row exactly once.
+       - `the_page_cursor_travels_the_wire_on_the_sort_keys` (desktop; #90 renamed it)
+         pins the serde spelling:
+         `{"sort":"updated:desc","keys":["1760000000"],"id":"w1"}` is protocol, and a cursor
+         whose field name drifted would deserialize as "no cursor", i.e. page one forever,
+         which reads like a 300-item library rather than like a bug. Its five rows all share
+         one `updated_at — an importer's batch — so only the id arm of the
+         cursor can make progress, and pages of two visit every row exactly once.
        - `db::GRID_ORDER` is why these can stay true: the page, `search_item_ids` and
          the probe's counter-example all sort by that one string, and `db::AFTER_CURSOR`
-         is its cursor form (`<` on the stamp, `>` on the id inside the tie). Grep for
+         is its cursor form (`<` on the stamp, `>` on the id inside the tie). #90 made both the
+         **default** of a generated pair, pinned to the generator, so a typed `sort:` cannot
+         leave one of the three readers behind (DEVELOPMENT invariant 46, item 61). Grep for
          `OFFSET` in `crates/goon-core/src/db.rs`: the only hits are `list_items`, which
          stage S5 deletes, and this counter-example.
 
@@ -2651,6 +2654,98 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         measured (above). And the **sixty-second expiry** and the **six-offer ceiling** are Rust facts
         here (`set_age_for_test` ages a code by hand; the mint refuses with `too many pairing offers
         open`) — this run never sat a minute on a live page, and never pressed a seventh time.
+
+    61. **A grid order you type, and the cursor that keeps walking in it** (#90). Measured
+        2026-12-21: `cargo fmt --all`, `cargo check --workspace --all-targets` and
+        `cargo test --workspace --all-targets` exit `0`, the test run **346 passed, 0 failed,
+        15 ignored** (goon-core **181** + 2 ignored, desktop **159** + 13 ignored, vault 4,
+        locator 2) in `tools/cargo-test-90sort.log`.
+        `cargo clippy --workspace --all-targets` exits `0` after
+        `cargo clean -p goon-core -p goonflow-desktop` with **five** lints
+        (`tools/cargo-clippy-90sort.log`): four of them appeared on `db.rs` lines this card
+        added (two loop-index lints, two needless borrows) and are fixed here, and the five
+        that remain are in `companion.rs`, `media.rs`, `video.rs` and `videothumb.rs` — files
+        this branch does not modify, so DEVELOPMENT §7's "clippy reports 0" is **not met at
+        HEAD** and this item does not claim it is.
+        `node node_modules\typescript\bin\tsc --noEmit` in `apps/desktop` exit `0`.
+        Seventeen tests are new and one is renamed; the shipped rule is DEVELOPMENT
+        invariant 46.
+        - The grammar (`query.rs`, 8 new): `a_sort_term_orders_the_grid_and_selects_nothing`
+          — the count line keeps its number, because an order selects nothing —
+          `sort_terms_are_precedence_left_to_right`,
+          `a_sort_without_a_direction_means_the_fields_own`,
+          `a_bad_sort_term_says_what_to_type` (an unknown field, `sort:size:sideways`,
+          `sort>title`, `-sort:title`, and a media hint that refuses to offer the
+          `sort:status` it would then reject), `a_tag_named_sort_is_still_reachable_quoted`
+          (`tag:"sort:size"` is still a tag), `a_sort_spec_spells_keys_and_directions_in_order`,
+          `the_order_clause_puts_unmeasured_facts_last_and_the_id_last`, and
+          `sorting_by_an_unmeasured_fact_reports_the_fact`.
+        - The page (`db.rs`, 9 new): `the_grid_order_is_the_generated_sort_clause` and
+          `the_default_cursor_is_what_after_clause_builds` pin `db::GRID_ORDER` and
+          `db::AFTER_CURSOR` against the generator — byte for byte, and in the same bind
+          order — which is what keeps the page statement, and `items_updated_idx`, the one
+          #76 measured. `a_page_walk_by_size_visits_every_row_once` walks a fixture whose
+          sizes sit on both sides of every page boundary;
+          `a_two_key_sort_with_a_tied_first_key_walks_once`;
+          `an_unmeasured_fact_sorts_last_in_both_directions`;
+          `the_source_key_is_the_alphabetically_first_slug`;
+          `a_cursor_from_another_sort_starts_at_page_one`;
+          `a_page_selects_one_column_per_sort_key`; and
+          `the_media_box_offers_only_the_sorts_it_accepts` — 8 fields on the media box, no
+          `sort:status`, 9 on the games box.
+        - The wire (`lib.rs`): `the_page_cursor_travels_the_wire_on_the_sort_keys`, renamed
+          from `…_on_the_grid_sort_key`, pins `{"sort":…,"keys":[…],"id":…}`; that a byte
+          count crosses as a **number** and an unmeasured fact as `null`, because binding a
+          size as text would compare across SQLite's storage classes instead of comparing
+          sizes; and that a five-row batch sharing one `updated_at` walked in pages of two
+          visits every row once, which only the id arm can do.
+        - The box, live: `node tools\filter-ui-probe.js` — **51 cases all OK** (9 of them
+          about a typed order), and a second run said `report reproduces
+          docs/probes/filter-ui-probe.md` byte for byte (930 lines, 30 420 chars). What the
+          regenerated report records for a bad sort field is the eight words **this view**
+          takes — no `sort:status`, which the same box refuses two keystrokes later.
+          `sort:title` over the 903-row vault renders 300 tiles in title order and *Load
+          more* takes it to 600 with no tile twice; `sort:title:desc` puts the grid back on
+          page 1 rather than appending to a walk whose keys now mean something else;
+          `sort:` autocompletes 8 fields on the media grid and 9 on the games grid;
+          `sort:tile`, and `sort:status` typed on the media grid, are refused with the words
+          to type; `sort:status` on the games grid puts Gamma (`downloaded`), Beta
+          (`played`), Alpha (`wishlist`) in that order; and `sort:length` over 903 rows
+          nobody timed is still a walk — 300 then 600, none twice, count line still 903 and
+          no *not measured yet* row, because the shipped apology fires only when a fact
+          query answers **zero**.
+        - **What the fixture had to change, and what that measured.** The first sort run said
+          two tiles showed twice. Reading the same vault straight through `search_items`
+          answered it: every walk held **903 distinct ids** with none repeated, and the three
+          fixture pictures were all titled `page-1`, because `batch_title` (`importer.rs:1085`)
+          gives a **one-file** import the file's stem — the folder name only arrives with a
+          multi-file batch, which is what the probe's comment claimed and the code does not
+          do. So the repeat was three items wearing one title, and a title-based check could
+          not tell a walk bug from a naming collision. The three stems are distinct now, the
+          comment says what the code does, and the report's fixture paragraph with it.
+        - What a typed order costs at the design target, measured rather than assumed
+          (`tools/filter-scale-20261221a.log`, plaintext SQLite — the floor item 42
+          carries). Page 1 with its paired total, then the page alone at depths 2, 5, 10 and
+          20 of an 80 000-row media scope, every number a p50 of 21 runs: `sort:title` 30 ms
+          then 20 ms flat; `sort:circle sort:title` 32 ms then 21 ms; `sort:updated:asc`
+          12 ms then 0-1 ms, the stamp index walked backwards; `sort:size` 327 ms then
+          **569 ms flat**; `big_breasts sort:size:asc` 410 ms then 538 ms. The probe's own
+          slowest-grid-call line, which #76 recorded at 384 ms for `big_breasts -anal`, now
+          names `big_breasts sort:size:asc` at 414 ms. Each walk held **5 700 distinct items
+          over 19 pages**, none twice, so the cursor is not what costs: a fact key is a
+          correlated subquery per row — `EXPLAIN` says `SCAN items` and
+          `USE TEMP B-TREE FOR ORDER BY` — and SQLite will not index a subquery. That is
+          about eleven times decision 9's ~50 ms, flat with depth, and it is **#97**, a
+          schema question (store the key when the fact is measured) rather than something
+          this branch settles by itself.
+
+        **Not measured, and why.** *A typed order inside a locked vault*, and *a partly
+        measured library*: the scale numbers are plaintext SQLite — the same floor item 42
+        carries — and this vault holds each fact either missing everywhere or present, so a
+        half-timed library, where a `sort:length` cursor walks a mix of null and real keys,
+        was not built here. *The games grid past page 1 in a typed order*: three fixtures, so
+        that case measures the order, not the walk. The *Firefox* half of #66 and the
+        **HEVC / VP8 / AV1** codec rows are unchanged from items 60 and 56.
 
 ## 4. House rules that prevent whole classes of damage
 - **A folder a test makes belongs to a value that removes it** (DEVELOPMENT invariant 43, #83):

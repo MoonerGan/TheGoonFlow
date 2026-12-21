@@ -819,6 +819,13 @@ stamps an importer writes in one second. `updatedAt` crosses as the stored TEXT 
 because that is what the grid orders by; casting it would compare in one order and
 sort in another.
 
+> **This shape moved.** #90 replaced `{ updatedAt, id }` with
+> `PageCursor { sort, keys, id }`, because a `sort:` term can order the grid by a column
+> the tile never prints, so the backend mints the cursor instead of the view. The two
+> measurements above still hold — the offset walk lost 1 200 surviving rows, and the
+> cursor was no slower at page 1. DEVELOPMENT invariant 46 and `api.ts` carry the shape
+> as it is now.
+
 **What changed.** `db.rs`: `PageCursor`, `GRID_ORDER`, `PAGE_COLUMNS`, `AFTER_CURSOR`,
 `page_statement`, and `search_items(…, after)` in place of `search_items(…, offset)`.
 `list_items` keeps its offset and its **tie-break-less** `ORDER BY` — the same defect
