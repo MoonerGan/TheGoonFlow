@@ -280,7 +280,7 @@ tools/
   make-icon.ps1     regenerates src-tauri/icons
 ```
 
-## 3. Data model cheat sheet (schema v11, `goon-core/src/db.rs`)
+## 3. Data model cheat sheet (schema v12, `goon-core/src/db.rs`)
 
 - `items` — one row per tracked thing. `kind`: game/gallery/post. `status`:
   pipeline stage (seen/tracking/wishlist/downloaded/played). `version` is a
@@ -348,6 +348,17 @@ tools/
   `WHERE probed_at IS NULL`, so `facts_pending` / `pending_sources` are a seek
   into the un-measured rows rather than a scan of a library that was measured
   long ago.
+- **v12 fact-key columns** (#97) — `items.fact_bytes`, `fact_duration_ms`, `fact_width`,
+  `fact_source`: the four keys a typed `sort:` orders by, stored instead of re-evaluated
+  per row. Each holds exactly what `query::fact_key` / `query::source_key` spell (the
+  two-arm `MAX`/`MIN` over the `media` originals and the `sources` measurements), and the
+  `fact_keys_media_*` / `fact_keys_sources_*` triggers re-evaluate that same string
+  whenever a fact row is written, so no write site has to remember a refresh and a
+  thumbnail write is skipped by the same original-row rule the definition uses. They are
+  derived state, not a second source of truth: a filter still reads the definition, a
+  sort reads the column, and the trigger body *is* the definition (a test pins the
+  column against it row by row). They carry no index, and NULL still means "nobody
+  measured this" (invariant 27).
 - `site_settings` (v2) — per site: `enabled`, `cookie`, `rate_ms`. Read with
   `site_enabled(conn, site, default)` — the default differs per site (repack
   mirrors ship **off**, D8), so never assume `true`.
@@ -1599,10 +1610,11 @@ tools/
       query comes back **empty**, so a grid ordered by a fact every row is missing shows
       its rows in the id tie-break's order instead of refusing to answer — 903 un-timed
       rows under `sort:length` is 903 matches, and the page still walks. The
-      size/length/width keys are the same two subqueries `size>`/`length>`/`width>`
-      compare, so ordering and filtering cannot disagree about one item's size;
-      `source:` is the alphabetically first slug of an item's sources (`MIN(s.site)`),
-      so the order does not depend on whichever row SQLite happened to reach first.
+      size/length/width keys answer exactly what `size>`/`length>`/`width>` compare —
+      since #97 the sort reads a stored column whose triggers fill in those same
+      subqueries (invariant 47) — so ordering and filtering cannot disagree about one
+      item's size; `source:` is the alphabetically first slug of an item's sources, so
+      the order does not depend on whichever row SQLite happened to reach first.
     - The cursor is a key list plus the order it was read from — `PageCursor { sort, keys, id }` —
       minted by `page_rows` from the `_keyN` columns the page statement ordered by, so no view
       rebuilds it from a printed column. A cursor whose `sort` is not the current order is not a
@@ -1611,6 +1623,33 @@ tools/
       pinned against the generator, so paging keeps the statement — and the index — it always had.
 
     `docs/TESTING.md` item 61 carries what was measured, including the halves this machine could not.
+
+47. **A fact the grid sorts by is stored; a fact it filters by is computed; both come from one
+    definition** (#97). Schema v12 put `sort:`'s four fact keys in `items.fact_bytes` /
+    `fact_duration_ms` / `fact_width` / `fact_source`, and `SortField::expr` names the column:
+    re-evaluating the two-arm `MAX` per row of the match set cost ~0.55 s a page at 100 k items
+    against a 20 ms column order, and the key is spelled again in the `ORDER BY` and in every
+    keyset-cursor arm, so a subquery key is paid three times a page.
+
+    - **Never refresh a key at a write site.** The `fact_keys_media_*` / `fact_keys_sources_*`
+      triggers re-evaluate the stored definition whenever a fact row is written. A list of write
+      sites is a list that can miss one — the facts job, both store writers, a source added or
+      removed, the dedupe merge, and raw fixture inserts in tests and probes are already five
+      lists — and a missed refresh is a grid whose order lies, which no test notices until
+      someone reads a number off it.
+    - **Never spell the key a second time.** `query::fact_key` / `query::source_key` are the
+      one definition, and the migration, the tests and the scale probe read those functions
+      instead of paraphrasing them; `db.rs` pins the stored column against the definition row by
+      row, and `ORIGINAL_MEDIA` / `ORIGINAL_MEDIA_ROW` pin that the subquery and the trigger skip
+      exactly the same media rows (a thumbnail is not an item's size).
+    - **The columns are derived state, not a second source of truth.** They carry no index, and
+      a filter still reads the definition, so an item's size has one answer. NULL keeps meaning
+      "nobody measured this" (invariant 27): a stored key is NULL exactly when the subquery is.
+    - **Another sortable fact needs its own migration step**, with the same shape — column,
+      backfill before the triggers, guard, and a row-by-row check against the definition — not an
+      edit to v12, because a vault already stamped 12 never runs it again.
+
+    `docs/TESTING.md` item 65 carries what was measured, and what was not.
 
 ## 5. Testing
 

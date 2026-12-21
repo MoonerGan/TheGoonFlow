@@ -681,7 +681,11 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
       to hide) and prints p50/p95 for the two things stage S3 does.
       `GOON_SCALE_SUGGEST_ONLY=1` runs one section only — the query-box keystroke read (#95,
       item 62) — and that run prints its own *NOT MEASURED in this run* list naming the sections it
-      skipped, so a partial run can never be read as a full one. A section whose queries are
+      skipped, so a partial run can never be read as a full one.
+      `GOON_SCALE_ORDERS_ONLY=1` runs the worked-example table, the fact-key-columns
+      section and the typed orders, and nothing else, for that same reason and with that
+      same self-naming list: a full run of this file takes minutes on this box, and a card
+      about the sort needs the orders, not the tag-shape study (item 65). A section whose queries are
       measured in minutes names its own run count on each line (`1 run` against `5 runs`) rather
       than trading honesty for wall time. The grid call is
       `db::search_items`: a 300-row page **and** the paired `COUNT(*)`, which is the
@@ -3124,5 +3128,107 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           does announce is untested. *The collapsed answers behind native file dialogs*
           (bookmarks, imports): not automatable here. The **HEVC / VP8 / AV1** rows and
           the *Firefox* half of #66 are unchanged from items 60 and 61.
+
+    65. **A `sort:` over a fact reads a stored column; the card's three options were measured
+        before one was chosen** (#97). Measured 2026-12-21 with
+        `GOON_SCALE_ORDERS_ONLY=1 cargo run -p goon-core --release --example filter_scale_probe`
+        — the same throwaway 100 k-item plaintext fixture (80 000 rows in the media scope), the same
+        machine, the same shipping statements, exit `0`, every number a p50 of 21 reps. Why the gate
+        exists: an ungated run of that file does not fit this box's ten-minute foreground ceiling, and
+        this round's full run printed through the orders and was cut at the ceiling. The gated run
+        prints the worked-example table, the fact-key section and the typed orders, and its own log
+        names the sections it never ran.
+
+        - **What the card offered, and what it chose.** Three ways to stop a fact order costing
+          ~0.55 s a page: store the resolved key, index over fact-carrying items, or narrow the
+          sortable facts. Storing the key won. Indexing was tried, measured, and declined — the
+          reading is below, and the rule is `docs/DEVELOPMENT.md` invariant 47. Narrowing was not
+          needed: all four fact fields keep their names.
+        - **The page, before and after** — the same probe and the same fixture, `docs/plan` card #97's
+          own table against this run:
+
+          | typed order | page 1 + its total | page 2 | page 5 | page 10 | page 20 |
+          | --- | --- | --- | --- | --- | --- |
+          | `sort:size` | 327 → **46 ms** | 569 → **34 ms** | 570 → **34 ms** | 569 → **33 ms** | 568 → **33 ms** |
+          | `big_breasts sort:size:asc` | 409 → **182 ms** | 538 → **96 ms** | 539 → **96 ms** | 538 → **95 ms** | 538 → **96 ms** |
+
+          Flat with depth both before and after, as the card found: the cost was producing and sorting
+          the match set, not the offset. The card's other finding held too — every walk read 19 pages
+          and held **5 700 distinct items**, none twice, in all five orders. And the probe's
+          worst-case line gave its seat up: the slowest grid call is `big_breasts -anal` at **382 ms**
+          again, the tag negation #76 recorded at 384 ms, not a fact order at 414 ms.
+        - **The keys are stored, and they are the same answer the filter gives.** The fixture's seed
+          writes only `media.bytes` / `sources.bytes` and never touches a key column, so the columns
+          are filled by the v12 triggers: `sort:size`'s first key is non-null on **70 000 of the
+          80 000** matches, which is the share the fixture measures. After the upgrade, the rows whose
+          stored column disagrees with the definition the `size>`-style filters read — read from
+          `query::fact_key` itself, not paraphrased in the probe — number **0**.
+        - **What one upgrade costs, and what one measurement costs.** `v11 → v12` over 100 000 items,
+          one pass with the triggers created after the backfill: **692 ms** (four columns filled, six
+          triggers created) — a floor, because this fixture is plaintext SQLite with `synchronous =
+          OFF`; a SQLCipher vault fsyncing pays more, and that half is not measured here. The other
+          side is a fact write: one facts batch (200 stored measurements, the job's own `BATCH`) costs
+          **29 ms with the triggers keeping the keys and 1 ms with the columns and triggers gone** —
+          **0.14 ms a row**, against item 52's tracked 27 s for 7 280 stored rows (about 3.7 ms a row), so
+          about four percent of the measurement it is keeping up with. Also a floor with the wrong
+          sign: these rows hold an 8-byte stub, so the row rewrite is cheaper here than in a real
+          vault, which makes the trigger's share of the write larger here than it is in an app vault.
+        - **The index option, measured rather than assumed** (created, `ANALYZE`d so the planner is
+          not guessing, printed from `EXPLAIN QUERY PLAN`, timed, dropped again):
+
+          | index over the key | the plan SQLite picked | `sort:size` page 1 + total | under `big_breasts` |
+          | --- | --- | --- | --- |
+          | none — what the app creates | `SCAN items`, `USE TEMP B-TREE FOR ORDER BY` | **46 ms** | **182 ms** |
+          | plain `(fact_bytes)` | `SCAN items`, temp b-tree — the index is not used | 46 ms | 182 ms |
+          | partial `(fact_bytes) WHERE fact_bytes IS NOT NULL` | `SCAN items`, temp b-tree — not used | 47 ms | 182 ms |
+          | order-shaped `((fact_bytes IS NULL), fact_bytes DESC, id)` | `SCAN items USING INDEX` , no temp b-tree | **13 ms** | 182 ms — plan unchanged |
+
+          So the only index SQLite will use for this order is one written out in the order's own
+          shape, it buys an order over the whole view (46 → 13 ms) and nothing at all under a filter,
+          and it costs 66 ms to build per 100 k items *plus* maintenance on every fact write on top of
+          the trigger cost above — and four keys would need four of them. Declined: the shipping
+          order already walks at **33-34 ms** a page, inside decision 9's ~50 ms. Every index in that
+          table was dropped again and the run says so; a v12 vault carries no index on the key.
+        - **The tests that came with it** (`goon-core`, 6 new): `db.rs` —
+          `the_fact_key_columns_answer_the_definitions_row_by_row` (every column against its
+          definition over the rich fixture, and not by both being NULL: measured rows are required),
+          `the_fact_key_columns_follow_every_fact_write` (stored row added, changed, deleted; a
+          thumbnail never joins the key; a source added, measured, moved to another item — both sides
+          of the move — and removed; a cascading item delete leaves the survivor's keys alone),
+          `a_merge_moves_fact_keys_with_the_rows` (the dedupe merge *moves* sources, and the keeper's
+          key gains the moved measurement and the dropped item takes nothing),
+          `v12_backfills_a_library_measured_before_the_columns_existed` (rewound to v11 with a write
+          made while nothing kept the keys, then migrated, then re-run: idempotent, six triggers,
+          same answers), `the_media_triggers_guard_on_the_original_media_rule` (the guard is the
+          query box's own rule, and a `sources` trigger carries no guard at all),
+          `a_fact_order_pages_on_the_column_not_the_definition` (the shipped page names the column in
+          its key column and its `ORDER BY`, and the definition appears nowhere in it); `query.rs` —
+          `the_original_media_rule_has_one_definition_in_both_spellings` pins the subquery's skip-list
+          against the trigger's, and the order-clause test now reads the four column names.
+        - **Gates.**
+
+          | check | result |
+          | --- | --- |
+          | `cargo test -p goon-core --lib` | exit `0` — **195 passed, 0 failed, 2 ignored** (188 before this card, and the 7 more are this card’s) |
+          | `cargo check -p goon-core --all-targets` | exit `0` |
+          | `cargo test --workspace --all-targets` | exit `0` — **367 passed, 0 failed, 15 ignored** over 7 suites; item 64 recorded 360, and the 7 more are this card's |
+          | `cargo clean -p goon-core -p goonflow-desktop` then `cargo clippy --workspace --all-targets` | exit `0` with **5** warnings, in `media.rs`, `companion.rs`, `video.rs` and `videothumb.rs` ×2 — the same five item 63 recorded, and none in a file this card changed. DEVELOPMENT §7's "clippy reports 0" is **not met at HEAD**, so this item does not claim it |
+          | `tsc` / `vite build` / `svelte-check` | **not measured** — no file under `apps\desktop` changed; the card is Rust, schema and docs |
+          | scale probe, `GOON_SCALE_ORDERS_ONLY=1` | exit `0`; its log names the eight sections it skipped |
+          | scale probe, ungated | **cut at the 600 s foreground ceiling** — exit `143`; it printed the worked examples, the fact-key section and the typed orders, and those readings agree with the gated run within 1 ms. The folder that run left behind is the probe's own and was removed. |
+          | `node tools\char-audit.js` | **CLEAN, 142 files** |
+          | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**. Item 64 recorded 15/16/114/209: two citations that read *failed* now read *name-in-range*, because the v12 step and the new tests moved the lines those pointers name — the same drift item 80 records, running the other way, and no file under `docs/plan` was edited. |
+        - **Not measured, and why.** *The eight sections the gated run skipped* — the index and cursor
+          forms, the descending pair, the tag predicate shape, the typed prefix read, paging and the
+          delete shift, the cardinality crossover and the shape choice; the probe says this in its own
+          log so a partial run cannot read as a full one. *`sort:length`, `sort:width` and
+          `sort:source` at scale*: the orders section times the five shapes the dropdown is measured
+          with and `size` is the only fact key walked; the other three columns are pinned for
+          correctness, not for milliseconds. *Whether an order-shaped index would serve those keys*:
+          only the bytes key was tried. *A locked vault*: the fixture is plaintext SQLite with
+          `synchronous = OFF`, so the 692 ms upgrade and the 0.14 ms write are floors pointing at a
+          cheaper codec, not the numbers a SQLCipher vault shows. *A real library*: the fixture's ids,
+          titles and tags are synthetic and its `bytes` are made-up numbers. The **HEVC / VP8 / AV1**
+          rows and the *Firefox* half of #66 are unchanged from items 60 and 61.
 
 ## 4. House rules that prevent whole classes of damage
