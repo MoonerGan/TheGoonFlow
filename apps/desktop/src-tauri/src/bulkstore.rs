@@ -47,7 +47,7 @@ use crate::Core;
 /// per-item detail list, and the report flags when it did.
 const DETAIL_CAP: usize = 100;
 
-/// The action a fetchable item resolves to. Both variants run through an existing
+/// The action a fetchable item resolves to. Every variant runs through an existing
 /// per-item store path; this module never downloads on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -56,6 +56,13 @@ pub enum Action {
     /// store this one image file (a source that is itself a file, or a remembered
     /// page candidate) — exactly one file per item, never a whole gallery
     Picture(String),
+    /// #81: the item's lead is a booru **post page** on a host with a wired
+    /// metadata api. Resolving it is one api read on the site's polite lane
+    /// (`ingest::post_page_file_url` — the api the metadata reader already uses),
+    /// and the file it names is then stored through the two paths above. Not a
+    /// page scrape, not a mirror guess: the api is the only route, one request
+    /// per page, cookie-gated like every other fetch.
+    Resolve { site: String, remote_id: String },
 }
 
 /// What [`classify_item`] decided about one item, before any byte is pulled.
@@ -65,6 +72,10 @@ pub enum Decision {
     Already,
     /// fetchable, and how
     Applicable(Action),
+    /// a booru post page whose file only the site's wired metadata api can name:
+    /// storeable **after** the run makes that one api read. The read happens in
+    /// the fetch phase, not here — classification stays pure and offline.
+    PostPage { site: String, remote_id: String },
     /// refused, with a stable code and a reason the user can read
     Refused { code: &'static str, reason: String },
 }
@@ -138,7 +149,10 @@ pub fn vaulted(conn: &Connection, item_id: &str) -> bool {
 /// the whole "whatever is applicable" rule; a refusal is a named reason, never a
 /// silent drop. Order matters: already-in-vault first (nothing to do), then the
 /// login gate, then a wholly-dead item, then the no-source case, then video, then
-/// the picture file/candidate search, then the local-path and page refusals.
+/// the picture file/candidate search, then the local-path refusal, then the page
+/// cases — a wired booru post page decides `PostPage` (the api read happens in the
+/// run, not here; this function still asks nothing of any host), and every other
+/// page is a named refusal.
 pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     let d = match goon_core::db::get_item(conn, item_id).ok().flatten() {
         Some(d) => d,
@@ -315,59 +329,62 @@ pub fn classify_item(conn: &Connection, item_id: &str) -> (String, Decision) {
     //   `ingest::fetch_one`, the same fetch the Sources button uses. One file, not
     //   the whole page: #53's rule, and the polite lane's (#57).
     if !d.sources.is_empty() {
-        // **Two shapes reach this line, and they do not deserve the same sentence.**
+        // **Three shapes reach this line, and #81 changed what the second one is.**
         //
         // A f95 thread or an e-hentai gallery is a page that *lists* files, and the
-        // sentence below is measured end to end: `reenrich_item` hands the names it read
-        // to `remember_candidates` (`ingest.rs:2719`), the candidate step above then
-        // calls the item applicable, and a second press stores one file
-        // (`refetch_names_the_file_the_page_refusal_sends_the_user_to`,
+        // generic sentence below is measured end to end: `reenrich_item` hands the
+        // names it read to `remember_candidates` (`ingest.rs:2797`), the candidate
+        // step above then calls the item applicable, and a second press stores one
+        // file (`refetch_names_the_file_the_page_refusal_sends_the_user_to`,
         // `the_page_refusal_sentence_is_honoured_end_to_end_down_to_stored_bytes`).
         //
-        // A booru **post page** is a page that names exactly one file and hands it over
-        // through a metadata api instead of a link. That difference was measured on this
-        // branch, and it makes the old sentence a lie for this shape:
+        // A booru **post page** on a host with a wired api (gelbooru, rule34, e621 —
+        // `ingest::booru_api_wired`, keyed on the same `Mode::BooruId` as before:
+        // `ingest.rs:247-262`, `ingest.rs:263-282`, `ingest.rs:283-301`, site-pack
+        // list `ingest.rs:352-363`) is **no longer refused at all**. It becomes
+        // `Decision::PostPage`, and the run resolves it with one read of that site's
+        // own metadata api — the api `fetch_meta` already uses
+        // (`ingest::post_page_file_url`), on the site's polite lane, cookie-gated
+        // like every other fetch. No scraping, no mirror guessing, no second fetch
+        // lane: that is the card's boundary, in code. The picture or video the api
+        // names is stored through the same per-item paths as everything else
+        // (`run_work`'s Resolve arm): one press, one file, no manual steps. Measured
+        // by `a_post_page_press_resolves_through_the_wired_api_and_stores_the_video`
+        // and `a_post_page_press_stores_a_picture_post_without_a_second_press`. When
+        // the api *refuses* — and the real dapi answers `403` with
+        // `cf-mitigated: challenge` to both client identities this app has, measured
+        // 2026-11-14 at `ingest.rs:605-610` — the refusal names the api's actual
+        // answer, because that is the sentence the user can act on.
         //
-        // * the re-fetch's only request is the api (`bulkstore::tests::a_booru_post_pages_
-        //   refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_
-        //   gets`: one `CONNECT rule34.xxx:443`, nothing else, and the run reports
-        //   `the rule34 metadata api refused us (…) and that link is not a file`,
-        //   `ingest.rs:626-631`); the real host refuses that api for its own reason
-        //   anyway — `403` with `cf-mitigated: challenge` to both client identities,
-        //   measured 2026-11-14 at `ingest.rs:605-610`;
-        // * when that api *does* answer, a **picture** post needs no second press at all:
-        //   the re-fetch stores the file itself and the next press answers `already`, and
-        //   a **video** post is never stored from a page and stays `page` forever
-        //   (`ingest::tests::a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page`).
-        //
-        // So the copy for this shape states what the api door is, states the one thing
-        // that is always true of a video, and names the door that actually works —
-        // `add_source` (`src-tauri/src/lib.rs:2326`) with the file's own link, which makes the item
-        // `Applicable(Action::Video)` and stores it
-        // (`the_same_post_page_becomes_storeable_when_a_source_names_the_video_file`). The
-        // user has to copy that link out of a browser, because nothing in this app ever
-        // learns it: `post_from_json` records no candidate for the post's own file
-        // (`ingest.rs:726-729`). Naming a door that exists is not the same as building
-        // page-to-file resolution, and none is built here.
-        //
-        // The split is keyed on `Mode::BooruId`, which every booru post page gets:
-        // `ingest.rs:254-260` (gelbooru), `ingest.rs:274-280` (rule34),
-        // `ingest.rs:293-299` (e621) and the site-pack list at `ingest.rs:354-362`. Three
-        // hosts have a wired api (`ingest.rs:602-635`); a host without one answers with the
-        // note `no metadata API wired for … yet — stored as bare link`
-        // (`ingest.rs:636-641`), which is one of the two ways "that api does not answer"
-        // happens, so the new sentence covers both halves without naming an api that is not
-        // there.
-        let booru_post_page = d.sources.iter().any(|s| {
-            ingest::classify(&s.url)
-                .map(|c| matches!(c.mode, ingest::Mode::BooruId))
-                .unwrap_or(false)
-        });
-        let reason: &'static str = if booru_post_page {
-            "the source is a post page, not a file — this app reaches a post page only \
-             through the site's metadata api: Re-fetch metadata stores the picture when that \
-             api answers and says so when it does not. A video is never stored from a post \
-             page: add the video's own file link under Sources, which this button does store"
+        // The third shape is a post page with nothing to resolve it: an unwired host
+        // (danbooru, safebooru, yande, konachan and the rest get **no new route**),
+        // or a page url that names no post id. No request is made for those — the
+        // sentence below is the whole answer, and its last clause stays true:
+        // `add_source` (`src-tauri/src/lib.rs:2899`) with the file's own link makes
+        // the item `Applicable` and this button stores it
+        // (`the_same_post_page_becomes_storeable_when_a_source_names_the_video_file`).
+        let mut resolve: Option<(String, String)> = None;
+        let mut booru_page = false;
+        for s in &d.sources {
+            if let Some(c) = ingest::classify(&s.url) {
+                if matches!(c.mode, ingest::Mode::BooruId) {
+                    booru_page = true;
+                    if let Some(id) = c.remote_id {
+                        if ingest::booru_api_wired(&c.site) {
+                            resolve = Some((c.site, id));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((site, remote_id)) = resolve {
+            return (title, Decision::PostPage { site, remote_id });
+        }
+        let reason: &'static str = if booru_page {
+            "the source is a post page, not a file — this app has no metadata api for \
+             that site, or the url names no post id: add the file's own link under \
+             Sources, which this button does store"
         } else {
             "the source is a page or a link, not a file — Re-fetch metadata names its \
              file, then store that file per item"
@@ -404,6 +421,14 @@ pub fn classify_selection(conn: &Connection, ids: &[String]) -> Selection {
                 id: id.clone(),
                 title,
                 action,
+            }),
+            // A post page becomes work the same way a file lead does: one item,
+            // one lead, one file at the end. The lead just costs one api read
+            // before the store, and that read lives in `run_work`.
+            Decision::PostPage { site, remote_id } => sel.work.push(WorkItem {
+                id: id.clone(),
+                title,
+                action: Action::Resolve { site, remote_id },
             }),
             Decision::Refused { code, reason } => sel.refusals.push(RefusalRow {
                 id: id.clone(),
@@ -691,9 +716,20 @@ fn runtime_code(err: &str) -> String {
 /// grid. That is not a refusal, so it travels in its own list rather than this
 /// loop's refusal tally ([`StoreNoteRow`]).
 enum Outcome {
-    Stored(Option<String>),
+    Stored(StoredKind, Option<String>),
     Already(Option<String>),
     Refused(String),
+    /// #81: the metadata api refused to name the post page's file. Stays a `page`
+    /// refusal — the tally and the detail row must say "page, not a file", which
+    /// is what the item still is; only the sentence adds what the api answered.
+    PageRefused(String),
+}
+
+/// Which reused store path put the bytes in the vault — decides whether the item
+/// counts as a video or a picture in the run's tallies.
+enum StoredKind {
+    Video,
+    Picture,
 }
 
 /// Run the fetch loop over already-classified work, driving one job. Split out of
@@ -722,6 +758,11 @@ pub async fn run_work(
     let (mut stored, mut v_stored, mut p_stored, mut dedup) = (0usize, 0usize, 0usize, 0usize);
     let mut refusals: Vec<RefusalRow> = Vec::new();
     let mut notes: Vec<StoreNoteRow> = Vec::new();
+    // The api client for #81 resolutions, built once per run when a page needs
+    // it: `reqwest::Client` carries a thread pool, so building it per item would
+    // be wasteful, and building it when nothing resolves would be a proxy read
+    // for no request.
+    let mut api_client: Option<Result<reqwest::Client, String>> = None;
     let total = work.len();
     for (i, w) in work.iter().enumerate() {
         if job.cancelled() {
@@ -733,7 +774,7 @@ pub async fn run_work(
             // not an error: the clip is in the vault, only its tile is missing. The
             // Sources button prints that sentence, so the batch has to carry it too.
             Action::Video => match video::store_video(core, &w.id, &job.child()).await {
-                Ok(r) => Outcome::Stored(r.note),
+                Ok(r) => Outcome::Stored(StoredKind::Video, r.note),
                 Err(e) => Outcome::Refused(e),
             },
             Action::Picture(url) => {
@@ -744,17 +785,130 @@ pub async fn run_work(
                 // counted as already-local, never as a new store.
                 match ingest::fetch_one(core, &w.id, url).await {
                     Ok(r) if r.already => Outcome::Already(r.note),
-                    Ok(r) => Outcome::Stored(r.note),
+                    Ok(r) => Outcome::Stored(StoredKind::Picture, r.note),
                     Err(e) => Outcome::Refused(e),
+                }
+            }
+            // #81: one read of the site's own metadata api names this item's file,
+            // and that file then goes through the two store paths above — the same
+            // doors, the same notes, the same tallies. The read waits on the site's
+            // polite lane and carries the vault's proxy and cookie like every other
+            // fetch, and it runs **outside** the vault mutex (invariant 41), the way
+            // every network step in this app does. One request per page: the card's
+            // boundary — no scraping, no mirrors, no second lane.
+            Action::Resolve { site, remote_id } => {
+                let vault = {
+                    let inner = core.inner.lock().unwrap();
+                    inner.opened.as_ref().map(|o| {
+                        (
+                            inner.booru_api_base.clone(),
+                            goon_core::db::site_rate_ms(
+                                &o.conn,
+                                site,
+                                ingest::default_rate_ms(site),
+                            ),
+                        )
+                    })
+                };
+                match vault {
+                    // The vault closed between the examination and this item — the
+                    // same words every other store path uses for the same event.
+                    None => Outcome::Refused("vault is locked".into()),
+                    Some((seam, rate)) => {
+                        match seam.or_else(|| ingest::booru_api_origin(site)) {
+                            // Reachable only if the wired table changed mid-run (it
+                            // cannot): say what it is rather than fetch into nothing.
+                            None => {
+                                Outcome::PageRefused(format!("{site} has no metadata api wired"))
+                            }
+                            Some(base) => {
+                                if !core.queue.reserve(site, rate, || job.cancelled()).await {
+                                    Outcome::Refused("stopped".into())
+                                } else {
+                                    let client = api_client
+                                        .get_or_insert_with(|| crate::http::client_for(core, 25));
+                                    match client {
+                                        Err(e) => Outcome::Refused(e.clone()),
+                                        Ok(client) => {
+                                            match ingest::post_page_file_url(
+                                                client, site, remote_id, &base,
+                                            )
+                                            .await
+                                            {
+                                                Err(e) => Outcome::PageRefused(format!(
+                                                    "the source is a post page, not a file — \
+                                                     the {site} metadata api did not name its \
+                                                     file ({e}): add the file's own link under \
+                                                     Sources, which this button does store"
+                                                )),
+                                                Ok(url) => {
+                                                    // Remember the link the api just named: the
+                                                    // next press decides from the vault's own
+                                                    // rows (no second api read, and the store
+                                                    // dedup makes the bytes `already`), and the
+                                                    // Sources list shows where the bytes came
+                                                    // from. `insert_source` is `INSERT OR
+                                                    // IGNORE` — one short hold, the shape every
+                                                    // store path already takes.
+                                                    {
+                                                        let inner = core.inner.lock().unwrap();
+                                                        if let Some(o) = inner.opened.as_ref() {
+                                                            let file_site = ingest::classify(&url)
+                                                                .map(|c| c.site)
+                                                                .unwrap_or_else(|| site.clone());
+                                                            let _ = goon_core::db::insert_source(
+                                                                &o.conn, &w.id, &file_site, &url,
+                                                                None, None,
+                                                            );
+                                                        }
+                                                    }
+                                                    if ingest::media_ext(&url) == Some("video") {
+                                                        match video::store_video_url(
+                                                            core,
+                                                            &w.id,
+                                                            &job.child(),
+                                                            site,
+                                                            &url,
+                                                        )
+                                                        .await
+                                                        {
+                                                            Ok(r) => Outcome::Stored(
+                                                                StoredKind::Video,
+                                                                r.note,
+                                                            ),
+                                                            Err(e) => Outcome::Refused(e),
+                                                        }
+                                                    } else {
+                                                        match ingest::fetch_one(core, &w.id, &url)
+                                                            .await
+                                                        {
+                                                            Ok(r) if r.already => {
+                                                                Outcome::Already(r.note)
+                                                            }
+                                                            Ok(r) => Outcome::Stored(
+                                                                StoredKind::Picture,
+                                                                r.note,
+                                                            ),
+                                                            Err(e) => Outcome::Refused(e),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         };
         match outcome {
-            Outcome::Stored(note) => {
+            Outcome::Stored(kind, note) => {
                 stored += 1;
-                match &w.action {
-                    Action::Video => v_stored += 1,
-                    Action::Picture(_) => p_stored += 1,
+                match kind {
+                    StoredKind::Video => v_stored += 1,
+                    StoredKind::Picture => p_stored += 1,
                 }
                 if let Some(n) = note {
                     notes.push(StoreNoteRow {
@@ -776,6 +930,17 @@ pub async fn run_work(
                         note: n,
                     });
                 }
+            }
+            Outcome::PageRefused(e) => {
+                // The api said no, so the item is still the page it was: code `page`,
+                // and the reason now carries the api's actual answer instead of a
+                // direction the user cannot follow any more.
+                refusals.push(RefusalRow {
+                    id: w.id.clone(),
+                    title: w.title.clone(),
+                    code: "page".to_string(),
+                    reason: e,
+                });
             }
             Outcome::Refused(e) => {
                 // A stopped store (video aborts mid-stream on Stop) is the boundary,
@@ -1335,19 +1500,55 @@ mod tests {
     const R34_PAGE: &str = "https://rule34.xxx/index.php?page=post&s=view&id=9000004";
 
     /// That same post's **file** link, on the file host rather than the page host,
-    /// spelled `http://` for one reason and no other: it is the only booru url this
-    /// fixture can answer. A plain HTTP forward proxy — which is the app's own
-    /// `proxy_url` mechanism, what `point_at_host` wires in (`bulkstore.rs` below) —
-    /// can serve plain-HTTP targets and nothing else; an `https` target becomes a
-    /// `CONNECT` tunnel the fixture does not implement. `booru_dapi` builds
-    /// `https://rule34.xxx/public/index.php?…` (`ingest.rs:689-691`), so **no route in
-    /// this file can answer the booru api**, and that is a measured fact, not an
-    /// omission: `a_booru_post_pages_refetch_cannot_reach_its_metadata_api_…` is the
-    /// case that says so, and it is why no test in this crate has ever exercised that
-    /// api read offline. The real host refuses that api for its own reason — `403` with
+    /// spelled `http://` for one reason and no other: it is a plain-HTTP target,
+    /// and a plain HTTP forward proxy — the app's own `proxy_url` mechanism, what
+    /// `point_at_host` wires in (`bulkstore.rs` below) — can serve plain-HTTP
+    /// targets and nothing else; an `https` target becomes a `CONNECT` tunnel the
+    /// fixture does not implement. The **production** metadata api is exactly such
+    /// an `https` target (`booru_api_paths` builds `https://rule34.xxx/public/index.php?…`),
+    /// so a real press still reaches the fixture only as a tunnel — measured by
+    /// `a_booru_post_page_press_asks_the_metadata_api_and_refuses_with_what_it_answers`.
+    /// What #81 adds is the test seam (`Inner::booru_api_base`, never set in
+    /// production): a plain-HTTP api origin the `API_BASE` routes below answer for
+    /// real, which is how the resolution path is finally measured offline. The
+    /// real host refuses that api for its own reason — `403` with
     /// `cf-mitigated: challenge` to both client identities this app has, measured
-    /// 2026-11-14 and recorded at `ingest.rs:605-610` — and lands on the same sentence.
+    /// 2026-11-14 and recorded at `ingest.rs:605-610`.
     const R34_FILE_VIDEO: &str = "http://images.rule34.xxx/9000006.webm";
+
+    // ---------- #81: the api answer itself, through the test seam ----------
+    //
+    // `Inner::booru_api_base` is `None` in every real run, which keeps the api on
+    // its `https` origin. A test sets it to `API_BASE`, and the same
+    // `booru_api_paths` the production readers use then builds a plain-HTTP url
+    // this proxy answers like any other target here. The bodies below are the
+    // json shapes the real hosts answer — the dapi family's `posts` array with
+    // `file_url`, e621's `post.file.url` — and every id is placeholder-shaped
+    // (`9000004`… `9000099`), the same fake vocabulary that keeps this file from
+    // naming a real item.
+    const API_BASE: &str = "http://api.rule34.test";
+    const R34_API_VIDEO: &str =
+        "http://api.rule34.test/public/index.php?page=dapi&s=post&q=index&json=1&id=9000004";
+    const R34_API_PIC: &str =
+        "http://api.rule34.test/public/index.php?page=dapi&s=post&q=index&json=1&id=9000005";
+    const R34_API_GONE: &str =
+        "http://api.rule34.test/public/index.php?page=dapi&s=post&q=index&json=1&id=9000099";
+    const R34_API_JUNK: &str =
+        "http://api.rule34.test/public/index.php?page=dapi&s=post&q=index&json=1&id=9000098";
+    const E621_API_PIC: &str = "http://api.rule34.test/posts/9000008.json";
+    const R34_JSON_VIDEO: &str = "{\"@attributes\":{\"limit\":\"1\"},\"posts\":[{\"id\":9000004,\
+         \"file_url\":\"http://images.rule34.xxx/9000006.webm\",\"tags\":\"placeholder_tag\"}]}";
+    const R34_JSON_PIC: &str = "{\"posts\":[{\"id\":9000005,\
+         \"file_url\":\"http://images.rule34.xxx/9000005.png\",\"tags\":\"placeholder_tag\"}]}";
+    const R34_JSON_GONE: &str = "{\"@attributes\":{\"count\":\"0\"},\"posts\":[]}";
+    const E621_JSON_PIC: &str = "{\"post\":{\"id\":9000008,\
+         \"file\":{\"url\":\"http://images.e621.test/9000008.png\"},\"tags\":{\"general\":[\"placeholder_tag\"]}}}";
+    const R34_FILE_PIC: &str = "http://images.rule34.xxx/9000005.png";
+    const E621_FILE_PIC: &str = "http://images.e621.test/9000008.png";
+    const R34_PIC_PAGE: &str = "https://rule34.xxx/index.php?page=post&s=view&id=9000005";
+    const R34_GONE_PAGE: &str = "https://rule34.xxx/index.php?page=post&s=view&id=9000099";
+    const R34_JUNK_PAGE: &str = "https://rule34.xxx/index.php?page=post&s=view&id=9000098";
+    const E621_PIC_PAGE: &str = "https://e621.net/posts/9000008";
 
     /// One loopback HTTP server, wired in as the vault's own `proxy_url`.
     ///
@@ -1410,10 +1611,39 @@ mod tests {
                         EH_SHOW.as_bytes().to_vec(),
                     ),
                     EH_ART_1 => ("200 OK", "image/png", png_body(16)),
-                    // The one booru url this fixture can serve: a plain-HTTP target
-                    // naming a video file. The metadata api is `https` and therefore
-                    // unreachable here — see `R34_FILE_VIDEO` and the cases that say so.
+                    // The booru file urls: plain-HTTP targets, so the proxy serves
+                    // them like any other file here.
                     R34_FILE_VIDEO => ("200 OK", "video/webm", webm_body()),
+                    R34_FILE_PIC => ("200 OK", "image/png", png_body(17)),
+                    E621_FILE_PIC => ("200 OK", "image/png", png_body(18)),
+                    // #81: the api reads, answered for the plain-HTTP seam origin
+                    // only (`API_BASE` / `point_at_api`) — production keeps its
+                    // `https` origin and reaches this fixture as a CONNECT tunnel.
+                    R34_API_VIDEO => (
+                        "200 OK",
+                        "application/json",
+                        R34_JSON_VIDEO.as_bytes().to_vec(),
+                    ),
+                    R34_API_PIC => (
+                        "200 OK",
+                        "application/json",
+                        R34_JSON_PIC.as_bytes().to_vec(),
+                    ),
+                    R34_API_GONE => (
+                        "200 OK",
+                        "application/json",
+                        R34_JSON_GONE.as_bytes().to_vec(),
+                    ),
+                    R34_API_JUNK => (
+                        "200 OK",
+                        "application/json",
+                        b"this was never json".to_vec(),
+                    ),
+                    E621_API_PIC => (
+                        "200 OK",
+                        "application/json",
+                        E621_JSON_PIC.as_bytes().to_vec(),
+                    ),
                     _ => ("404 Not Found", "text/plain", b"nothing here".to_vec()),
                 };
                 let mut reply = format!(
@@ -1438,6 +1668,13 @@ mod tests {
     /// one route, exactly as they do for a user behind a real proxy.
     fn point_at_host(conn: &Connection, host: &PageHost) {
         db::set_meta(conn, "proxy_url", Some(&host.proxy)).unwrap();
+    }
+
+    /// Point the #81 seam at the fixture's plain-HTTP api origin. Production never
+    /// sets this field (`Inner::booru_api_base`), so this is the only door through
+    /// which the api read can run offline.
+    fn point_at_api(core: &Core) {
+        core.inner.lock().unwrap().booru_api_base = Some(API_BASE.to_string());
     }
 
     /// What the fixture was asked for, one entry per request, in order. Read off the
@@ -3549,40 +3786,36 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
     }
 
-    // ---------- the `page` refusal over a danbooru-family post page ----------
+    // ---------- the `page` lead over a danbooru-family post page ----------
 
-    /// A booru **post page** is the `page` refusal's other costume, and here the
-    /// sentence means something different than it does on an f95 thread. `classify_item`
-    /// cannot tell a picture post from a video post without reading the site's api, and
-    /// #73's rule is *no network in classification* (one pass over up to 100 k ids), so
-    /// both shapes arrive as `page`. This case measures that both shapes **stay** there.
+    /// #81 turned a wired booru **post page** from a refusal into a lead: the press
+    /// makes exactly one metadata read, and the file it names goes through the same
+    /// store paths as everything else. Classification still decides from the vault's
+    /// own rows and asks nothing — that half of #73's rule stands. This case
+    /// measures the shape a **real** press has when the api cannot be reached,
+    /// which is what the app actually meets in the world: production keeps the
+    /// `https` api origin (the seam is test-only), the plain-HTTP fixture proxy can
+    /// hand it only a `CONNECT` tunnel, and the real rule34/e621 dapi answers `403`
+    /// with `cf-mitigated: challenge` to both client identities this app has
+    /// (`ingest.rs:605-610`, measured 2026-11-14). What it measures, in order:
     ///
-    /// What it measures, in the order the user meets it:
+    /// * classification decides `PostPage` from the rows and asks the host for
+    ///   **nothing**;
+    /// * the press makes **one** request — the api read — and refuses with `page`,
+    ///   the reason framed by pinned sentence halves around the api's own answer (a
+    ///   failed tunnel here, the `cf` refusal in the world: the same shape);
+    /// * nothing lands — no media row, and **no source row either**: the file link
+    ///   is recorded only after the api names a file;
+    /// * Re-fetch metadata still cannot reach the api — its own sentence
+    ///   `the rule34 metadata api refused us (…) and that link is not a file`
+    ///   (`ingest.rs:626-631`) stands, unchanged by this card;
+    /// * the second press asks again — the api answer is never cached — and refuses
+    ///   in the same words.
     ///
-    /// * the press refuses with `page` and asks the host for **nothing** — `asked` is
-    ///   empty, because the decision comes from the vault's own rows;
-    /// * following the sentence — a real `ingest::reenrich_item` — cannot reach the
-    ///   metadata api at all. The only thing the fixture was asked for is
-    ///   `rule34.xxx:443`, which is a `CONNECT` tunnel request line: `booru_dapi` builds
-    ///   an **https** url (`ingest.rs:689-691`) and `proxy_url` is a plain HTTP proxy, so
-    ///   no loopback route in this file can answer it (see `R34_FILE_VIDEO`);
-    /// * the run therefore reports a **failure**, not a note, and the sentence it
-    ///   reports is the app's own `the rule34 metadata api refused us (…) and that link
-    ///   is not a file` (`ingest.rs:626-631`) — the same sentence a real rule34 produces,
-    ///   because the real api answers `403` with `cf-mitigated: challenge` to both client
-    ///   identities this app has (`ingest.rs:605-610`, measured 2026-11-14). Only the
-    ///   text inside the parentheses differs: here the failed tunnel, there the refusal;
-    /// * nothing lands — no `full` row, no `video` row, no candidate row, `notes` empty;
-    /// * and the next press prints the **same** `page` refusal. For a booru post page
-    ///   this app has no route to the bytes at all, picture or video.
-    ///
-    /// What the sentence may promise instead is pinned by
-    /// `the_same_post_page_becomes_storeable_when_a_source_names_the_video_file`, and the
-    /// two post-refetch answers (`already` for a picture, `page` for a video) are pinned
-    /// offline at `ingest::tests::a_posts_own_file_is_judged_by_its_bytes`.
+    /// The seam-backed successes are the two cases that follow; the file-link door
+    /// stays pinned by `the_same_post_page_becomes_storeable_when_a_source_names_the_video_file`.
     #[tokio::test]
-    async fn a_booru_post_pages_refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_gets(
-    ) {
+    async fn a_booru_post_page_press_asks_the_metadata_api_and_refuses_with_what_it_answers() {
         let (core, tmp) = crate::scratch_core("bulk-booru-page", true);
         let host = serve_pages();
         {
@@ -3592,36 +3825,59 @@ mod tests {
             polite(conn, "rule34");
             mk(conn, "b-r34", "Bulk R34 Post", &[("rule34", R34_PAGE)], &[]);
             let (_t, d) = classify_item(conn, "b-r34");
+            assert_eq!(
+                d,
+                Decision::PostPage {
+                    site: "rule34".into(),
+                    remote_id: "9000004".into(),
+                },
+                "a wired post page is a lead the run resolves, not a refusal"
+            );
             assert!(
-                matches!(&d, Decision::Refused { code, .. } if *code == "page"),
-                "a post page is refused `page`, like any other page: {d:?}"
+                asked(&host).is_empty(),
+                "the decision itself asked nothing: classification is still pure: {:?}",
+                asked(&host)
             );
         }
 
-        // The press the user starts with. Its exact strip sentence is quoted here
-        // because it is the sentence the docs quote.
+        // The press the user starts with: one api read, and when the api cannot be
+        // reached the refusal says so in words that name the api's answer.
         let first = store_selected(&core, vec!["b-r34".into()])
             .await
             .expect("one press at a time in this scratch core");
-        assert_eq!(first.applicable, 0);
+        assert_eq!(first.applicable, 1, "the page is a lead worth a request");
         assert_eq!(first.stored, 0);
         assert_eq!(first.refused, 1);
-        assert_eq!(first.details[0].code, "page");
         assert_eq!(
-            first.details[0].reason,
-            "the source is a post page, not a file — this app reaches a post page only \
-             through the site's metadata api: Re-fetch metadata stores the picture when that \
-             api answers and says so when it does not. A video is never stored from a post \
-             page: add the video's own file link under Sources, which this button does store",
-            "a post page gets the sentence that tells the truth about this shape, pinned in full"
+            first.details[0].code, "page",
+            "still a page until the api names a file"
+        );
+        let why = &first.details[0].reason;
+        assert!(
+            why.starts_with(
+                "the source is a post page, not a file — the rule34 metadata api did not name its file ("
+            ),
+            "the refusal frames the api's answer with pinned words: {why}"
+        );
+        assert!(
+            why.ends_with("): add the file's own link under Sources, which this button does store"),
+            "and keeps the door that always works: {why}"
+        );
+        assert!(
+            why.contains("fetch failed"),
+            "the middle is the api read's own sentence — here the failed tunnel, in the \
+             world the cf refusal: {why}"
         );
         assert_eq!(
             first.summary,
-            "nothing to store: of 1 selected, 0 already in vault, 1 refused (page, not a file 1)"
+            "stored 0, skipped 1: 1 refused (page, not a file 1) (1 to store of 1 selected)"
         );
-        assert!(
-            asked(&host).is_empty(),
-            "a refusal is not a fetch: {:?}",
+        assert_eq!(
+            asked(&host),
+            ["rule34.xxx:443".to_string()],
+            "one request, the api read — and the **https** api target reaches this fixture \
+             only as a CONNECT tunnel request line, which nothing here answers \
+             (see `R34_FILE_VIDEO`): {:?}",
             asked(&host)
         );
 
@@ -3652,10 +3908,11 @@ mod tests {
             "and it says what that leaves the user with (ingest.rs:626-631): {why}"
         );
         assert_eq!(
-            asked(&host),
-            ["rule34.xxx:443".to_string()],
-            "the only thing the fixture ever saw was a CONNECT tunnel request — the api \
-             url was never asked for as a plain-HTTP target, so no fixture can answer it"
+            asked(&host).len(),
+            2,
+            "the press asked once and the re-fetch asked once — both were CONNECT tunnel \
+             requests to the https api, and no fixture route can answer those: {:?}",
+            asked(&host)
         );
         {
             let inner = core.inner.lock().unwrap();
@@ -3667,44 +3924,52 @@ mod tests {
                 db::source_images_for(conn, "b-r34").is_empty(),
                 "and no file name was remembered either"
             );
+            let src = db::get_item(conn, "b-r34").unwrap().unwrap().sources;
+            assert_eq!(
+                src.len(),
+                1,
+                "no file link is recorded for a refused post: {:?}",
+                src.iter().map(|s| s.url.as_str()).collect::<Vec<_>>()
+            );
         }
 
-        // Step 3: the press the sentence ends with. Same answer as step 1.
+        // Step 3: press again. The api answer is never cached, so the press asks
+        // again — and answers the same way.
         let again = store_selected(&core, vec!["b-r34".into()])
             .await
             .expect("one press at a time in this scratch core");
-        assert_eq!(again.applicable, 0);
+        assert_eq!(again.applicable, 1);
         assert_eq!(again.refused, 1);
         assert_eq!(again.details[0].code, "page");
         assert_eq!(
             first.summary, again.summary,
-            "following the instruction changed nothing"
+            "the second press answers in the same words"
         );
         assert_eq!(
-            asked(&host),
-            ["rule34.xxx:443".to_string()],
-            "and the second press still fetched nothing"
+            asked(&host).len(),
+            3,
+            "press, re-fetch, press — one api request each, nothing else: {:?}",
+            asked(&host)
         );
         drop(host);
         std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// The one door that stores a booru post's video, measured end to end: **the file's
-    /// own link, added as a source**. Same item, same vault, same button — the only
-    /// change is that a source now names a video file, and the decision flips from
-    /// `page` to `Applicable(Video)` and bytes arrive.
+    /// The other door that stores a booru post's video, measured end to end: **the
+    /// file's own link, added as a source**. Same item, same vault, same button.
+    /// #81 built api resolution into the press itself, so the page alone no longer
+    /// needs this door — but the door stays load-bearing, and it still earns its
+    /// test: the real dapi answers `403` with `cf-mitigated: challenge` to both
+    /// client identities (`ingest.rs:605-610`, measured 2026-11-14), and when the
+    /// api is closed this is the route that stores. It also measures the
+    /// examination order: **a file source beats the page lead**, so this item
+    /// reaches the api not at all — the fixture is asked for the file and nothing
+    /// else, and the decision is `Applicable(Action::Video)` from the rows alone.
     ///
-    /// Why a candidate would not have been enough, and why this is the whole gap:
-    /// `video_source` (`video.rs:43-46`) reads `sources` and never `source_images`, and a
-    /// booru re-fetch never records the post's own file at all — `post_from_json`
-    /// (`ingest.rs:709`) builds `Meta { tags, ..Default }` and leaves `Meta.images` empty
-    /// (`:726-729`), so `remember_candidates` has nothing to write. The
-    /// only thing the api path ever produces for a video post is the sentence
-    /// `video (video/webm) — kept as a link, not stored in the vault`
-    /// (`ingest.rs:563-568`), and that sentence names no url. So the url has to come
-    /// from the user, out of a browser, and this app never shows it to them: a
-    /// danbooru-family post page whose file is a video cannot be stored by this app as
-    /// it stands. Reported, not fixed here.
+    /// (The #73 finding that opened this door stays true on the re-fetch lane:
+    /// `post_from_json` still records no candidate for the post's own file
+    /// (`ingest.rs:757-760`), which is exactly why the api read is the only thing
+    /// that can name the bytes without the user.)
     ///
     /// Fixture note, so nobody reads this as a production url: `http://` is what lets a
     /// loopback proxy answer the file (see `R34_FILE_VIDEO`). The real file host answers
@@ -3727,12 +3992,12 @@ mod tests {
             );
             let (_t, d) = classify_item(conn, "b-r34-file");
             assert!(
-                matches!(&d, Decision::Refused { code, .. } if *code == "page"),
-                "the page alone is refused: {d:?}"
+                matches!(&d, Decision::PostPage { .. }),
+                "the page alone is now a lead, not a refusal: {d:?}"
             );
             assert!(
                 asked(&host).is_empty(),
-                "and the refusal fetched nothing: {:?}",
+                "and the lead was decided without a request: {:?}",
                 asked(&host)
             );
         }
@@ -3776,8 +4041,371 @@ mod tests {
         assert_eq!(
             asked(&host),
             [R34_FILE_VIDEO.to_string()],
-            "one request, to the file host, and the page url was never fetched"
+            "one request, to the file host: a file source beats the page lead, so this \
+             item never touched the api and the page url was never fetched"
         );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    // ---------- #81: the press resolves a wired post page through the seam ----------
+
+    /// One press, one api read, one stored video: the #81 door end to end, through
+    /// the test seam (`point_at_api` — production keeps its `https` origin). The
+    /// api answer is placeholder json naming the webm route above; everything
+    /// **after** the answer is the store path the file-source door already used,
+    /// so the new things measured here are: the api read happens once, in the
+    /// press; the named link is recorded as a source; the video bytes land in the
+    /// vault; and the second press decides from those rows without asking the host
+    /// for anything. The note is owed and carried, same as the door case.
+    #[tokio::test]
+    async fn a_post_page_press_resolves_through_the_wired_api_and_stores_the_video() {
+        let (core, tmp) = crate::scratch_core("bulk-r34-resolve", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "rule34");
+            mk(
+                conn,
+                "b-r34-v",
+                "Bulk R34 Resolve",
+                &[("rule34", R34_PAGE)],
+                &[],
+            );
+        }
+        point_at_api(&core);
+        let run = store_selected(&core, vec!["b-r34-v".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(run.applicable, 1);
+        assert_eq!(run.stored, 1, "{:?}", run.details);
+        assert_eq!(run.video_stored, 1);
+        assert_eq!(run.picture_stored, 0);
+        assert_eq!(run.refused, 0, "{:?}", run.details);
+        assert_eq!(
+            run.notes.len(),
+            1,
+            "fake webm, no first frame — the note is owed here too: {:?}",
+            run.notes
+        );
+        assert!(run.notes[0].note.contains("no first-frame thumbnail"));
+        assert_eq!(
+            asked(&host),
+            [R34_API_VIDEO.to_string(), R34_FILE_VIDEO.to_string()],
+            "one api read naming the file, then one file fetch — and the page url \
+             itself was never fetched: {:?}",
+            asked(&host)
+        );
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            assert!(has_row(conn, "b-r34-v", "video"));
+            let item = db::get_item(conn, "b-r34-v").unwrap().unwrap();
+            assert!(
+                item.sources.iter().any(|s| s.url == R34_FILE_VIDEO),
+                "the link the api named is recorded, so the next press needs no api \
+                 read and the Sources list shows where the bytes came from: {:?}",
+                item.sources
+                    .iter()
+                    .map(|s| s.url.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // The press after: `already`, decided from the rows — nothing is asked.
+        let again = store_selected(&core, vec!["b-r34-v".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(again.already, 1);
+        assert_eq!(again.stored, 0);
+        assert_eq!(
+            asked(&host).len(),
+            2,
+            "the second press fetched nothing at all: {:?}",
+            asked(&host)
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// The picture half of the same door: a post page whose file is a picture is
+    /// stored by the **press itself** — no Re-fetch, no second press. `fetch_one`
+    /// is the reused path, so the candidate lane rules (#57) and the tile note
+    /// rules ride along unchanged; what is new is only that the url came from the
+    /// api read rather than from a remembered candidate.
+    #[tokio::test]
+    async fn a_post_page_press_stores_a_picture_post_without_a_second_press() {
+        let (core, tmp) = crate::scratch_core("bulk-r34-pic", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "rule34");
+            mk(
+                conn,
+                "b-r34-p",
+                "Bulk R34 Picture",
+                &[("rule34", R34_PIC_PAGE)],
+                &[],
+            );
+        }
+        point_at_api(&core);
+        let run = store_selected(&core, vec!["b-r34-p".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(run.stored, 1, "{:?}", run.details);
+        assert_eq!(run.picture_stored, 1);
+        assert_eq!(run.video_stored, 0);
+        assert_eq!(run.refused, 0, "{:?}", run.details);
+        assert_eq!(
+            asked(&host),
+            [R34_API_PIC.to_string(), R34_FILE_PIC.to_string()],
+            "the api read, then the one picture the api named — the page itself was \
+             never fetched: {:?}",
+            asked(&host)
+        );
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            assert!(has_row(conn, "b-r34-p", "full"));
+        }
+        let again = store_selected(&core, vec!["b-r34-p".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(again.already, 1, "a second press has nothing left to do");
+        assert_eq!(asked(&host).len(), 2, "and asked for nothing new");
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// When the api answers and the answer is **no** — a deleted post (`posts: []`)
+    /// and a reply that is not json — the item is refused with the api's own
+    /// words inside the pinned frame, no bytes are stored, and no source row is
+    /// recorded: a file link enters the vault only when the api actually named
+    /// one. Two items, one press: each gets exactly its one api request.
+    #[tokio::test]
+    async fn a_deleted_post_refuses_with_the_apis_own_answer_and_records_nothing() {
+        let (core, tmp) = crate::scratch_core("bulk-r34-gone", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "rule34");
+            mk(
+                conn,
+                "b-gone",
+                "Bulk R34 Gone",
+                &[("rule34", R34_GONE_PAGE)],
+                &[],
+            );
+            mk(
+                conn,
+                "b-junk",
+                "Bulk R34 Junk",
+                &[("rule34", R34_JUNK_PAGE)],
+                &[],
+            );
+        }
+        point_at_api(&core);
+        let run = store_selected(&core, vec!["b-gone".into(), "b-junk".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(run.stored, 0);
+        assert_eq!(run.refused, 2, "{:?}", run.details);
+        assert!(run.details.iter().all(|r| r.code == "page"));
+        let gone = run
+            .details
+            .iter()
+            .find(|r| r.id == "b-gone")
+            .expect("the deleted post refused");
+        let junk = run
+            .details
+            .iter()
+            .find(|r| r.id == "b-junk")
+            .expect("the junk reply refused");
+        assert!(
+            gone.reason.contains("post not found (deleted?)"),
+            "the api's own answer, verbatim: {}",
+            gone.reason
+        );
+        assert!(
+            junk.reason.contains("api reply was not json"),
+            "and the transport kept the reader's pinned sentence: {}",
+            junk.reason
+        );
+        for r in [&gone.reason, &junk.reason] {
+            assert!(r.starts_with(
+                "the source is a post page, not a file — the rule34 metadata api did not name its file ("
+            ));
+            assert!(r.ends_with(
+                "): add the file's own link under Sources, which this button does store"
+            ));
+        }
+        assert_eq!(
+            asked(&host),
+            [R34_API_GONE.to_string(), R34_API_JUNK.to_string()],
+            "one request per page, no file fetches: {:?}",
+            asked(&host)
+        );
+        let inner = core.inner.lock().unwrap();
+        let conn = &inner.opened.as_ref().unwrap().conn;
+        for id in ["b-gone", "b-junk"] {
+            assert!(!vaulted(conn, id));
+            let item = db::get_item(conn, id).unwrap().unwrap();
+            assert_eq!(item.sources.len(), 1, "only the page source survives");
+        }
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// An unwired booru host gets **no new route** (#81's boundary, kept): its
+    /// post page is refused from the rows alone, byte-pinned to the sentence that
+    /// names the missing door and the door that works — and the fixture is asked
+    /// for nothing, because refusing is not fetching.
+    #[tokio::test]
+    async fn a_post_page_on_a_host_with_no_wired_api_never_leaves_the_vault() {
+        let (core, tmp) = crate::scratch_core("bulk-r34-unwired", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "danbooru");
+            mk(
+                conn,
+                "b-db",
+                "Bulk Danbooru Post",
+                &[("danbooru", "https://danbooru.donmai.us/posts/9000007")],
+                &[],
+            );
+            let (_t, d) = classify_item(conn, "b-db");
+            assert!(
+                matches!(&d, Decision::Refused { code, .. } if *code == "page"),
+                "a page with nothing to resolve it stays a refusal: {d:?}"
+            );
+        }
+        point_at_api(&core); // even with the seam open, danbooru is not wired
+        let run = store_selected(&core, vec!["b-db".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(run.applicable, 0);
+        assert_eq!(run.refused, 1);
+        assert_eq!(
+            run.details[0].reason,
+            "the source is a post page, not a file — this app has no metadata api for \
+             that site, or the url names no post id: add the file's own link under \
+             Sources, which this button does store",
+            "the unwired shape gets the sentence that names the door that works, pinned \
+             in full"
+        );
+        assert_eq!(
+            run.summary,
+            "nothing to store: of 1 selected, 0 already in vault, 1 refused (page, not a file 1)"
+        );
+        assert!(
+            asked(&host).is_empty(),
+            "a refusal is still not a fetch: {:?}",
+            asked(&host)
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// e621 is the third wired host and its reply has a different json shape
+    /// (`post.file.url`, not the dapi `posts` array). The seam origin serves that
+    /// shape at the reader's own url (`posts/9000008.json`), so this case measures
+    /// the family branch of `post_page_file_url` end to end: resolve, then the
+    /// picture store path, one api read and one file fetch.
+    #[tokio::test]
+    async fn a_wired_e621_page_resolves_through_its_own_reader_shape() {
+        let (core, tmp) = crate::scratch_core("bulk-e621-resolve", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "e621");
+            mk(
+                conn,
+                "b-e6",
+                "Bulk E621 Post",
+                &[("e621", E621_PIC_PAGE)],
+                &[],
+            );
+            let (_t, d) = classify_item(conn, "b-e6");
+            assert_eq!(
+                d,
+                Decision::PostPage {
+                    site: "e621".into(),
+                    remote_id: "9000008".into(),
+                },
+                "an e621 path-shaped page url still names its post id"
+            );
+        }
+        point_at_api(&core);
+        let run = store_selected(&core, vec!["b-e6".into()])
+            .await
+            .expect("one press at a time in this scratch core");
+        assert_eq!(run.stored, 1, "{:?}", run.details);
+        assert_eq!(run.picture_stored, 1);
+        assert_eq!(
+            asked(&host),
+            [E621_API_PIC.to_string(), E621_FILE_PIC.to_string()],
+            "the reader's own url shape, then the file it named: {:?}",
+            asked(&host)
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// Stop is honoured **before** the api read, not only between stores: a run
+    /// that is already cancelled asks the host for nothing, stores nothing, and
+    /// reports the same boundary the store loop has always reported.
+    #[tokio::test]
+    async fn a_stopped_run_never_asks_the_metadata_api() {
+        let (core, tmp) = crate::scratch_core("bulk-r34-stop", true);
+        let host = serve_pages();
+        let work = {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "rule34");
+            mk(
+                conn,
+                "b-r34-s",
+                "Bulk R34 Stop",
+                &[("rule34", R34_PAGE)],
+                &[],
+            );
+            classify_selection(conn, &["b-r34-s".to_string()]).work
+        };
+        assert_eq!(work.len(), 1, "the page is work");
+        point_at_api(&core);
+        let job = core
+            .jobs
+            .start("store", "stopped before the api")
+            .expect("one job at a time in this scratch core");
+        job.cancel();
+        let (stored, v_stored, p_stored, dedup, refusals, notes, stopped, reached) =
+            run_work(&core, &work, &job).await;
+        assert!(stopped, "the run reports its stop");
+        assert_eq!((stored, v_stored, p_stored, dedup), (0, 0, 0, 0));
+        assert!(
+            refusals.is_empty(),
+            "a stop is a boundary, not a refusal: {refusals:?}"
+        );
+        assert!(notes.is_empty());
+        assert_eq!(reached, 0, "the item was never attempted");
+        assert!(
+            asked(&host).is_empty(),
+            "Stop never spends a request: {:?}",
+            asked(&host)
+        );
+        job.finish("stopped");
         drop(host);
         std::fs::remove_dir_all(&tmp).ok();
     }

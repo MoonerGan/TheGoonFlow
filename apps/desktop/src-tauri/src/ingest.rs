@@ -675,6 +675,41 @@ async fn fetch_meta_with(
 
 // ---- booru family (danbooru dapi: gelbooru/rule34) ----
 
+/// The origin of a site's metadata api — the same origin `booru_dapi` and
+/// `e621_post` build their urls from, split out so #81's store-button resolution
+/// names **the very same api** rather than a second table of hosts. `None` means
+/// no api is wired for that site at all, which is the state danbooru and the
+/// rest of the booru family are in.
+pub(crate) fn booru_api_origin(site: &str) -> Option<String> {
+    Some(match site {
+        "gelbooru" => "https://gelbooru.com".to_string(),
+        "rule34" => "https://rule34.xxx".to_string(),
+        "e621" => "https://e621.net".to_string(),
+        _ => return None,
+    })
+}
+
+/// Is a metadata api wired for this site? The page-refusal wording keys on this:
+/// a wired host's page is resolved with one api read, an unwired host's page is
+/// refused **without a request**.
+pub(crate) fn booru_api_wired(site: &str) -> bool {
+    booru_api_origin(site).is_some()
+}
+
+/// The api url and referer for one post read against one origin. Production
+/// always passes [`booru_api_origin`]'s `https` origin; the `e621` shape is the
+/// reader's own url (`posts/{id}.json`), the dapi shape keeps gelbooru's `pid=`
+/// quirk word for word.
+fn booru_api_paths(site: &str, base: &str, id: &str) -> Option<(String, String)> {
+    let api = match site {
+        "gelbooru" => format!("{base}/index.php?page=dapi&s=post&q=index&json=1&pid={id}"),
+        "rule34" => format!("{base}/public/index.php?page=dapi&s=post&q=index&json=1&id={id}"),
+        "e621" => format!("{base}/posts/{id}.json"),
+        _ => return None,
+    };
+    Some((api, base.to_string()))
+}
+
 async fn booru_dapi(
     client: &reqwest::Client,
     site: &str,
@@ -682,17 +717,13 @@ async fn booru_dapi(
 ) -> Result<Meta, String> {
     let id = id.ok_or_else(|| "no numeric post id in that url".to_string())?;
     let (api, referer) = match site {
-        "gelbooru" => (
-            format!("https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&pid={id}"),
-            "https://gelbooru.com",
-        ),
-        "rule34" => (
-            format!("https://rule34.xxx/public/index.php?page=dapi&s=post&q=index&json=1&id={id}"),
-            "https://rule34.xxx",
-        ),
+        "gelbooru" | "rule34" => {
+            let origin = booru_api_origin(site).ok_or_else(|| "unsupported booru".to_string())?;
+            booru_api_paths(site, &origin, id).ok_or_else(|| "unsupported booru".to_string())?
+        }
         _ => return Err("unsupported booru".into()),
     };
-    let text = get_text(client, &api, referer, None).await?;
+    let text = get_text(client, &api, &referer, None).await?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "api reply was not json".to_string())?;
     let node = v.get("post").or_else(|| v.get("posts"));
     let post = match node {
@@ -703,7 +734,7 @@ async fn booru_dapi(
     if post.is_null() {
         return Err("post not found (deleted?)".into());
     }
-    post_from_json(post, referer, client).await
+    post_from_json(post, &referer, client).await
 }
 
 async fn post_from_json(
@@ -743,13 +774,9 @@ async fn post_from_json(
 
 async fn e621_post(client: &reqwest::Client, id: Option<&str>) -> Result<Meta, String> {
     let id = id.ok_or_else(|| "no numeric post id in that url".to_string())?;
-    let text = get_text(
-        client,
-        &format!("https://e621.net/posts/{id}.json"),
-        "https://e621.net",
-        None,
-    )
-    .await?;
+    let (api, referer) = booru_api_paths("e621", "https://e621.net", id)
+        .ok_or_else(|| "unsupported booru".to_string())?;
+    let text = get_text(client, &api, &referer, None).await?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "api reply was not json".to_string())?;
     let post = v
         .get("post")
@@ -785,6 +812,57 @@ async fn e621_post(client: &reqwest::Client, id: Option<&str>) -> Result<Meta, S
         });
     }
     Ok(m)
+}
+
+/// #81: the one metadata read *Store selected* makes for a booru **post page** —
+/// the post's own `file_url`, verbatim, and nothing else. This is the api
+/// `booru_dapi`/`e621_post` already use (`booru_api_paths` is the same function),
+/// through `get_text` with the page identity and the vault's proxy — the same
+/// cookie-gated, polite-laned route every other fetch takes. No page scraping,
+/// no mirror guessing, no second fetch lane: one request per page, and the
+/// caller stores what it names. Every failure keeps the readers' own pinned
+/// sentence, so a refusal names what the api actually answered.
+///
+/// `base` is [`booru_api_origin`]'s production origin in every real run; the
+/// test seam (`Inner::booru_api_base`) is the only other value it ever sees,
+/// because a plain-HTTP fixture origin is the one shape a loopback proxy can
+/// answer offline.
+pub(crate) async fn post_page_file_url(
+    client: &reqwest::Client,
+    site: &str,
+    id: &str,
+    base: &str,
+) -> Result<String, String> {
+    let (api, referer) = booru_api_paths(site, base, id)
+        .ok_or_else(|| format!("{site} has no metadata api wired"))?;
+    let text = get_text(client, &api, &referer, None).await?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| "api reply was not json".to_string())?;
+    if site == "e621" {
+        let post = v
+            .get("post")
+            .ok_or_else(|| "post not found (deleted?)".to_string())?;
+        post.get("file")
+            .and_then(|f| f.get("url"))
+            .and_then(|u| u.as_str())
+            .filter(|u| u.starts_with("http"))
+            .map(|u| u.to_string())
+            .ok_or_else(|| "post json had no file url".to_string())
+    } else {
+        let node = v.get("post").or_else(|| v.get("posts"));
+        let post = match node {
+            Some(n) if n.is_array() => n.as_array().and_then(|a| a.first()),
+            other => other,
+        }
+        .ok_or_else(|| "post not found (deleted?)".to_string())?;
+        if post.is_null() {
+            return Err("post not found (deleted?)".into());
+        }
+        post.get("file_url")
+            .and_then(|u| u.as_str())
+            .filter(|u| u.starts_with("http"))
+            .map(|u| u.to_string())
+            .ok_or_else(|| "post json had no file url (video? deleted?)".to_string())
+    }
 }
 
 // ---- e-hentai ----
@@ -4648,32 +4726,84 @@ mod tests {
         );
     }
 
+    /// #81: the store-button resolution must name the same api the metadata
+    /// readers already use, host for host — so the urls it builds are pinned here
+    /// byte for byte against the readers' own strings, gelbooru's `pid=` quirk and
+    /// e621's path shape included, and the unwired hosts stay unwired for both
+    /// doors. A resolution that drifted to another host would be the second fetch
+    /// lane the card forbids, and this is the test that refuses it.
+    #[test]
+    fn the_api_routes_the_store_button_resolves_with_are_the_readers_own_urls() {
+        assert_eq!(
+            booru_api_paths("rule34", "https://rule34.xxx", "9000004").unwrap(),
+            (
+                "https://rule34.xxx/public/index.php?page=dapi&s=post&q=index&json=1&id=9000004"
+                    .to_string(),
+                "https://rule34.xxx".to_string(),
+            )
+        );
+        assert_eq!(
+            booru_api_paths("gelbooru", "https://gelbooru.com", "7")
+                .unwrap()
+                .0,
+            "https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&pid=7"
+        );
+        assert_eq!(
+            booru_api_paths("e621", "https://e621.net", "8").unwrap().0,
+            "https://e621.net/posts/8.json"
+        );
+        assert!(booru_api_paths("danbooru", "https://danbooru.donmai.us", "9").is_none());
+        assert!(
+            booru_api_wired("rule34") && booru_api_wired("gelbooru") && booru_api_wired("e621")
+        );
+        for unwired in [
+            "danbooru",
+            "safebooru",
+            "yande",
+            "konachan",
+            "rule34hentai",
+            "realbooru",
+            "hypnohub",
+            "allthefallen",
+            "ehentai",
+            "exhentai",
+            "f95",
+        ] {
+            assert!(
+                !booru_api_wired(unwired),
+                "{unwired} must not gain an api route by accident"
+            );
+        }
+    }
+
     /// #73's booru finding, offline, where the decision actually lives. A
     /// danbooru-family post json names **one** file, and `post_from_json` decides what
-    /// becomes of it by sniffing the bytes it fetched (`ingest.rs:725-734`): a picture
+    /// becomes of it by sniffing the bytes it fetched (`ingest.rs:761-771`): a picture
     /// goes into `Meta.store_bytes`, and `apply_meta` → `media::put_full_image`
-    /// (`ingest.rs:2529`) puts it in the vault in that same pass. A video gets a note and
+    /// (`ingest.rs:2607`) puts it in the vault in that same pass. A video gets a note and
     /// nothing else (`ingest.rs:563-568`).
     ///
-    /// Why this half sits offline while the rest of #73 runs on a loopback host: the api
-    /// read itself is not reachable from a fixture. `booru_dapi` builds an **https** url
-    /// (`ingest.rs:689-691`) and the app's `proxy_url` fixture is a plain HTTP proxy, so
-    /// an `https` target becomes a `CONNECT` tunnel no loopback route in this crate
-    /// answers — measured by
-    /// `bulkstore::tests::a_booru_post_pages_refetch_cannot_reach_its_metadata_api_so_the_page_refusal_is_all_the_user_ever_gets`.
-    /// So the two answers the store button gives **after** a re-fetch are pinned here,
-    /// with the same two writes `reenrich_item` makes in its own order (`apply_meta` at
-    /// `ingest.rs:2700`, `remember_candidates` at `ingest.rs:2719`) and the real
-    /// `bulkstore::classify_item`:
+    /// Why this half sits offline while #81's resolution runs on a loopback host: the
+    /// **production** api read is not reachable from a fixture. `booru_api_paths` builds
+    /// its url on the site's real `https` origin and the app's `proxy_url` fixture is a
+    /// plain HTTP proxy, so an `https` target becomes a `CONNECT` tunnel no loopback
+    /// route answers — measured by
+    /// `bulkstore::tests::a_booru_post_page_press_asks_the_metadata_api_and_refuses_with_what_it_answers`.
+    /// Only the test seam (`Inner::booru_api_base`, never set in production) points the
+    /// read at a servable origin, and the resolution cases live there. What stays pinned
+    /// here is the re-fetch lane's own answer, with the same two writes `reenrich_item`
+    /// makes in its own order (`apply_meta` at `ingest.rs:2778`, `remember_candidates`
+    /// at `ingest.rs:2797`) and the real `bulkstore::classify_item`:
     ///
     /// * the post whose file is a picture ends **`already`** — a second press has nothing
     ///   left to do, and no candidate row behind it, because the file is in the vault;
-    /// * the post whose file is a video ends **`page`**, exactly as it did before the
-    ///   re-fetch: no media row, no candidate row, and the file's own url recorded
-    ///   nowhere, so no press can ever reach it. That is the capability gap, in two
-    ///   assertions.
+    /// * the post whose file is a video still leaves no media row, no candidate row and
+    ///   no file link behind the re-fetch — but since #81 it no longer ends as a
+    ///   refusal: the store button answers `PostPage` and resolves it through the api.
+    ///   The gap this case measured is closed; what keeps the api read the only door is
+    ///   that `post_from_json` records a video post's bytes nowhere.
     #[test]
-    fn a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_page() {
+    fn a_posts_own_file_is_judged_by_its_bytes_a_picture_ends_already_and_a_video_ends_as_a_lead() {
         let (core, tmp) = crate::scratch_core("post-bytes", true);
         // A post's file, as the api's `file_url` reaches this code: bytes, and the tags
         // beside them (`ingest.rs:714-723`). No `Meta.images` — a post names one file,
@@ -4787,9 +4917,14 @@ mod tests {
         );
         assert!(crate::bulkstore::vaulted(conn, "post-pic"));
         let (_t, d) = crate::bulkstore::classify_item(conn, "post-vid");
-        assert!(
-            matches!(&d, crate::bulkstore::Decision::Refused { code, .. } if *code == "page"),
-            "and the video post is refused `page` again, forever: {d:?}"
+        assert_eq!(
+            d,
+            crate::bulkstore::Decision::PostPage {
+                site: "rule34".into(),
+                remote_id: "9000009".into(),
+            },
+            "#81: the video post is now a lead the store button resolves with one api \
+             read, not a `page` refusal forever"
         );
         assert!(!crate::bulkstore::vaulted(conn, "post-vid"));
         drop(inner);

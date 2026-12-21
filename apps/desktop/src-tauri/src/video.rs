@@ -155,8 +155,22 @@ pub async fn store_video(
         };
         video_source(&d.sources).ok_or("this item has no video source to store")?
     };
+    store_video_url(state, item_id, job, &site, &url).await
+}
 
-    let report = if let Some(path) = local_path(&url) {
+/// The same store with the url handed in (#81): the batch run resolves a post
+/// page's file url through the site's metadata api, and that url is not a source
+/// row yet when the examination decided the item. Everything after the url is
+/// known lives here, so the source-derived door and the resolved door cannot
+/// drift — `store_video` is this function behind a source lookup.
+pub(crate) async fn store_video_url(
+    state: &Core,
+    item_id: &str,
+    job: &JobHandle,
+    site: &str,
+    url: &str,
+) -> Result<VideoStoreReport, String> {
+    let report = if let Some(path) = local_path(url) {
         job.set_progress(0, 2, &path.display().to_string());
         let size = std::fs::metadata(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?
@@ -176,12 +190,12 @@ pub async fn store_video(
             let inner = state.inner.lock().unwrap();
             match inner.opened.as_ref() {
                 Some(o) => {
-                    goon_core::db::site_rate_ms(&o.conn, &site, ingest::default_rate_ms(&site))
+                    goon_core::db::site_rate_ms(&o.conn, site, ingest::default_rate_ms(site))
                 }
                 None => return Err("vault vanished mid-store".into()),
             }
         };
-        if !state.queue.reserve(&site, rate, || job.cancelled()).await {
+        if !state.queue.reserve(site, rate, || job.cancelled()).await {
             return Err("stopped".into());
         }
         // #50: this is file bytes from a content host, so the CDN sees an
@@ -190,8 +204,8 @@ pub async fn store_video(
         // from the app's site key — that is what got us the hotlink CAPTCHA.
         let client = crate::http::file_client_for(state, 600)?;
         let resp = client
-            .get(&url)
-            .header(reqwest::header::REFERER, referer_for(&url))
+            .get(url)
+            .header(reqwest::header::REFERER, referer_for(url))
             .send()
             .await
             .map_err(|e| match crate::http::timeout_note(&e) {
@@ -211,7 +225,7 @@ pub async fn store_video(
             // A file host that means "no" usually says so with an HTML page
             // (CAPTCHA, hotlink warning, login wall). Say which host answered,
             // and from where, instead of a bare status the user cannot act on.
-            let hop = if redirect_hop(&url, &final_url) {
+            let hop = if redirect_hop(url, &final_url) {
                 format!(
                     " The host redirected the request to {} and that answered {}.",
                     url_host(&final_url).unwrap_or_else(|| "?".into()),
@@ -222,7 +236,7 @@ pub async fn store_video(
             };
             return Err(format!(
                 "{} refused the download (http {}).{hop} Nothing was stored.",
-                url_host(&url).unwrap_or_else(|| "the host".into()),
+                url_host(url).unwrap_or_else(|| "the host".into()),
                 resp.status()
             ));
         }
@@ -235,7 +249,7 @@ pub async fn store_video(
                  or report the link so the ingestor can be taught.",
                 url_host(&final_url).unwrap_or_else(|| "the host".into()),
                 ct.unwrap_or_else(|| "?".into()),
-                if redirect_hop(&url, &final_url) {
+                if redirect_hop(url, &final_url) {
                     "a redirect hop"
                 } else {
                     "the same url"
@@ -273,7 +287,7 @@ pub async fn store_video(
             bytes.extend_from_slice(&chunk);
             job.set_progress(0, 2, &format!("{} MB", bytes.len() / (1024 * 1024) + 1));
         }
-        finish_store(state, item_id, &bytes, &url, job)?
+        finish_store(state, item_id, &bytes, url, job)?
     };
     Ok(report)
 }

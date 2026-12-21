@@ -51,6 +51,13 @@ struct OpenedVault {
 struct Inner {
     vault_root: Option<PathBuf>,
     opened: Option<OpenedVault>,
+    /// #81 test seam for the booru metadata api origin. Every real run leaves
+    /// this `None`, which keeps the api on `https://` (`ingest::booru_api_origin`
+    /// is the only source of a production origin). Only tests set it: a plain
+    /// HTTP fixture origin is the one shape the loopback `proxy_url` server can
+    /// answer, and nothing in production ever writes a value here — the
+    /// `set_proxy` door and every vault setting stay out of this field.
+    booru_api_base: Option<String>,
     /// Bumped whenever decrypted vault material stops being valid (lock, nuke) or
     /// a *different* vault gets attached, and reported by `app_status`. The
     /// frontend caches decrypted media in RAM while unlocked (#44); this counter
@@ -2987,6 +2994,7 @@ pub fn run() {
         inner: Arc::new(Mutex::new(Inner {
             vault_root,
             opened: None,
+            booru_api_base: None,
             vault_gen: AtomicU64::new(0),
         })),
         jobs: Arc::new(Jobs::default()),
