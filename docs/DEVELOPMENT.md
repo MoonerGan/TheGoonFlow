@@ -522,15 +522,26 @@ tools/
 - **The query box on the wire** (stage S4) is three commands and two new arguments:
   `search_items(view, query, limit, after, with_count)` → `SearchPage`,
   `search_item_ids(view, query)` → `Vec<String>`, and
-  `filter_suggest(view, text, limit)` → `Vec<Suggestion>`, all in `lib.rs` behind
-  `planned_query(view, text)`, which is deliberately the **only** place a command
-  may turn a view word and box text into a plan. They are the only grid reads now: the
+  `filter_suggest(view, text, limit)` → `SuggestAnswer { rows, typing }`, all in `lib.rs`
+  behind `planned_query(view, text)`, which is deliberately the **only** place a command
+  may turn a view word and box text into a plan. `typing` is whether the box is holding a
+  token being typed, and it is what lets the answer say *nothing starts with X* instead of
+  going silent (#95): a row list cannot tell "no candidates" from "not asked". They are the
+  only grid reads now: the
   media view came onto them in stage S5 and the games view in S6, each in the commit
   that deleted the read path it replaced (plan §5: one wire shape, no legacy branch).
   There is deliberately **no** stage-count or facet-count command beside them: those
   numbers live inside `filter_suggest`'s rows, counted over the query minus the token
   being typed (invariant 37), because a second wire carrying the same numbers is a
   badge above a filtered grid under another name.
+
+  One keystroke of the tag read considers at most `SUGGEST_FAMILY_CAP` (**200**) fold
+  families, taken in fold order. That number is measured, not taste: a prefix half the
+  fixture's tag pool shares, typed on a base that already holds 64 092 items, cost a
+  **p50 of 497 s** for one keystroke uncapped, against 4 912 ms for the whole-pool read
+  this replaced (TESTING item 62). The cap bounds which families get ranked, never the
+  count printed beside one, and `docs/USER-GUIDE.md` says out loud that a very broad
+  prefix completes only part of the vocabulary.
 
   `with_count` defaults to `true`, and `false` answers with `total: null` instead of a
   number. That is a measured split, not a taste: the count is a second statement over
@@ -1625,6 +1636,7 @@ Frontend (Svelte 5 — there is no JS test runner in this repo):
 ```powershell
 Set-Location apps\desktop
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\view-zoom-check.js  # viewer zoom arithmetic
+& "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\query-suggest-check.js  # query box completion arithmetic
 & "$env:ProgramFiles\nodejs\npm.cmd" run build                        # vite: types + bundle
 & "$env:ProgramFiles\nodejs\npm.cmd" exec --yes svelte-check -- --threshold warning
 ```

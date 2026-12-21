@@ -407,8 +407,13 @@ proxy if you set one).
   searches titles and circles; `source:` is provenance (`source:dlsite`,
   `source:local`); `status:` is a pipeline stage (games); `has:thumb`, `has:tags`,
   `stored:disk`, `stored:local-only`, `size>` and `length>` ask the facts the app
-  has already read. Any term can be negated with `-`. Autocomplete offers the
-  grammar and what each term answers on top of what is typed; the typed terms show
+  has already read. Any term can be negated with `-`. The list under the box completes
+  what you are typing: any word that starts with it, wearing the number pressing Enter
+  would print, or the field it is naming (`sub` → `sub:`) so the value keeps typing in
+  the same word; arrows walk it, Enter takes it, Escape closes it. A prefix that
+  thousands of words share completes only the first words it looked at, so on a big
+  library a common word can be missing from the list — every number it does print is
+  the number Enter gives. The typed terms show
   as chips under the box with one *clear*, and the line under them counts the whole
   match set, not the rows on screen. The query is this session only: it is never
   written to disk. The queues that were sidebar buttons are typed now — **Local

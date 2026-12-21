@@ -12,7 +12,10 @@ file name — `batch_title` gives a **one-file** batch the file's stem, and the 
 name only when several files arrive together. Distinct titles are what let `sort:title`
 tell three rows apart. Two are tagged `big_breasts`, one of those also `anal` with site
 `ehentai`, plus 900 stub video paths so the library is 903 rows and the view's 300-row
-page has two more pages behind it. The exe is the tree's own debug build;
+page has two more pages behind it. Three more words go on single rows for the
+autocomplete cases (#95): `sub:tag`, a colon this vault spells and no keyword owns,
+and `lactation` and `paizuri`, two words one row each carries — the shape that used to
+answer nothing. All three are probe words. The exe is the tree's own debug build;
 `app_status.vaultRoot` is re-checked against the throwaway path before any query is typed.
 
 The games fixtures are imported beside the paging ones rather than at the games cases,
@@ -41,6 +44,8 @@ Those are in the console output; they cannot be compared across machines.
 - chips: `big_breasts`
 - autocomplete rows:
   - `big_breasts 2`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `big_breasts: 2 of 3 items -> row probe`
 - paging: `That is all of it` (disabled)
@@ -61,6 +66,8 @@ Those are in the console output; they cannot be compared across machines.
 - chips: `big_breasts`
 - autocomplete rows:
   - `big_breasts 2`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `big_breasts: 2 of 3 items -> row probe`
 - paging: `That is all of it` (disabled)
@@ -80,6 +87,9 @@ Those are in the console output; they cannot be compared across machines.
 - count line: `… matches · 3 in the library`
 - chips: `type:banana`
 - inline error: ``type:banana` is not a type - it is what GoonFlow read from the bytes, so the words are type:video, type:image (a still picture) and type:gif (anything the container says animates)`
+- no-match line: `nothing starts with type:banana`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -95,6 +105,9 @@ Those are in the console output; they cannot be compared across machines.
 - box: `ext:gif ext:mp4`
 - count line: `… matches · 3 in the library`
 - chips: `ext:gif`, `ext:mp4`
+- no-match line: `nothing starts with ext:mp4`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -114,6 +127,8 @@ Those are in the console output; they cannot be compared across machines.
 - autocomplete rows:
   - `has:thumb`
   - `has:tags`
+- candidate panel: 2 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -124,13 +139,428 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 6. chip click
+## 6. prefix `ta`
+
+- box: `ta`
+- count line: `… matches · 3 in the library`
+- chips: `ta`
+- autocomplete rows:
+  - `tag:`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `ta: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "ta". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 7. prefix `sub`
+
+- box: `sub`
+- count line: `… matches · 3 in the library`
+- chips: `sub`
+- autocomplete rows:
+  - `sub:`
+  - `sub:tag 1`
+- candidate panel: 2 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `sub: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "sub". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 8. prefix `sub:ta`
+
+- box: `sub:ta`
+- count line: `… matches · 3 in the library`
+- chips: `sub:ta`
+- autocomplete rows:
+  - `sub:tag 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `sub:ta: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "sub:ta". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 9. prefix `-ta`
+
+- box: `-ta`
+- count line: `… matches · 3 in the library`
+- chips: `-ta`
+- autocomplete rows:
+  - `-tag:`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `-ta: 0 of 3 items -> row probe`
+- paging: `That is all of it` (disabled)
+- paging hint: `showing 3 (press Enter for the total)`
+- facts row: absent
+- tiles on screen: 3
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 10. prefix `-sub`
+
+- box: `-sub`
+- count line: `… matches · 3 in the library`
+- chips: `-sub`
+- autocomplete rows:
+  - `-sub:`
+  - `-sub:tag 1`
+- candidate panel: 2 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `-sub: 0 of 3 items -> row probe`
+- paging: `That is all of it` (disabled)
+- paging hint: `showing 3 (press Enter for the total)`
+- facts row: absent
+- tiles on screen: 3
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 11. prefix `-sub:ta`
+
+- box: `-sub:ta`
+- count line: `… matches · 3 in the library`
+- chips: `-sub:ta`
+- autocomplete rows:
+  - `-sub:tag 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `-sub:ta: 0 of 3 items -> row probe`
+- paging: `That is all of it` (disabled)
+- paging hint: `showing 3 (press Enter for the total)`
+- facts row: absent
+- tiles on screen: 3
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 12. prefix `lac`
+
+- box: `lac`
+- count line: `… matches · 3 in the library`
+- chips: `lac`
+- autocomplete rows:
+  - `lactation 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `lac: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "lac". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 13. prefix `pai`
+
+- box: `pai`
+- count line: `… matches · 3 in the library`
+- chips: `pai`
+- autocomplete rows:
+  - `paizuri 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `pai: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "pai". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 14. prefix `paizuri`
+
+- box: `paizuri`
+- count line: `… matches · 3 in the library`
+- chips: `paizuri`
+- autocomplete rows:
+  - `paizuri 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `paizuri: 1 of 3 items -> row probe`
+- paging: `That is all of it` (disabled)
+- paging hint: `showing 1 (press Enter for the total)`
+- facts row: absent
+- tiles on screen: 1
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 15. one keystroke down the list
+
+- box: `sub`
+- count line: `… matches · 3 in the library`
+- chips: `sub`
+- autocomplete rows:
+  - `sub:`
+  - `sub:tag 1`
+- candidate panel: 2 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = `sub:`
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `sub: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "sub". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 16. a field word leaves the token open
+
+- box: `sub:`
+- count line: `… matches · 3 in the library`
+- chips: `sub:`
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `sub:: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "sub:". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 17. down onto the counted word
+
+- box: `sub:ta`
+- count line: `… matches · 3 in the library`
+- chips: `sub:ta`
+- autocomplete rows:
+  - `sub:tag 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = `sub:tag 1`
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `sub:ta: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "sub:ta". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 18. Enter runs the search the row promised
+
+- box: `sub:tag `
+- count line: `… matches · 3 in the library`
+- chips: `sub:tag`
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `sub:tag: 1 of 3 items -> row probe`
+- paging: `That is all of it` (disabled)
+- paging hint: `showing 1 (press Enter for the total)`
+- facts row: absent
+- tiles on screen: 1
+- empty state: none
+- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 19. the ends of the list are reachable
+
+- box: `sub`
+- count line: `… matches · 3 in the library`
+- chips: `sub`
+- autocomplete rows:
+  - `sub:`
+  - `sub:tag 1`
+- candidate panel: 2 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = `sub:tag 1`
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `sub: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "sub". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 20. a real mouse press on a candidate row
+
+- box: `paizuri `
+- count line: `… matches · 3 in the library`
+- chips: `paizuri`
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `paizuri: 1 of 3 items -> row probe`
+- paging: `That is all of it` (disabled)
+- paging hint: `showing 1 (press Enter for the total)`
+- facts row: absent
+- tiles on screen: 1
+- empty state: none
+- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 21. the same press, on nothing that cancels it
+
+- box: `paiz`
+- count line: `… matches · 3 in the library`
+- chips: `paiz`
+- focus held by the box: false
+- diagnostic: `how this query ran`
+  - `paiz: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "paiz". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 22. a prefix with nothing behind it
+
+- box: `zzzq`
+- count line: `… matches · 3 in the library`
+- chips: `zzzq`
+- no-match line: `nothing starts with zzzq`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `zzzq: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "zzzq". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 23. Escape closes the answer
+
+- box: `zzzq`
+- count line: `… matches · 3 in the library`
+- chips: `zzzq`
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `zzzq: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "zzzq". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 24. typing brings the answer back
+
+- box: `zzzqq`
+- count line: `… matches · 3 in the library`
+- chips: `zzzqq`
+- no-match line: `nothing starts with zzzqq`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `zzzqq: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "zzzqq". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 25. the panel floats, the chips stay
+
+- box: `big`
+- count line: `… matches · 3 in the library`
+- chips: `big`
+- autocomplete rows:
+  - `big_breasts 2`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `big: 0 of 3 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "big". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 26. chip click
 
 - box: `-anal`
 - count line: `… matches · 3 in the library`
 - chips: `-anal`
 - autocomplete rows:
   - `-anal 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `-anal: 1 of 3 items -> row probe`
 - paging: `That is all of it` (disabled)
@@ -144,13 +574,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 7. the surviving term, committed
+## 27. the surviving term, committed
 
 - box: `-anal`
 - count line: `2 matches · 3 in the library`
 - chips: `-anal`
 - autocomplete rows:
   - `-anal 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `-anal: 1 of 3 items -> row probe`
 - paging: `That is all of it` (disabled)
@@ -164,13 +596,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 8. the queue that used to be a preset
+## 28. the queue that used to be a preset
 
 - box: `-has:tags`
 - count line: `0 matches · 3 in the library`
 - chips: `-has:tags`
 - autocomplete rows:
   - `-has:tags`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -181,11 +615,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 9. a fact the writers already read
+## 29. a fact the writers already read
 
 - box: `length>30s`
 - count line: `0 matches · 3 in the library`
 - chips: `length>30s`
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -196,11 +631,14 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 10. parses, matches nothing
+## 30. parses, matches nothing
 
 - box: `source:ehentai`
 - count line: `0 matches · 3 in the library`
 - chips: `source:ehentai`
+- no-match line: `nothing starts with source:ehentai`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -211,11 +649,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 11. page 1 of a result that does not fit
+## 31. page 1 of a result that does not fit
 
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
+- focus held by the box: true
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
@@ -227,11 +666,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 12. page 2, by cursor
+## 32. page 2, by cursor
 
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
+- focus held by the box: true
 - paging: `Load more` (enabled), `Back to start` (enabled)
 - paging hint: `showing 600 of 903`
 - facts row: absent
@@ -243,11 +683,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 13. a third page, with three rows still behind it
+## 33. a third page, with three rows still behind it
 
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
+- focus held by the box: true
 - paging: `Load more` (enabled), `Back to start` (enabled)
 - paging hint: `showing 900 of 903`
 - facts row: absent
@@ -259,11 +700,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 14. the last page is short, and then it is over
+## 34. the last page is short, and then it is over
 
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
+- focus held by the box: true
 - paging: `That is all of it` (disabled), `Back to start` (enabled)
 - paging hint: `showing 903 of 903`
 - facts row: absent
@@ -275,11 +717,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 15. back to the first page
+## 35. back to the first page
 
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
+- focus held by the box: true
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
@@ -291,13 +734,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 16. sort:title orders the grid and selects nothing
+## 36. sort:title orders the grid and selects nothing
 
 - box: `sort:title`
 - count line: `903 matches · 903 in the library`
 - chips: `sort:title`
 - autocomplete rows:
   - `sort:title`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
@@ -309,13 +754,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 17. page 2 continues the order it was reading
+## 37. page 2 continues the order it was reading
 
 - box: `sort:title`
 - count line: `903 matches · 903 in the library`
 - chips: `sort:title`
 - autocomplete rows:
   - `sort:title`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `Load more` (enabled), `Back to start` (enabled)
 - paging hint: `showing 600 of 903`
 - facts row: absent
@@ -327,23 +774,26 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 18. a new order starts at page 1
+## 38. a new order starts at page 1
 
 - box: `sort:title:desc`
 - count line: `903 matches · 903 in the library`
 - chips: `sort:title:desc`
+- no-match line: `nothing starts with sort:title:desc`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
 - tiles on screen: 300
 - empty state: none
-- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
 - sidebar dupes control: `Possible dupes`
 - sidebar sections: `Query`, `Queues`, `Vault`
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 19. sort: autocompletes its fields
+## 39. sort: autocompletes its fields
 
 - box: `sort:`
 - count line: `… matches · 903 in the library`
@@ -358,6 +808,8 @@ Those are in the console output; they cannot be compared across machines.
   - `sort:length`
   - `sort:width`
   - `sort:source`
+- candidate panel: 8 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -368,12 +820,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 20. sort:tile is refused, not ignored
+## 40. sort:tile is refused, not ignored
 
 - box: `sort:tile`
 - count line: `… matches · 903 in the library`
 - chips: `sort:tile`
 - inline error: ``sort:tile` is not something the grid can order by - the words are sort:title sort:circle sort:added sort:updated sort:size sort:length sort:width sort:source`
+- no-match line: `nothing starts with sort:tile`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -384,12 +839,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 21. sort:status is refused on the media grid
+## 41. sort:status is refused on the media grid
 
 - box: `sort:status`
 - count line: `… matches · 903 in the library`
 - chips: `sort:status`
 - inline error: ``status:` is a Games word, so this view cannot order by it - the fields here are sort:title sort:circle sort:added sort:updated sort:size sort:length sort:width sort:source`
+- no-match line: `nothing starts with sort:status`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -400,11 +858,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 22. the box is empty again
+## 42. the box is empty again
 
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
+- focus held by the box: true
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
@@ -416,13 +875,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 23. a site term, positively
+## 43. a site term, positively
 
 - box: `source:local`
 - count line: `900 matches · 903 in the library`
 - chips: `source:local`
 - autocomplete rows:
   - `source:local 900`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 900`
 - facts row: absent
@@ -434,13 +895,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 24. the same term negated
+## 44. the same term negated
 
 - box: `-source:local`
 - count line: `3 matches · 903 in the library`
 - chips: `-source:local`
 - autocomplete rows:
   - `-source:local 900`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 3 of 3`
 - facts row: absent
@@ -452,11 +915,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 25. rows nobody has read
+## 45. rows nobody has read
 
 - box: `length>30s`
 - count line: `not measured yet · 903 in the library`
 - chips: `length>30s`
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: present
@@ -470,11 +934,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 26. the games grid asks the same question
+## 46. the games grid asks the same question
 
 - box: `size>100mb`
 - count line: `not measured yet · 3 in the library`
 - chips: `size>100mb`
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: present
@@ -488,11 +953,52 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 27. the click, and what the run showed
+## 47. the games box answers its own prefix
+
+- box: `pro`
+- count line: `… matches · 3 in the library`
+- chips: `pro`
+- autocomplete rows:
+  - `probe-tag 2`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `pro: 0 of 906 items -> semi-join`
+- paging: none
+- paging hint: none
+- facts row: absent
+- tiles on screen: 0
+- empty state: `Nothing matches "pro". clear the box`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 48. the games box completes and re-runs
+
+- box: `probe-tag `
+- count line: `… matches · 3 in the library`
+- chips: `probe-tag`
+- focus held by the box: true
+- diagnostic: `how this query ran`
+  - `probe-tag: 2 of 906 items -> semi-join`
+- paging: `That is all of it` (disabled)
+- paging hint: `showing 2 (press Enter for the total)`
+- facts row: absent
+- tiles on screen: 2
+- empty state: none
+- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 49. the facts card comes back with the fact query
 
 - box: `size>100mb`
 - count line: `not measured yet · 3 in the library`
 - chips: `size>100mb`
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: present
@@ -506,12 +1012,32 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 28. a finished job answers as a toast, not as a row
+## 50. the click, and what the run showed
+
+- box: `size>100mb`
+- count line: `not measured yet · 3 in the library`
+- chips: `size>100mb`
+- focus held by the box: true
+- paging: none
+- paging hint: none
+- facts row: present
+- facts button: `Measure my files` (enabled)
+  - title: `one stoppable job: the vault's own files, the first bytes of each file on disk, a range request per link`
+- facts note: `this query asks for file facts this vault has not read`
+- tiles on screen: 0
+- empty state: `Not measured yet. this query asks for file facts this vault has not read Measure my files`
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Match`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 51. a finished job answers as a toast, not as a row
 
 - box: `size>100mb`
 - count line: `0 matches · 3 in the library`
 - chips: `size>100mb`
 - toasts: `measuring: done` [info, clickable]
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -522,7 +1048,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 29. a toast opens its detail
+## 52. a toast opens its detail
 
 - box: `size>100mb`
 - count line: `0 matches · 3 in the library`
@@ -530,6 +1056,7 @@ Those are in the console output; they cannot be compared across machines.
 - toast modal: `measuring: done`
   - `N stored, N on disk, N links measured — refused: N folder, N no container — extension tags: N named by url, N by mime, N by path, N nothing to ask — N s — N stored, N disk, N links, N tags`
   - actions: `Dismiss`, `Close`
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -540,11 +1067,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 30. the detail closes, and nothing is left behind
+## 53. the detail closes, and nothing is left behind
 
 - box: `size>100mb`
 - count line: `0 matches · 3 in the library`
 - chips: `size>100mb`
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -555,11 +1083,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 31. measured, so the zero is an answer
+## 54. measured, so the zero is an answer
 
 - box: `length>30s`
 - count line: `0 matches · 903 in the library`
 - chips: `length>30s`
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -570,11 +1099,14 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 32. a folder is not a file, so it carries no extension
+## 55. a folder is not a file, so it carries no extension
 
 - box: `-ext:gif`
 - count line: `0 matches · 3 in the library`
 - chips: `-ext:gif`
+- no-match line: `nothing starts with -ext:gif`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -585,11 +1117,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 33. sizes the disk pass read
+## 56. sizes the disk pass read
 
 - box: `size<10`
 - count line: `900 matches · 903 in the library`
 - chips: `size<10`
+- focus held by the box: true
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 900`
 - facts row: absent
@@ -601,11 +1134,14 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 34. an extension nothing here is called
+## 57. an extension nothing here is called
 
 - box: `ext:gif`
 - count line: `0 matches · 903 in the library`
 - chips: `ext:gif`
+- no-match line: `nothing starts with ext:gif`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -616,45 +1152,14 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 35. the same extension negated
+## 58. the same extension negated
 
 - box: `-ext:gif`
 - count line: `903 matches · 903 in the library`
 - chips: `-ext:gif`
-- paging: `Load more` (enabled)
-- paging hint: `showing 300 of 903`
-- facts row: absent
-- tiles on screen: 300
-- empty state: none
-- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
-- sidebar dupes control: `Possible dupes`
-- sidebar sections: `Query`, `Queues`, `Vault`
-- vault line: `<scratch>\vault`
-- case: OK
-
-## 36. a claimed run answers once, in the stack
-
-- box: `-ext:gif`
-- count line: `903 matches · 903 in the library`
-- chips: `-ext:gif`
-- paging: `Load more` (enabled)
-- paging hint: `showing 300 of 903`
-- facts row: absent
-- tiles on screen: 300
-- empty state: none
-- query block: sidebar owns box = true, suggest = false, chips = true, count = true; sidebar left of grid = true
-- sidebar dupes control: `Possible dupes`
-- sidebar sections: `Query`, `Queues`, `Vault`
-- vault line: `<scratch>\vault`
-- case: OK
-
-## 37. an order over a fact nobody measured
-
-- box: `sort:length`
-- count line: `903 matches · 903 in the library`
-- chips: `sort:length`
-- autocomplete rows:
-  - `sort:length`
+- no-match line: `nothing starts with -ext:gif`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `Load more` (enabled)
 - paging hint: `showing 300 of 903`
 - facts row: absent
@@ -666,13 +1171,54 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 38. a tied order still pages by its keys
+## 59. a claimed run answers once, in the stack
+
+- box: `-ext:gif`
+- count line: `903 matches · 903 in the library`
+- chips: `-ext:gif`
+- no-match line: `nothing starts with -ext:gif`
+- candidate panel: 0 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 903`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 60. an order over a fact nobody measured
 
 - box: `sort:length`
 - count line: `903 matches · 903 in the library`
 - chips: `sort:length`
 - autocomplete rows:
   - `sort:length`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
+- paging: `Load more` (enabled)
+- paging hint: `showing 300 of 903`
+- facts row: absent
+- tiles on screen: 300
+- empty state: none
+- query block: sidebar owns box = true, suggest = true, chips = true, count = true; sidebar left of grid = true
+- sidebar dupes control: `Possible dupes`
+- sidebar sections: `Query`, `Queues`, `Vault`
+- vault line: `<scratch>\vault`
+- case: OK
+
+## 61. a tied order still pages by its keys
+
+- box: `sort:length`
+- count line: `903 matches · 903 in the library`
+- chips: `sort:length`
+- autocomplete rows:
+  - `sort:length`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `Load more` (enabled), `Back to start` (enabled)
 - paging hint: `showing 600 of 903`
 - facts row: absent
@@ -684,11 +1230,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 39. the dupes panel
+## 62. the dupes panel
 
 - box: none
 - count line: `903 matches · 903 in the library`
 - chips: none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -700,11 +1247,12 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 40. the games grid opens on the whole library
+## 63. the games grid opens on the whole library
 
 - box: none
 - count line: `3 matches · 3 in the library`
 - chips: none
+- focus held by the box: false
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 3 of 3`
 - facts row: absent
@@ -716,13 +1264,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 41. status: selects the stage and the count follows it
+## 64. status: selects the stage and the count follows it
 
 - box: `status:wishlist`
 - count line: `1 match · 3 in the library`
 - chips: `status:wishlist`
 - autocomplete rows:
   - `status:wishlist 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 1 of 1`
 - facts row: absent
@@ -734,7 +1284,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 42. two stages ANDed is named, not rendered as a search
+## 65. two stages ANDed is named, not rendered as a search
 
 - box: `status:played status:wishlist`
 - count line: `0 matches · 3 in the library`
@@ -742,6 +1292,8 @@ Those are in the console output; they cannot be compared across machines.
 - conflict: `status:played status:wishlist cannot both be true — one status value per item`
 - autocomplete rows:
   - `status:wishlist 0`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -752,13 +1304,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 43. a stage with nothing on it
+## 66. a stage with nothing on it
 
 - box: `status:tracking`
 - count line: `0 matches · 3 in the library`
 - chips: `status:tracking`
 - autocomplete rows:
   - `status:tracking 0`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -769,13 +1323,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 44. the games grid orders by pipeline stage
+## 67. the games grid orders by pipeline stage
 
 - box: `sort:status`
 - count line: `3 matches · 3 in the library`
 - chips: `sort:status`
 - autocomplete rows:
   - `sort:status`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 3 of 3`
 - facts row: absent
@@ -787,7 +1343,7 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 45. the five stages, with their counts
+## 68. the five stages, with their counts
 
 - box: `status:`
 - count line: `… matches · 3 in the library`
@@ -799,6 +1355,8 @@ Those are in the console output; they cannot be compared across machines.
   - `status:wishlist 1`
   - `status:downloaded 1`
   - `status:played 1`
+- candidate panel: 5 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: none
 - paging hint: none
 - facts row: absent
@@ -809,13 +1367,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 46. the queue that used to be a preset, on the games grid
+## 69. the queue that used to be a preset, on the games grid
 
 - box: `-has:tags`
 - count line: `1 match · 3 in the library`
 - chips: `-has:tags`
 - autocomplete rows:
   - `-has:tags`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - paging: `That is all of it` (disabled)
 - paging hint: `showing 1 of 1`
 - facts row: absent
@@ -827,13 +1387,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 47. a bare word is a tag on this view too
+## 70. a bare word is a tag on this view too
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
 - chips: `probe-tag`
 - autocomplete rows:
   - `probe-tag 2`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
@@ -847,13 +1409,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 48. a stage and a tag together
+## 71. a stage and a tag together
 
 - box: `status:played probe-tag`
 - count line: `1 match · 3 in the library`
 - chips: `status:played`, `probe-tag`
 - autocomplete rows:
   - `probe-tag 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
@@ -867,13 +1431,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 49. a chip click edits the box, not a parallel state
+## 72. a chip click edits the box, not a parallel state
 
 - box: `probe-tag`
 - count line: `… matches · 3 in the library`
 - chips: `probe-tag`
 - autocomplete rows:
   - `probe-tag 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
@@ -887,13 +1453,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 50. the query the chip left behind, committed
+## 73. the query the chip left behind, committed
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
 - chips: `probe-tag`
 - autocomplete rows:
   - `probe-tag 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: `That is all of it` (disabled)
@@ -907,13 +1475,15 @@ Those are in the console output; they cannot be compared across machines.
 - vault line: `<scratch>\vault`
 - case: OK
 
-## 51. the games sidebar kept its own panels
+## 74. the games sidebar kept its own panels
 
 - box: `probe-tag`
 - count line: `2 matches · 3 in the library`
 - chips: `probe-tag`
 - autocomplete rows:
   - `probe-tag 1`
+- candidate panel: 1 row(s), hangs off the box = true, anchored = true, floating = true, inside the chip row = false, own surface = true (`rgb(14, 18, 24)` against the chip's `rgb(29, 34, 44)`), highlighted row = none
+- focus held by the box: true
 - diagnostic: `how this query ran`
   - `probe-tag: 2 of 906 items -> semi-join`
 - paging: none

@@ -22,6 +22,7 @@ cmd /c "cargo test -p goon-core audit -- --nocapture"        # the privacy guard
 node tools\plan-refs.js                                              # citation drift (#80): every path:line claim in a markdown file is opened and judged in four counted states - definition-in-range, name-in-range, FAILED, NOT MEASURED - exiting 0/1/4 like tools/check-report.ps1. Quote all four counts, never a verdict. Measured 2026-12-20 on the working tree (the #85-#91 UI round applied): docs/plan = 16 definition-in-range, 16 name-in-range, 113 FAILED, 209 NOT MEASURED (exit 1). The same run in a clean worktree of `origin/main` (`43e9538`) printed the same four counts, and the two FAILED lists differ in one place only - the *printed hint* of a citation that was already wrong, whose real definition moved (`keyword_of`, `query.rs:632` to `:636`). So nothing drifted into being wrong this round, and none of the 113 is this round's text: no file under `docs/plan` was edited. Naming the files your branch touched is the run a reviewer can act on. A bare :NNNN is not a citation to this tool: it names no file, so there is no claim it could check. Measured again after the #83/#74 doc round: **354 citations - 15 definition-in-range, 16 name-in-range, 114 FAILED, 209 NOT MEASURED** (exit 1). One FAILED above the 113 above, no FAILED citation names a file this round edited, and no file under `docs/plan` was edited; the extra citation is **not attributed**
 node tools\scratch-census.js                                          # #83: what test scratch is still in %TEMP% (entries, bytes, age, by family). A census, not a gate - exit 0 measured, 4 no temp folder. Measured 2026-12-20: 3 190 entries, 557.7 MiB, oldest 0.1 d
 node tools\codec-id.js <file>                                         # #74: the codec a container declares, read from its own header, never from the extension. Read-only; exit 0 answered / 1 unreadable / 4 no file named
+node tools\query-suggest-check.js                                    # #95: the query box's completion arithmetic — what a candidate replaces in the box, the field word that must not take a space, when a token is a word at all (a comparison is not), and the arrow keys that wrap. No vault, no window; quote the count it printed ("23 arithmetic cases OK")
 ```
 
 **The formatting gate is rustfmt over the files your change touched, not
@@ -126,7 +127,8 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\panic-hold-test.ps1` | holding 3 s escalates to the crypto-erase path |
 | `tools\panic-stale-test.ps1` | a stale erase marker from an old run does not fire (and the watcher really notices a fresh one) |
 | `tools\window-probe.ps1` | enumerates every window a running instance owns, with styles + pixel proof — how the 16×16 hand-off window was shown to paint nothing |
-| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: one sidebar query box that owns its suggestions, its chips and its count line (#85 #86), `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the *not measured yet* row for an unprobed fact, a finished run answering as one short toast line whose click holds its sentence (#88), the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, an order typed in the same box (`sort:title`, `sort:size:asc`, and `sort:status` where the view has stages) that *Load more* keeps walking in and that a changed order resets to page 1 (#90), and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), typing `-has:tags` where a preset used to be, chip clicks editing the box, and sidebars that are only *Query* / *Queues* / *Vault* and *Query* / *Queues* / *Match* / *Vault* (#85), so a rail or a preset that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
+| `tools\filter-ui-probe.js` | the #76 query box in a live session: it runs the **debug** exe of the tree it lives in (and refuses to start if that exe is older than any file under `apps\desktop\src` or `dist`, because the frontend is baked into the binary), against a throwaway vault it builds at `%TEMP%\goon-filter-probe`, and types real keystrokes into the real box through WebView2 DevTools, then reads the page back: one sidebar query box that owns its suggestions, its chips and its count line (#85 #86), `… matches` while typing and `N matches` after Enter, an inline parse error that survives as state, the *not measured yet* row for an unprobed fact, a finished run answering as one short toast line whose click holds its sentence (#88), the predicate shape each tag term got, *Load more* / *Back to start* across a real 300-row page boundary with no page numbers anywhere, an order typed in the same box (`sort:title`, `sort:size:asc`, and `sort:status` where the view has stages) that *Load more* keeps walking in and that a changed order resets to page 1 (#90), and the *Possible dupes* + *Vault* items plan §5 keeps. From stage S6 it drives the **games** grid in the same session and vault - three game folders through `import_game_folder`, moved onto three pipeline stages by `update_item` - and reads back `status:` selecting a stage, the five stages as candidate rows each wearing the count of the query already typed (`0` for an empty stage), typing `-has:tags` where a preset used to be, chip clicks editing the box, and sidebars that are only *Query* / *Queues* / *Vault* and *Query* / *Queues* / *Match* / *Vault* (#85), so a rail or a preset that came back would be caught (item 50). Its recorded states are compared against the tracked `docs\probes\filter-ui-probe.md`, so a rendering change nobody reviewed fails the run rather than becoming the new baseline. Since #95 it also types the prefixes the card names (`ta`, `sub`, `sub:ta`, `-ta`, `-sub`, `-sub:ta`, `lac`, `pai`, `paizuri`, and one nothing starts with) on **both** grids, presses a candidate through the browser's own input pipeline (`Input.dispatchMouseEvent`) rather than `Element.click()` and reads whether the box held focus through the press, whether the completed word re-runs the grid to the count the row promised, whether one arrow key highlights the first row and `Enter` on a field word leaves the token open, whether a dead prefix prints *nothing starts with X* while `Escape` prints nothing, and whether the candidate panel floats off the box's own bottom edge on a different surface while the chip row stays put. It stops GoonFlow **by image name**, so it first calls `tools\probe-guard.js` (#80 wrote that refusal inline here; #73 lifted it out) |
+| `tools\query-suggest-check.js` | #95, no vault and no window: the arithmetic of taking a candidate — the token under the caret is what gets replaced, a field word (`sub:`) completes **without** a trailing space so its value keeps typing in the same word, and up/down wrap at both ends of the list. It imports the file the component imports, so a rule that drifts out of the .ts file shows up here rather than in the page |
 | `tools\bulk-store-probe.js` | the #73 bulk *Store* (select mode) in a live session: a copy of the **debug** exe of the tree it lives in, at `%TEMP%\goon-bulk-store-probe` with its own throwaway vault, real DOM clicks on the button, and a loopback fixture host as the only source. Two cases: a two-row selection read **before / during / after a Stop** (the button's four states, the ledger row's `cancelled`/`finished`, and the window after the run's one-line answer has left the corner on its own while `list_jobs` still holds the cancelled-and-finished row — the case that cost the button for a session under the old rule), and a 4000-row selection whose files were never written, so the **examination** is measured mid-pass with a Stop pressed inside it and the fixture host's own request counter proving nothing was fetched. Compares its run against the tracked `docs\probes\bulk-store-probe.md` in the same three states as the row above (item 54) |
 | `tools\probe-guard.js` | not a probe: the **one copy** of the rule that a tool which stops GoonFlow by image name may only run when every GoonFlow on the box is its own. Any process whose path is not under the caller's scratch folder — or whose path cannot be read, **or whose reply does not carry the `PROBE-GUARD-OK` sentinel that proves the query ran** — makes the caller refuse and touch nothing; `killForeign` is set only by the operator typing `--kill-foreign`. `filter-ui-probe.js` and `bulk-store-probe.js` both call it, so the rule cannot drift into two versions, and a refusal exits `4` (*not measured*), not `1` (item 54) |
 | `tools\probe-guard-check.js` | the guard's own self-check, with no vault, no exe, no window and no network: the process query is stubbed so all four answers are forced — a list holding only the probe's own copy (no refusal), a foreign path (refusal naming pid and path), a query that **fails** (refusal, never a pass) and a reply without the `PROBE-GUARD-OK` sentinel (refusal, because an unknown list is not an empty one) — plus a proven-empty list (still no refusal) and the shared `EXIT_NOT_MEASURED = 4`. Exits 0 when the guard behaves and 1 when it does not (item 54) |
@@ -676,7 +678,12 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
       throwaway plaintext vault under `%TEMP%` (**100 000 items**, 10 tags each
       ≈ **1 000 000** `item_tags` rows, 20 000 distinct tags, half vaulted, 70 %
       of those probed, the rest deliberately un-probed so invariant 27 has rows
-      to hide) and prints p50/p95 for the two things stage S3 does. The grid call is
+      to hide) and prints p50/p95 for the two things stage S3 does.
+      `GOON_SCALE_SUGGEST_ONLY=1` runs one section only — the query-box keystroke read (#95,
+      item 62) — and that run prints its own *NOT MEASURED in this run* list naming the sections it
+      skipped, so a partial run can never be read as a full one. A section whose queries are
+      measured in minutes names its own run count on each line (`1 run` against `5 runs`) rather
+      than trading honesty for wall time. The grid call is
       `db::search_items`: a 300-row page **and** the paired `COUNT(*)`, which is the
       one call the desktop makes. `db::count_matches` is timed on its own as well, so
       the difference between the two columns is what the page alone costs — the
@@ -2794,40 +2801,167 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         that case measures the order, not the walk. The *Firefox* half of #66 and the
         **HEVC / VP8 / AV1** codec rows are unchanged from items 60 and 56.
 
+
+    62. **The query box answers what is typed, and a candidate completes inside the token** (#95).
+        Measured 2026-12-21. The card named three complaints and refused to name a cause, so the
+        first job was to measure one rather than guess it.
+        - **The cause of the silence is measured.** The suggester read the twelve most common tags
+          of the current result and filtered **those twelve rows in memory**, so the limit was
+          applied before the prefix. `crowded_tag_fixture` puts 17 tags on twenty items — fifteen
+          answer 20 each, so they fill any twelve-row pool, while `lactation` and `paizuri` answer 1
+          each: the old shape answers neither, the new one answers
+          both (`a_rare_tag_answers_its_prefix_though_it_ranks_below_the_pool`), and `sub`,
+          `sub:ta`, `-ta`, `-sub`, `-sub:ta` with the minus kept
+          (`the_six_prefixes_the_card_names_all_answer`).
+        - **The number beside a row is the number Enter prints** (invariant 27), so one read decides
+          the filter and the display word together — they cannot be decided apart. No colon typed:
+          filter the **fold family** (`t.fold IN (SELECT fold FROM tags WHERE fold LIKE ? OR name
+          LIKE ?)`), count every spelling it holds, print `MIN(t.fold)`, so `fem` completes to
+          `big_breasts` with the family's count — proved against `count_matches`, not asserted. A
+          colon typed: filter the **row** and print the spelling that term selects, so `female:big`
+          completes to `female:big_breasts` at its own count and `sub:t` to `sub:tag`, never to the
+          bare `tag`. Both arms always bind two `?` so one statement shape serves both.
+        - **A colon's number was measured wrong first, and the test said so.** `LIKE` answers
+          case-insensitively and the term's `=` does not, so one colon prefix reaches
+          `female:big_breasts` and `FEMALE:big_breasts` — two spellings, one fold — while the word
+          the box completes to selects one of them. Run against the code as it stood,
+          `a_colon_prefix_that_reaches_two_spellings_answers_two_numbers` failed: the row answered
+          `FEMALE:big_breasts` with **2** where that term answers **1**. The colon arm groups by the
+          spelling now, so the two spellings answer two rows with two honest counts, each proved
+          against `count_matches`.
+        - **A broad prefix on a dense base was measured, and it hung.** The first scale run of the
+          new read cost a **p50 of 497 s for one keystroke** — `fixture_tag_0`, which reaches
+          **10 000** of the fixture's 20 012 tag families, typed on top of `big_breasts` (64 092
+          matches). The same base costs the old whole-pool read **1 369 ms**, and an empty box costs
+          it 4 859 ms.
+          So a keystroke now considers at most `SUGGEST_FAMILY_CAP` = **200** families, taken in
+          fold order. The cap bounds the **breadth** of the ranking, never the number printed beside
+          a row, so invariant 27 is untouched; what it gives up is completeness, and
+          `docs/USER-GUIDE.md` now says that out loud instead of the code pretending to it.
+          `a_prefix_broader_than_the_family_cap_ranks_only_what_it_considered` pins it: a vault
+          spelling 250 families under one prefix answers exactly 200 groups, every printed number is
+          proved against `count_matches`, and the most common word — sorted outside those 200 — is
+          proved absent and proved real at 5 items. What the cap costs and buys is the cost table
+          below, and the worst keystroke it still leaves is named there.
+        - **A word two tags spell is one row with no number.** The same fold under two tag types is
+          two groups and the term selects both, so neither group's count is what Enter prints: the
+          word keeps completing, the number goes away — which is also the unique `each` key the list
+          needs (`a_word_two_tags_share_shows_no_number_rather_than_one_of_them`).
+        - **A field the vault spells is a candidate of its own.** `sub` with no colon yet typed
+          offers `sub:`, count-free, read vault-wide from the `tags` table (`fields_matching_prefix`)
+          rather than from the current result, because the row claims only that the vault *spells*
+          that field. The box contract that goes with it is what the card asked for: taking a
+          `field` row **leaves the token open** — no trailing space — so the value keeps typing
+          inside the same word, while every other kind closes it. `tools\query-suggest-check.js` is
+          new and runs that arithmetic for real — **23 cases OK**, including `sub` + `sub:` →
+          `sub:`, `-sub` + `-sub:` → `-sub:`, `big_breasts sub:ta` + `sub:tag` →
+          `big_breasts sub:tag `, and up/down wrapping at both ends.
+        - **A comparison is not a word, so the box asks nothing about it.** `size>100mb` names a
+          fact and a threshold; its value is a number, a date or a duration, and this app refuses to
+          invent those as candidates (invariant 27). Asking anyway costs a read over the whole
+          result on every keystroke and can only answer with a sentence nobody asked for, so
+          `completable` decides whether there is a word to finish at all. Measured live on both
+          grids: under `length>30s` and `size>100mb` the panel prints no rows **and** no
+          `nothing starts with …`.
+        - **The candidates are a panel, not a second chip row** — the card's third complaint. The
+          markup both views had copied is now one component (`components/QuerySuggest.svelte`) and
+          the list floats on its own surface off the bottom edge of the box. Measured live on both
+          grids: `position: absolute` inside `.query-anchor`, its top **3 px** below the box, the
+          applied-chip row moved **0 px** while it was open, and its background `rgb(14, 18, 24)` is
+          not the chip's `rgb(29, 34, 44)`. Pixels go to the console; the tracked report carries the
+          relations, because pixels move with DPI.
+        - **Keyboard, and a press through the browser's own input pipeline.** One `ArrowDown`
+          highlights the first row and `ArrowUp` from no highlight lands on the last; `Enter` on the
+          field word leaves the box holding `sub:` with the panel closed and the focus still in the
+          box; `Enter` on `sub:tag` closes the token and re-runs the grid to the **1 tile** the row
+          counted (`sub:tag: 1 of 3 items -> row probe`). The click case is pressed with CDP
+          `Input.dispatchMouseEvent`, not `Element.click()` — `click()` skips the focus decision the
+          engine makes: the press holds focus in the box, the release completes `paizuri ` and
+          re-runs to 1 tile with the chip row reading `paizuri`. Its control is the same press on a
+          sidebar spot that cancels nothing: that one does move focus out of the box and the panel
+          does close, which is the mechanism a row answers by cancelling its own `mousedown`.
+        - **Silence and an answer are different answers.** A prefix nothing starts with prints
+          `nothing starts with zzzq`, naming what was typed; `Escape` closes it and does **not**
+          print that sentence; the next keystroke brings it back. `filter_suggest` answers
+          `{ rows, typing }` (`SuggestAnswer`) for exactly this, because a row list cannot tell
+          "no such word" from "not asked".
+        - **What a keystroke costs, measured rather than assumed.** The read runs once per
+          keystroke, so cost is part of the answer. Every line is p50 / slowest of the runs it
+          names, on the 100 000-item fixture (930 162 tag links, 20 012 tag words) in plaintext
+          SQLite — the floor item 42 carries. Shipped shape: `tools/filter-scale-20261221f.log`;
+          the same read **without** the family cap: `tools/filter-scale-20261221e.log`.
+
+          | typed in the box | on top of | families the prefix reaches | families ranked | rows | p50 | slowest |
+          | --- | --- | --- | --- | --- | --- | --- |
+          | `zzz` | empty box | 0 | 0 | 0 | 2 ms | 2 ms (5 runs) |
+          | `fixture_tag_00012` | empty box | 1 | 1 | 1 | 3 ms | 3 ms (5 runs) |
+          | `fixture_tag_0000` | empty box | 10 | 10 | 10 | 6 ms | 7 ms (5 runs) |
+          | `fixture_tag_0` | empty box | 10 000 | 200 (capped) | 12 | 43 ms | 43 ms (5 runs) |
+          | `female:big` | empty box | colon arm: no family cap | — | 1 | 99 ms | 100 ms (5 runs) |
+          | `fem` | empty box | 1 | 1 | 1 | 178 ms | 178 ms (5 runs) |
+          | `big` | empty box | 1 | 1 | 1 | 177 ms | 180 ms (5 runs) |
+          | nothing typed — the pool the old code read every keystroke | empty box | all | — | 12 | 4 859 ms | 4 882 ms (5 runs) |
+          | `zzz` | `big_breasts` | 0 | 0 | 0 | 2 ms | 2 ms (5 runs) |
+          | `fixture_tag_00012` | `big_breasts` | 1 | 1 | 1 | 102 ms | 102 ms (5 runs) |
+          | `fixture_tag_0000` | `big_breasts` | 10 | 10 | 10 | 546 ms | 551 ms (5 runs) |
+          | `fixture_tag_0` | `big_breasts` | 10 000 | 200 (capped) | 12 | 9 897 ms | 9 897 ms (**1 run**) |
+          | `female:big` | `big_breasts` | colon arm: no family cap | — | 1 | 413 ms | 413 ms (5 runs) |
+          | `fem` | `big_breasts` | 1 | 1 | 1 | 377 ms | 379 ms (5 runs) |
+          | `big` | `big_breasts` | 1 | 1 | 1 | 377 ms | 379 ms (5 runs) |
+          | nothing typed — the pool the old code read every keystroke | `big_breasts` | all | — | 12 | 1 369 ms | 1 377 ms (5 runs) |
+
+          Three points on the same dense base, all measured, say a keystroke costs what it counts:
+          **10** families 546 ms, **200** families 9 897 ms, uncapped **10 000** families 497 s —
+          about 50 ms a family, which is where the cliff is and why the cap sits at 200. The pre-cap
+          log names its columns p50 and p95 but carries no run-count column, so only its p50 is
+          quoted: `fixture_tag_0` on `big_breasts` **497 s**, on an empty box **2 188 ms**, against
+          **43 ms** capped.
+        - **What the fix saves, and the one case where it costs more.** Both shapes measured on the
+          same fixture and both bases, so the comparison is apples to apples. Empty box — the shape
+          a person sees first: the old read cost **4 859 ms** for every keystroke whatever was
+          typed; the new one costs **177 ms** for a word and **43 ms** for a prefix ten thousand
+          families share. Dense base (`big_breasts`, 64 092 matches): the old read cost
+          **1 369 ms**; the new one costs **377 ms** for a word and **102 ms** for one exact tag.
+          The one case that got **worse** is named, not hidden: a prefix broader than the cap on a
+          dense base costs **9.9 s** for one keystroke where the old read cost **1.4 s** on that
+          base. And a lone `-`, which asks for every candidate on offer (#89), reaches that same
+          statement with **no `LIKE` in it** — the parser makes the value empty — so it pays the pool
+          line above: **4 859 ms** on an empty box. That last one is measured in the probe, not in a
+          live page at 100k items; the probe vault holds 903 rows. Both numbers go to one cost card, **#100**,
+          rather than being quietly accepted here.
+        - **Gates.** `cargo fmt --all` exit `0`. `cargo test --workspace --all-targets` exit `0` —
+          **353 passed, 0 failed, 15 ignored** (goon-core 188 + 2 ignored, desktop 159 + 13 ignored,
+          vault 4, locator 2). `cargo test -p goon-core --lib` exit `0` — 188 passed, 0 failed,
+          2 ignored. `node tools\query-suggest-check.js` exit `0` — **23 arithmetic cases OK**.
+          `tsc --noEmit`, `vite build` and `svelte-check --threshold warning` each exit `0`; getting
+          there needed two pre-existing errors cleared first, both `'companion' is possibly 'null'`
+          in `SettingsPanel.svelte`, fixed by narrowing once with `{@const}` rather than by loosening
+          a check. `cargo build -p goonflow-desktop` exit `0`. `node tools\char-audit.js` —
+          **CLEAN, 139 files**. `node tools\probe-guard-check.js` — **6/6 OK**.
+          `node tools\filter-ui-probe.js --write-report` exit `0` — **74 cases, 0 problems**, report
+          written to `docs/probes/filter-ui-probe.md`. `node tools\plan-refs.js` exit `1` —
+          **354 citations: 15 definition-in-range, 16 name-in-range, 114 failed, 209 not measured**,
+          the same four counts §1 records; no file under `docs/plan` was edited this round.
+          `cargo clippy --workspace --all-targets` exit `0` with **5** warnings, none of them in a
+          file this card touched — `media.rs`, `companion.rs`, `video.rs` and `videothumb.rs`, the
+          same five the #90 round recorded. Two warnings that *were* on lines this round added (the
+          scale probe's two header lines, and the six-prefix table in `db.rs`) were fixed first: a
+          named `Candidate` type instead of a tuple written out six times, and header lines that
+          print no format arguments. So §7's "clippy reports 0" is **not met at HEAD**, and this item
+          does not claim it is.
+        **Not measured, and why.** *The old build's click failure is not re-measured*: the card
+        reported it, and this round measured only that a real press completes and holds focus
+        going forward, so nothing here names why the old one failed. *A live vault where one fold is
+        spelled under two tag types*: the dedupe row is measured by the Rust test, not in the page,
+        because nothing in the probe vault spells that shape. *The over-count that is left*: a term
+        also matches a **fold** equal to the word it types, so a colon-carrying word spelled both as
+        a name and as another tag's fold can still read one short — no vault measured here spells
+        that, and it is not measured either way. *A field read inside a locked vault*:
+        `fields_matching_prefix` scans the `tags` table only, and the scale numbers are plaintext
+        SQLite, the floor item 42 carries. *What the cap hides, priced*: a prefix reaching more than
+        200 families ranks the first 200 in fold order, and this run did not measure how often a
+        real vault's most common word sits outside the first 200 — the Rust test proves the cut
+        exists, not how often it bites. *The games grid past three fixtures*, and the *Firefox* half
+        of #66 and the **HEVC / VP8 / AV1** codec rows, are unchanged from items 61 and 60.
+
 ## 4. House rules that prevent whole classes of damage
-- **A folder a test makes belongs to a value that removes it** (DEVELOPMENT invariant 43, #83):
-  close the vault before deleting the folder, give the guard to whoever keeps the folder usable,
-  name it per call, and never sweep `%TEMP%` for someone else's scratch.
-  `node tools\scratch-census.js` measures the residue; `GOON_KEEP_SCRATCH=1` keeps one on
-  purpose and says where it is.
-
-- **Never edit non-ASCII docs/UI text through PowerShell.** This machine's ANSI
-  codepage is Shift_JIS, so `Get-Content -Raw` / `Set-Content` mangles BOM-less
-  UTF-8 (em dashes become ` E`, newlines get swallowed). Use a node script or the
-  editor's tools; audit with `node tools\char-audit.js`, repair with
-  `node tools\restore-nonascii.js`.
-- **No committed url may name a real item** (DEVELOPMENT §4 item 30): fixtures use
-  placeholder ids, live probes read theirs from `GOON_PROBE_*`. The audit is a test, and
-  it prints how much it read.
-- Nothing vault-shaped may be committed. `.gitignore` covers `flow.cfg` (the plaintext
-  pointer beside the exe), `chrome.cfg` (the plaintext decoy title, also beside the exe),
-  `goonflow-vault/`, `*.db` / `*.db-wal` / `*.db-shm`, `*-journal`, `*.log`, `tools/*.log`
-  and `tools/last-build.lock`. Check with `git check-ignore -v <path>` rather than trusting
-  this sentence, and never print cookie or passphrase values into logs or issue comments.
-- Fake is a shape, not an intention. A fixture URL or id has to stay the shape it
-  stands in for (DEVELOPMENT invariant 33), and the check that a committed url does
-  not name a real item is the test named in DEVELOPMENT §4 item 30, which prints its
-  own coverage — there is no second scanner, on purpose: two checks of one rule that
-  disagree is how `tools/fixture-url-audit.js` came to be deleted on 2026-11-27.
-  Ownership is part of the rule: a branch fixes the fixture lines **it** added, and
-  pre-existing content URLs on `main` are the board's forward-only cleanup, not
-  something a feature branch edits under someone else's commits. Whether a leaked
-  string gets a history rewrite is the board's call, not the finder's (the user's
-  ruling, 2026-11-27: an account-tied content URL is not worth rewriting history
-  for); when it is ordered, it is a branch rewrite plus a report, never a follow-up
-  commit that leaves the string behind.
-
-- `gh` needs `C:\Program Files\Git\cmd` on PATH; `npx` only works through
-  `cmd /c` (the `.ps1` shim will not load); `cargo` only after `tools\dev-env.ps1`.
-- A finished increment means: tests green → commit → push → comment on the issue
-  with what was measured → move the board card.
