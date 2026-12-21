@@ -48,6 +48,7 @@
     noteJobStart,
     onActivityChange,
     STORE_PHASE_EXAMINING,
+    storeAnswerLine,
   } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
@@ -485,11 +486,13 @@ import QuerySuggest from "../components/QuerySuggest.svelte";
       ];
       if (r.detailsTruncated || r.notesTruncated)
         detail.push("list capped; the count is the full set");
-      // the report's own `stopped`, not the strip's idea of it (#88)
+      // the report's own `stopped`, not the strip's idea of it (#88). A finished run
+      // answers with its typed counts as the line; the sentence leads the detail behind
+      // the click (#88).
       answerJob(
         "store",
-        r.summary,
-        detail,
+        r.stopped ? r.summary : storeAnswerLine(r),
+        [r.summary, ...detail],
         r.details.length || r.notes.length ? "warn" : "info",
         r.stopped,
       );

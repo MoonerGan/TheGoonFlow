@@ -1792,7 +1792,9 @@ async function main() {
       ...(s.modal && !s.modal.lines.length ? ['the modal has no detail lines: the long reason went nowhere'] : []),
       ...(s.modal && !/extension tags|on disk|no container/.test(s.modal.lines.join(' ')) ? [`the sweep's own numbers are not in the detail: ${JSON.stringify(s.modal.lines)}`] : []),
       ...(s.modal && s.modal.title !== toastHit.label ? [`the modal is titled ${JSON.stringify(s.modal.title)}, expected the toast's own line ${JSON.stringify(toastHit.label)}`] : []),
-      ...(!s.modal || !s.modal.actions.some((a) => /dismiss/i.test(a)) ? ['the detail cannot be dismissed: a report the user cannot get rid of is a strip with extra steps'] : []),
+      ...(s.modal && (s.modal.actions.length !== 1 || !/close/i.test(s.modal.actions[0] || ''))
+        ? [`the detail modal offers ${JSON.stringify(s.modal.actions)}: #88's kick-back says one action whose label is the action — *Dismiss* and *Close* were two buttons and nothing said how they differed`]
+        : []),
       ...(s.toasts.some((t) => t.label === toastHit.label) ? ['the toast is drawn twice: once in the stack and once as its own modal'] : []),
     ]);
     s = await shot('dismiss the modal', PAGE.clickWhere('.toast-modal .modal-actions button', 'Close'));

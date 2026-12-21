@@ -300,6 +300,9 @@ const SNAP = `
       // What the open modal holds, verbatim: empty until a line is clicked, because
       // clicking is the only way this text is ever drawn.
       detail: [...document.querySelectorAll('.toast-modal .modal .modal-detail li')].map(text),
+      // What the open modal offers, read as labels: the modal must not present two
+      // buttons whose difference is invisible on screen (#88 kick-back).
+      modalActions: [...document.querySelectorAll('.toast-modal .modal-actions button')].map(text),
       hint: text(document.querySelector('.view-toolbar .hint')),
     };
   };
@@ -476,6 +479,30 @@ const PAGE = {
   })()`,
 };
 
+// Closes the answer modal as the user does, and when there is no Close control to press
+// it says WHY in DOM truth: whether a modal element exists at all, what the stack holds
+// now, and the modal's own markup. A bare 'no Close control' cannot be debugged from a
+// log line; this can.
+const CLOSE_MODAL_EVAL = `(() => {
+  const text = (el) => (el && el.textContent ? el.textContent.replace(/\\s+/g, ' ').trim() : '');
+  const modal = document.querySelector('.toast-modal');
+  const b = [...document.querySelectorAll('.toast-modal .modal-actions button')].find((x) => /close/i.test(x.textContent || ''));
+  if (!b) {
+    const toasts = [...document.querySelectorAll('.toasts .toast')].map((x) => ({
+      label: text(x.querySelector('.toast-text')),
+      title: x.title,
+    }));
+    return {
+      err:
+        'the detail modal has no Close control; modal element present=' + !!modal +
+        '; stack now: ' + JSON.stringify(toasts) +
+        '; modal markup: ' + ((modal && modal.outerHTML) || 'none').slice(0, 400),
+    };
+  }
+  b.click();
+  return { ok: true };
+})()`;
+
 // ---------- the tracked evidence ----------
 /** Rendered so a second run can be compared byte for byte. Machine-specific things are left
  *  out on purpose (paths, ports, pids, item ids, timings): "it reproduces" has to mean the
@@ -602,12 +629,41 @@ function renderReport(seen, facts) {
   out.push(`  the button on screen reads \`${String(facts.afterButton).replace(/\u2026/g, '...')}\` and is enabled. The gap between those`);
   out.push(`  two is the point: the ledger keeps its history, the control no longer reads a finished row as work,`);
   out.push(`  and the user was not left staring at a finished job's numbers.`);
-  out.push(`- fixture host (this process's own server, 127.0.0.1 only): it was asked for`);
-  out.push(`  \`/slow.mp4\` exactly once ${yes(facts.host.hits['/slow.mp4'] === 1)}; the body had started and had not`);
+  out.push(`- fixture host (this process's own server, 127.0.0.1 only): by the end of case 1 it was`);
+  out.push(`  asked for \`/slow.mp4\` exactly once ${yes(facts.host.hits['/slow.mp4'] === 1)} (case 3 fetches it again,`);
+  out.push(`  whole); the body had started and had not`);
   out.push(`  finished when Stop landed ${yes(facts.host.slowStarted && !facts.host.slowDone)}; the client hung up before`);
   out.push(`  the body ended ${yes(facts.host.slowAbandoned)}. So an item really was in flight to stop. Piece counts`);
   out.push(`  are deliberately not printed: how many pieces fit between two samples is a timing question,`);
   out.push(`  and a tracked report cannot be a timing question.`);
+  out.push('');
+  out.push('## Case 3: a finished run that refused part of the selection answers in words (#88)');
+  out.push('');
+  const d = facts.done || {};
+  out.push(`- fixture: a third tracked path added through \`import_video_files\`, pointed at a file that`);
+  out.push(`  was never written — the same shape case 2 seeds at scale. The finished batch is then one`);
+  out.push(`  row already stored in case 1, one row still fetchable, and one row that cannot be fetched.`);
+  out.push(`  The match set came from \`search_item_ids\` (\`${d.matched}\` ids) and *Select all* in the page`);
+  out.push(`  read \`${d.hint}\`. Every count this case prints is fixed by that fixture, not by when a`);
+  out.push(`  sample was taken, so it prints digits where the examination case prints \`N\`.`);
+  out.push(`- what the screen said when the run finished: the line ${q(d.line)}, clickable for its`);
+  out.push(`  detail ${yes(d.clicks)}. The words carry the counts: the kick-back was a bare \`done\` for`);
+  out.push(`  a run that refused part of the selection, with only the toast's border colour saying so.`);
+  out.push(`- the run's own sentence, verbatim, is the detail's first line (${yes(d.sentence === d.note)}):`);
+  out.push(`  ${q(d.note)}`);
+  out.push(`- what that click holds for the row that could not be stored, item titles dropped:`);
+  if (!(d.itemLines || []).length) out.push(`  nothing — no refused row appeared in the detail.`);
+  else for (const r of d.itemLines) out.push(`  ${q(r)}`);
+  out.push(`- the answer modal on screen holds exactly one action (${yes((d.actions || []).length === 1)}):`);
+  out.push(`  \`${(d.actions || []).join(', ')}\`. #88's kick-back: *Dismiss* and *Close* were two buttons`);
+  out.push(`  and nothing said how they differed; a toast leaves on its own either way, so reading`);
+  out.push(`  the detail only ever needs to close.`);
+  const reliveLabel = (d.relive && d.relive.answer && d.relive.answer.label) || null;
+  out.push(`- the page then reloaded (case 2's seed) while the ledger still held this run, and the`);
+  out.push(`  stack before the next press held ${reliveLabel ? q(reliveLabel) : "no bulk store answer"} ${yes(!reliveLabel)}: a`);
+  out.push(`  finished row re-read after a reload is history, not news, and the strip says nothing`);
+  out.push(`  about it; before this round's fix this same reading held a resurrected bare`);
+  out.push(`  \`bulk store: done\`.`);
   out.push('');
   out.push('## Case 2: the examination is a job, and Stop reaches it');
   out.push('');
@@ -936,12 +992,7 @@ async function main() {
       `  answer line: ${JSON.stringify(afterRun.line)}\n  its detail: ${JSON.stringify(modalLines)}`,
     );
     // Close it: the modal is a backdrop, and case 2 has to press the view's own button.
-    const closed = await ev(`(() => {
-      const b = [...document.querySelectorAll('.toast-modal .modal-actions button')].find((x) => /close/i.test(x.textContent || ''));
-      if (!b) return { err: 'the detail modal has no Close control' };
-      b.click();
-      return { ok: true };
-    })()`);
+    const closed = await ev(CLOSE_MODAL_EVAL);
     if (closed && closed.err) throw new Error(closed.err);
 
     // ---- the answer leaves on its own ----
@@ -977,6 +1028,111 @@ async function main() {
     // says "busy" here - which is the whole defect. It is printed next to what the button
     // actually says, so the divergence is measured rather than asserted.
     const oldRuleBusy = !!ledger && (ledger.cancelled === true || ledger.finished === false);
+
+    // The host evidence for case 1 has to be snapshotted HERE: case 3 below fetches
+    // `/slow.mp4` again, and "asked exactly once" is a claim about case 1's run, not
+    // about the whole session. The booleans mutate too (`slowDone` flips when case 3's
+    // body finishes), so the whole shape is taken while case 1's story is still true.
+    const case1Host = {
+      requests: host.requests,
+      hits: { ...host.hits },
+      slowStarted: host.slowStarted,
+      slowDone: host.slowDone,
+      slowAbandoned: host.slowAbandoned,
+    };
+
+    // ================= case 3: a FINISHED run that refused part of the selection =================
+    //
+    // The #88 kick-back, measured live: a run that refused six of nine answered
+    // `bulk store: done`, and only the toast's border colour said anything went wrong.
+    // The words carry the counts now. The fixture makes that shape deterministic: a
+    // third tracked path is imported the way case 2 seeds its rows (a path that is
+    // never written), so the finished batch is one row already stored in case 1, one
+    // row still fetchable, and one row that cannot be fetched. Every count here is
+    // fixed by the fixture, not by when a sample was taken, so this case prints digits
+    // where the examination case prints N.
+    const goneFile = path.join(MEDIA, 'probe-bulk-gone.mp4'); // tracked path, never written
+    const seededGone = await ev(PAGE.importVideos([goneFile]));
+    if (seededGone.imported !== 1)
+      throw new Error(`the refusal row was not imported as one item: ${JSON.stringify(seededGone)}`);
+    const doneTotal = seededGone.matched; // 3: vaulted in case 1, still fetchable, no file
+    if (doneTotal !== 3)
+      throw new Error(`case 3 expected a 3-row match set, got ${doneTotal}: ${JSON.stringify(seededGone)}`);
+    try {
+      await send('Page.reload', { ignoreCache: true });
+    } catch {
+      /* the context goes away mid-reload, which is the point */
+    }
+    await sleep(3000);
+    const opened3 = await ev(withSnap(PAGE.open));
+    if (opened3.err) throw new Error(opened3.err);
+    const sel3 = await ev(PAGE.selectAll(doneTotal));
+    if (sel3.err) throw new Error(sel3.err);
+    console.log(`\ncase 3 selection: ${JSON.stringify(sel3.hint)}`);
+
+    record('done-before', await ev(withSnap(PAGE.snapJobs)));
+    const press3 = await ev(PAGE.pressStore);
+    if (press3.err) throw new Error(press3.err);
+    let doneDuring = null;
+    for (let i = 0; i < 120; i += 1) {
+      const s = await ev(withSnap(PAGE.snapJobs));
+      // The reading has to be in the FETCH phase, not merely labelled `Storing…`:
+      // the same reading feeds the check that no `Storing…` was printed while the
+      // run was still classifying, and the examination note says `examining`.
+      if (
+        s.disabled === true &&
+        /storing/i.test(s.button || '') &&
+        (s.job || {}).finished === false &&
+        /storing/i.test(String((s.job || {}).note || ''))
+      ) {
+        doneDuring = s;
+        break;
+      }
+      await sleep(100);
+    }
+    if (!doneDuring) throw new Error('never caught the finished-run case while its job was unfinished');
+    record('done-during', doneDuring);
+    let doneJob = null;
+    for (let i = 0; i < 200; i += 1) {
+      const snapshot = await ev(PAGE.jobs);
+      doneJob = storeRow(snapshot.jobs);
+      if (doneJob && doneJob.finished) break;
+      await sleep(200);
+    }
+    if (!doneJob || !doneJob.finished || doneJob.cancelled)
+      throw new Error(`the finished-run case never ended as an uncancelled run: ${JSON.stringify(doneJob)}`);
+    let doneArmed = null;
+    let lastDone3 = null;
+    for (let i = 0; i < 120; i += 1) {
+      const s = await ev(withSnap(PAGE.snapJobs));
+      lastDone3 = s;
+      if (s.disabled === false && s.button === 'Store' && s.answer) {
+        doneArmed = s;
+        break;
+      }
+      await sleep(150);
+    }
+    if (!doneArmed) {
+      throw new Error(
+        'the finished-run case never re-armed with its answer in the stack; last read ' +
+          JSON.stringify({ button: lastDone3 && lastDone3.button, answer: lastDone3 && lastDone3.answer }),
+      );
+    }
+    record('done-armed', doneArmed);
+    const doneDetail = await ev(PAGE.openAnswerDetail());
+    if (doneDetail.err) throw new Error(`the finished run's toast: ${doneDetail.err}`);
+    const doneLines = doneDetail.detail || [];
+    doneArmed.line = doneDetail.clicked ?? null;
+    doneArmed.sentence = doneLines[0] ?? null;
+    doneArmed.itemLines = [...new Set(doneLines.slice(1).map(stripTitle))];
+    doneArmed.modalActions = doneDetail.modalActions ?? [];
+    console.log(
+      `  finished-run answer line: ${JSON.stringify(doneArmed.line)}\n  its detail: ${JSON.stringify(doneLines)}` +
+        `\n  modal actions: ${JSON.stringify(doneArmed.modalActions)}`,
+    );
+    const doneClosed = await ev(CLOSE_MODAL_EVAL);
+    if (doneClosed && doneClosed.err) throw new Error(doneClosed.err);
+    const doneLedger = storeRow((await ev(PAGE.jobs)).jobs) || doneJob;
 
     // ================= case 2: the examination is a job =================
     //
@@ -1129,13 +1285,12 @@ async function main() {
     console.log(
       `  examination answer line: ${JSON.stringify(examArmed.line)}\n  its detail's first line: ${JSON.stringify(examArmed.sentence)}`,
     );
-    const examClosed = await ev(`(() => {
-      const b = [...document.querySelectorAll('.toast-modal .modal-actions button')].find((x) => /close/i.test(x.textContent || ''));
-      if (!b) return { err: 'the detail modal has no Close control' };
-      b.click();
-      return { ok: true };
-    })()`);
+    const examClosed = await ev(CLOSE_MODAL_EVAL);
     if (examClosed && examClosed.err) throw new Error(examClosed.err);
+
+    // Case 2's reload happened at the seed; the reading right before the examination
+    // press is where a resurrected answer would show up (see the check below).
+    const examBefore = seen.find((s) => s.name === 'exam-before') || null;
 
     const checks = [
       {
@@ -1154,9 +1309,12 @@ async function main() {
         detail: `live row: label ${JSON.stringify(stripRow && stripRow.label)}, names the item it is on=${!!(stripRow && stripRow.current)}, Stop button=${!!(stripRow && stripRow.hasStop)}`,
       },
       {
+        // Case 1's claim, read from case 1's snapshot: case 3 fetches `/slow.mp4`
+        // again later and finishes it, so the live `slowDone` is true by verdict
+        // time while "the body was mid-stream when Stop landed" stays true.
         name: 'one item was genuinely in flight when Stop was pressed',
-        ok: host.slowStarted && !host.slowDone && host.slowAbandoned,
-        detail: `slow body started=${host.slowStarted}, not finished when Stop landed=${!host.slowDone}, client hung up mid-body=${host.slowAbandoned}`,
+        ok: case1Host.slowStarted && !case1Host.slowDone && case1Host.slowAbandoned,
+        detail: `slow body started=${case1Host.slowStarted}, not finished when Stop landed=${!case1Host.slowDone}, client hung up mid-body=${case1Host.slowAbandoned}`,
       },
       {
         name: 'labelled "stopping..." while cancelled but unfinished',
@@ -1236,6 +1394,44 @@ async function main() {
           .map((s) => `${s.name}=${s.button}`)
           .join(', ')}`,
       },
+      // ---- case 3: the finished run answers in words (#88 kick-back) ----
+      {
+        // The operator's complaint was `bulk store: done` for a run that refused six of
+        // nine, with only the border colour saying otherwise. The fixture here is fixed
+        // (1 vaulted from case 1, 1 fetchable, 1 tracked path with no file), so the line
+        // is compared byte for byte, counts and all.
+        name: 'a finished run that refused part of the selection names it in words, not only in colour',
+        ok: doneArmed.line === 'bulk store: 1 stored, 1 refused, 1 already, 1 with a note',
+        detail: `the line on screen is ${JSON.stringify(doneArmed.line)} (fixture: 1 stored, 1 refused, 1 already, 1 noted)`,
+      },
+      {
+        name: "the finished run's line still holds the ledger's own sentence behind its click",
+        ok: doneArmed.sentence === doneLedger.note,
+        detail: `its detail's first line is the ledger's own sentence=${doneArmed.sentence === doneLedger.note}`,
+      },
+      {
+        name: 'the refused row is named behind the click in the store path\'s own words',
+        ok: doneArmed.itemLines.some((r) => /local path that is not a file/.test(r)),
+        detail: `its click holds ${JSON.stringify(doneArmed.itemLines)}`,
+      },
+      {
+        // #88 kick-back: *Dismiss* and *Close* were two buttons and nothing on screen
+        // said how they differed. The modal now offers one, and it says what it does.
+        name: 'the answer modal offers one action, and its label is the action',
+        ok: doneArmed.modalActions.length === 1 && doneArmed.modalActions[0] === 'Close',
+        detail: `actions on screen: ${JSON.stringify(doneArmed.modalActions)}`,
+      },
+      {
+        // The reload door, measured (#88): case 2's seed reloaded the page while the
+        // ledger still held case 3's finished run. A finished run the app only re-reads
+        // after a reload is history, not news — the strip must not announce it, and the
+        // view's own answer expired long before this reading (the seed import alone runs
+        // far past the toast's life). Before this round's fix this exact reading held a
+        // resurrected bare `bulk store: done`.
+        name: 'a reload does not announce a finished run as news',
+        ok: !!examBefore && !examBefore.answer,
+        detail: `the stack before the examination press held ${JSON.stringify(examBefore && examBefore.answer)}`,
+      },
       // ---- case 2: the examination ----
       {
         name: 'the examination reached the strip with a real counter and a reachable Stop',
@@ -1306,13 +1502,7 @@ async function main() {
       stubBytes,
       items: setup.items,
       hint: sel.hint,
-      host: {
-        requests: host.requests,
-        hits: host.hits,
-        slowStarted: host.slowStarted,
-        slowDone: host.slowDone,
-        slowAbandoned: host.slowAbandoned,
-      },
+      host: case1Host,
       job: { cancelled: job.cancelled, finished: job.finished, done: job.done, total: job.total, note: job.note },
       ledgerStillHolds: { cancelled: ledger && ledger.cancelled, finished: ledger && ledger.finished },
       oldRuleBusy,
@@ -1323,6 +1513,17 @@ async function main() {
         sentence: afterRun.sentence ?? null,
         itemLines: afterRun.itemLines || [],
         clicks: afterRun.answer ? afterRun.answer.clickable : null,
+      },
+      done: {
+        matched: doneTotal,
+        hint: sel3.hint,
+        line: doneArmed.line ?? null,
+        clicks: doneArmed.answer ? doneArmed.answer.clickable : null,
+        sentence: doneArmed.sentence ?? null,
+        note: doneLedger.note,
+        itemLines: doneArmed.itemLines || [],
+        actions: doneArmed.modalActions || [],
+        relive: examBefore ? { answer: examBefore.answer ?? null } : null,
       },
       exam: {
         rows: EXAM_ROWS,

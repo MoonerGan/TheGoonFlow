@@ -9,7 +9,9 @@
   $effect(() => {
     for (const j of takeUnannounced(activity.jobs)) {
       const line = answerLine(j.kind, j.note ?? "", j.cancelled);
-      const extra = [j.note, j.current].filter((s) => s && !line.includes(s));
+      // Same rule as `runAnswer`: a detail line appears once — the modal keys its list
+      // by the line itself, and a duplicate key kills the render (#88).
+      const extra = [...new Set([j.note, j.current].filter((s) => s && !line.includes(s)))];
       toast(line, j.cancelled ? "warn" : "info", 12_000, extra.length ? extra : undefined);
     }
   });

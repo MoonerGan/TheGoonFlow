@@ -1,7 +1,10 @@
 <script lang="ts">
   // The toast stack and its details modal (#88): a failure is one line here, and the
   // long reason list only appears when that line is clicked. The detail never goes
-  // into a strip, a file or a log.
+  // into a strip, a file or a log. The modal holds ONE action (#88's kick-back):
+  // *Dismiss* and *Close* were two buttons and nothing on screen said how they
+  // differed. Closing returns the toast to the stack, and the toast still leaves on
+  // its own — dismissal was never a choice the user needed.
   import {
     closeToastDetails,
     dismissToast,
@@ -44,9 +47,6 @@
         {/each}
       </ul>
       <div class="row modal-actions">
-        <button class="danger" onclick={() => dismissToast(toasts.open?.id ?? -1)}>
-          Dismiss
-        </button>
         <button class="ghost" onclick={closeToastDetails}>Close</button>
       </div>
     </div>

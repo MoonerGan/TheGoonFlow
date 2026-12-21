@@ -2,7 +2,7 @@
 //! polls them so you can watch work happen (and stop it) instead of waiting on
 //! a blocked toolbar.
 
-import { cancelJob, listJobs, type JobInfo } from "./api";
+import { cancelJob, listJobs, type BulkStoreReport, type JobInfo } from "./api";
 import { toast, type ToastKind } from "./toast.svelte";
 
 export const activity = $state<{ jobs: JobInfo[] }>({ jobs: [] });
@@ -93,6 +93,9 @@ const claimedKinds = new Set<string>();
  *  kind into a claim about one job. */
 const seenJobs = new Set<number>();
 
+/** Is the next published snapshot the first this session will see? */
+let firstSnapshot = true;
+
 /** Spends the claims on the jobs they belong to: a job of a claimed kind that was not in the
  *  previous snapshot is one this view started, so it is marked told before the snapshot is
  *  published and the strip's own effect never sees it. The claim is spent on the first new job
@@ -101,6 +104,18 @@ const seenJobs = new Set<number>();
  *
  *  Runs before the snapshot is published, which is the only reason the order works. */
 function claimViewAnswered(jobs: JobInfo[]): void {
+  if (firstSnapshot && jobs.length > 0) {
+    firstSnapshot = false;
+    // Jobs already finished when this session first saw the ledger are history,
+    // not news (#88): the backend keeps finished rows, so after a reload or a
+    // restart the strip would otherwise announce an old run as if it had just
+    // ended — and a finished refused run announced by the strip reads bare
+    // `bulk store: done`, the kick-back's exact complaint through the reload door.
+    // A run that ends while the app is watching still appears unfinished first and
+    // is announced when it ends; an empty first snapshot (locked vault) keeps the
+    // marking armed for the ledger that actually arrives.
+    for (const j of jobs) if (j.finished) announced.add(j.id);
+  }
   for (const kind of [...claimedKinds]) {
     const mine = jobs.filter((j) => j.kind === kind && !seenJobs.has(j.id));
     if (mine.length === 0) continue;
@@ -258,10 +273,42 @@ function isReport(note: string): boolean {
  * is a line, and the outcome word when it is a report. The word never overstates —
  * `stopped` is printed for a run that ended cancelled however much it got done — and the
  * full sentence stays available behind the click.
+ *
+ * `warned` is the operator's #88 kick-back in one rule: when a report is shortened and the
+ * run was *not* clean, a bare `done` read as a clean finish and only the border colour said
+ * otherwise. The words carry the warning now; the border is decoration.
  */
-export function answerLine(kind: string, note: string, cancelled = false): string {
-  if (isReport(note)) return `${jobKind(kind)}: ${cancelled ? "stopped" : "done"}`;
-  return note || `${jobKind(kind)}: ${cancelled ? "stopped" : "done"}`;
+export function answerLine(
+  kind: string,
+  note: string,
+  cancelled = false,
+  warned = false,
+): string {
+  const outcome = cancelled
+    ? "stopped"
+    : warned
+      ? "done, with a warning"
+      : "done";
+  if (isReport(note)) return `${jobKind(kind)}: ${outcome}`;
+  return note || `${jobKind(kind)}: ${outcome}`;
+}
+
+/**
+ * The one line a finished *Store selected* run gets (#88). Its report sentence carries the
+ * counts but is a report, and shortening it to `done` was the complaint — the operator saw
+ * `bulk store: done` for a run that refused six of nine selections. The typed counts from
+ * the report make the line instead, and the full sentence stays behind the click. If the
+ * counts themselves overflow a line, `answerLine` shortens this and the warn tone makes
+ * that shortening read `done, with a warning` rather than a clean word.
+ */
+export function storeAnswerLine(r: BulkStoreReport): string {
+  const bits: string[] = [];
+  if (r.stored) bits.push(`${r.stored} stored`);
+  if (r.refused) bits.push(`${r.refused} refused`);
+  if (r.already) bits.push(`${r.already} already`);
+  if (r.notes.length)
+    bits.push(r.notesTruncated ? "some with a note" : `${r.notes.length} with a note`);
+  return bits.length ? `bulk store: ${bits.join(", ")}` : r.summary;
 }
 
 /**
@@ -272,7 +319,8 @@ export function answerLine(kind: string, note: string, cancelled = false): strin
  * `stopped` is whether the run ended cancelled. The command that ran it knows this and
  * says so in its report, so callers pass it in: reading the strip's own row instead would
  * guess from a poll that may not have refreshed yet, and a stopped run printed as `done`
- * is a wrong answer on screen.
+ * is a wrong answer on screen. The `tone` reaches the line the same way: a run answered
+ * as a warning never shortens to a bare `done` (#88).
  */
 function runAnswer(
   kind: string,
@@ -281,8 +329,13 @@ function runAnswer(
   tone: ToastKind,
   stopped: boolean,
 ): void {
-  const line = answerLine(kind, sentence, stopped);
-  const extra = [sentence, ...lines].filter((s) => s && s !== line);
+  const line = answerLine(kind, sentence, stopped, tone === "warn");
+  // The modal lists its lines keyed by the line itself, so the same line twice is a
+  // duplicate key and the render dies with the toast hidden and nothing open. The
+  // sentence is prepended here, and callers sometimes carry it in `lines` too (the
+  // store report passes its whole sentence plus its rows), so the set is the rule:
+  // a detail line appears once, in first-seen order.
+  const extra = [...new Set([sentence, ...lines].filter((s) => s && s !== line))];
   toast(line, tone, 12_000, extra.length ? extra : undefined);
 }
 

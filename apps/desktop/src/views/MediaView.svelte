@@ -35,6 +35,7 @@
     noteJobStart,
     onActivityChange,
     STORE_PHASE_EXAMINING,
+    storeAnswerLine,
   } from "../lib/activity.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import ItemEditor from "../components/ItemEditor.svelte";
@@ -506,11 +507,13 @@
       if (r.detailsTruncated || r.notesTruncated)
         detail.push("list capped; the count is the full set");
       // the report's own `stopped`, not the strip's idea of it: this run was cancelled
-      // or it was not, and the run knows (#88)
+      // or it was not, and the run knows (#88). A finished run gets its typed counts as
+      // the line — a report shortened to `done` was the kick-back — and the full sentence
+      // leads the detail behind the click (#88).
       answerJob(
         "store",
-        r.summary,
-        detail,
+        r.stopped ? r.summary : storeAnswerLine(r),
+        [r.summary, ...detail],
         r.details.length || r.notes.length ? "warn" : "info",
         r.stopped,
       );
