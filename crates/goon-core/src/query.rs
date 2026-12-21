@@ -283,12 +283,16 @@ impl SortField {
             .unwrap_or("?")
     }
 
-    /// What the field reads, as SQL. The fact keys are the **same** two places the
-    /// matching filter reads (`media` for the vault's own originals, `sources` for a
-    /// disk or link measurement), so sorting and filtering cannot disagree about an
-    /// item's size. `MAX` over both sides ignores an unmeasured NULL and returns NULL
-    /// when neither side was measured, which is what makes the nulls-last rule below
-    /// mean "nobody measured this" rather than "this is zero".
+    /// What the field reads, as SQL. The four fact keys are **materialized columns**
+    /// (#97): the same two-arm `MAX` the matching filter reads is evaluated and stored
+    /// when the fact tables change (the `fact_keys_*` triggers in `db.rs` v12), so a
+    /// fact order costs what a column order costs — the probe measured 569 ms a page
+    /// when the key was spelled as the subquery, against ~20 ms for `sort:title`. The
+    /// column and the filter's subquery cannot drift, because the trigger stores the
+    /// very expression the filter reads ([`fact_key`]); `MAX` over both sides still
+    /// ignores an unmeasured NULL and answers NULL when neither side was measured,
+    /// which is what makes the nulls-last rule below mean "nobody measured this"
+    /// rather than "this is zero".
     pub fn expr(self) -> String {
         match self {
             // Both stamps are TEXT holding epoch seconds, all one width, which
@@ -299,12 +303,10 @@ impl SortField {
             SortField::Status => "items.status".to_string(),
             SortField::Added => "items.created_at".to_string(),
             SortField::Updated => "items.updated_at".to_string(),
-            SortField::Size => fact_key("bytes"),
-            SortField::Length => fact_key("duration_ms"),
-            SortField::Width => fact_key("width"),
-            SortField::Source => "(SELECT MIN(s.site) FROM sources AS s WHERE \
-                                  s.item_id = items.id)"
-                .to_string(),
+            SortField::Size => "items.fact_bytes".to_string(),
+            SortField::Length => "items.fact_duration_ms".to_string(),
+            SortField::Width => "items.fact_width".to_string(),
+            SortField::Source => "items.fact_source".to_string(),
         }
     }
 
@@ -407,12 +409,25 @@ impl Sort {
 /// `sources` row that caches a disk or link measurement. `MAX` is an aggregate, so it
 /// skips a NULL and answers NULL when nothing was measured — a zero-size item and an
 /// unmeasured item stay distinguishable (invariant 27).
-fn fact_key(column: &str) -> String {
+///
+/// This is the definition, and since v12 the *kept* one: `db.rs`'s `fact_keys_*`
+/// triggers evaluate exactly this string to fill `items.fact_*`, so a sort reading the
+/// materialized column and a filter reading this subquery match the same rows by
+/// construction, not by comment (#97). Public for that reason: the schema and the scale
+/// probe read the one definition rather than paraphrasing it.
+pub fn fact_key(column: &str) -> String {
     format!(
         "(SELECT MAX(v) FROM (SELECT m.{column} AS v FROM media AS m WHERE \
          m.item_id = items.id AND {ORIGINAL_MEDIA} UNION ALL SELECT s.{column} FROM \
          sources AS s WHERE s.item_id = items.id))"
     )
+}
+
+/// The `sort:source` key: the site slug the item's sources answer with, `MIN` so one
+/// item with several sources has one place in the order. Kept the same way as the
+/// numeric facts — the v12 trigger stores exactly this ([`fact_key`]).
+pub fn source_key() -> String {
+    "(SELECT MIN(s.site) FROM sources AS s WHERE s.item_id = items.id)".to_string()
 }
 
 /// One term's meaning. The AST is deliberately flat: space is AND, and there is
@@ -2008,6 +2023,12 @@ const EXTENSION_SEMI: &str = "items.id IN (SELECT it.item_id FROM item_tags AS i
 /// about the item's size or pixels, and measuring it is the exact lie review
 /// note 1 of the code map warns about.
 const ORIGINAL_MEDIA: &str = "m.kind IN ('full','video')";
+
+/// The same rule as [`ORIGINAL_MEDIA`], spelled for a trigger's `NEW`/`OLD` row rather
+/// than for an aliased subquery, so `db.rs`'s `fact_keys_*` triggers skip exactly the
+/// rows the definition skips — a thumbnail re-write never recomputes an item's keys.
+/// `db.rs` pins that the two spellings agree.
+pub(crate) const ORIGINAL_MEDIA_ROW: &str = "kind IN ('full','video')";
 
 /// The vault row that says "a still picture": an original whose container said it
 /// does not move. `animated = 0` is a measurement, not an absence, so it never
@@ -4505,11 +4526,26 @@ mod tests {
         // keeps the grid's own order one SQLite can drive from an index.
         let by_title = Sort::order_clause(&media("sort:title").sorts);
         assert_eq!(by_title, " ORDER BY items.title ASC, items.id");
-        // The size key is the same two places `size>` compares, so sorting and
-        // filtering cannot disagree about an item's size.
+        // The size key is the `items` column the v12 triggers fill by evaluating
+        // exactly the two places `size>` compares, so sorting and filtering cannot
+        // disagree about an item's size — and `db.rs` pins the trigger's equality.
         let size = media("sort:size").sorts[0].field.expr();
-        assert!(size.contains("FROM media AS m"), "{size}");
-        assert!(size.contains("FROM sources AS s"), "{size}");
-        assert!(size.contains("m.kind IN ('full','video')"), "{size}");
+        assert_eq!(size, "items.fact_bytes");
+        assert_eq!(media("sort:length").sorts[0].field.expr(), "items.fact_duration_ms");
+        assert_eq!(media("sort:width").sorts[0].field.expr(), "items.fact_width");
+        assert_eq!(media("sort:source").sorts[0].field.expr(), "items.fact_source");
+    }
+
+    /// The trigger's skip-list and the definition's skip-list are one rule spelled two
+    /// ways (#97): `db.rs` builds its `fact_keys_media_*` guards out of
+    /// [`ORIGINAL_MEDIA_ROW`], so this pin is what stops the two from drifting apart and
+    /// a thumbnail quietly becoming an item's "size" in one of the two paths.
+    #[test]
+    fn the_original_media_rule_has_one_definition_in_both_spellings() {
+        assert_eq!(
+            ORIGINAL_MEDIA,
+            format!("m.{}", ORIGINAL_MEDIA_ROW),
+            "the subquery and the trigger disagree about which media rows carry a fact"
+        );
     }
 }

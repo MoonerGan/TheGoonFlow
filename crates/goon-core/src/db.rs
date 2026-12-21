@@ -261,6 +261,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if v < 11 {
         migrate_v11(conn)?;
     }
+    if v < 12 {
+        migrate_v12(conn)?;
+    }
     Ok(())
 }
 
@@ -397,6 +400,126 @@ fn migrate_v11(conn: &Connection) -> rusqlite::Result<()> {
             ON sources (id) WHERE probed_at IS NULL;
 
         UPDATE meta SET value = '11' WHERE key = 'schema_version';
+        COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// Schema v12 (#97): the fact sort keys as materialized columns on `items`, kept
+/// current by triggers.
+///
+/// Why the card asked: `sort:size` had SQLite re-evaluate the two-arm `MAX`
+/// subquery for every row of the match set — once per page row in the key column,
+/// again per key in the `ORDER BY`, and again in each cursor arm — measured at
+/// 569 ms a page against a 100 k-item library, about eleven times plan §6
+/// clause 1's budget, and flat with page depth. The card's option list was
+/// measure, not inherit: as a column the order costs what a column order costs,
+/// and that is what the scale probe re-measured (TESTING item 65 records the
+/// numbers; none are claimed here).
+///
+/// Why triggers rather than refreshing at the write sites: the columns must be
+/// right after **every** change to `media`/`sources` — the facts job, the store
+/// writers, a source added or removed, the dedupe merge (which *moves* sources
+/// with `UPDATE ... SET item_id` and re-inserts media rows), and raw fixture
+/// inserts in tests and probes. A list of write sites is a list that can miss
+/// one, and a missed refresh is a grid whose order lies; triggers cannot miss
+/// one. And the trigger body spells exactly [`crate::query::fact_key`] — the
+/// same expression the `size>`-style filters read — so the column and the
+/// subquery agree by construction, not by comment.
+///
+/// The backfill runs **before** the triggers are created, so a 100 k-item vault
+/// pays for it as one statement rather than per row. Idempotent like every
+/// other step: each `ALTER` is guarded on `pragma_table_info`, the triggers are
+/// `IF NOT EXISTS`, and re-running at v12 re-syncs the columns from the fact
+/// tables — which also makes the step its own repair.
+fn migrate_v12(conn: &Connection) -> rusqlite::Result<()> {
+    let mut adds: Vec<String> = Vec::new();
+    for (col, decl) in [
+        ("fact_bytes", "INTEGER"),
+        ("fact_duration_ms", "INTEGER"),
+        ("fact_width", "INTEGER"),
+        ("fact_source", "TEXT"),
+    ] {
+        if !has_column(conn, "items", col) {
+            adds.push(format!("ALTER TABLE items ADD COLUMN {col} {decl};"));
+        }
+    }
+    if !adds.is_empty() {
+        conn.execute_batch(&format!("BEGIN;\n{}\nCOMMIT;", adds.join("\n")))?;
+    }
+
+    // The definitions the query box sorts and filters by; the columns hold exactly
+    // what these spell.
+    let set_clause = format!(
+        "fact_bytes = {b}, fact_duration_ms = {d}, fact_width = {w}, fact_source = {s}",
+        b = crate::query::fact_key("bytes"),
+        d = crate::query::fact_key("duration_ms"),
+        w = crate::query::fact_key("width"),
+        s = crate::query::source_key(),
+    );
+
+    // One pass while no trigger exists to pay it per row.
+    conn.execute(&format!("UPDATE items SET {set_clause}"), [])?;
+
+    let recompute = |item: &str| format!("UPDATE items SET {set_clause} WHERE items.id = {item};");
+    // The giver's side of an update only matters when the row really changed hands, so
+    // a same-item write — every facts pass, every store — pays one item update, not two.
+    let recompute_giver = format!(
+        "UPDATE items SET {set_clause} WHERE items.id = OLD.item_id AND \
+         OLD.item_id <> NEW.item_id;"
+    );
+    // A `media` row only carries a fact when it is an original, so every media trigger
+    // is guarded on the same rule the definition reads (`ORIGINAL_MEDIA_ROW`, pinned by
+    // a test below): a thumbnail insert, re-encode or delete then costs nothing. A
+    // `sources` row always carries one. Media rows never move between items in today's
+    // writers (`merge_items` re-inserts them at the keeper), but `kind` and `item_id`
+    // are in the watched column list so a future writer that does move or re-class one
+    // cannot leave a stale key behind.
+    let original = |row: &str| format!("{row}.{}", crate::query::ORIGINAL_MEDIA_ROW);
+    let ddls = [
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_keys_media_ai AFTER INSERT ON media \
+             WHEN {new} BEGIN {} END",
+            recompute("NEW.item_id"),
+            new = original("NEW")
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_keys_media_au AFTER UPDATE OF bytes, \
+             duration_ms, width, kind, item_id ON media \
+             WHEN {new} OR {old} BEGIN {mine} {giver} END",
+            mine = recompute("NEW.item_id"),
+            giver = recompute_giver,
+            new = original("NEW"),
+            old = original("OLD")
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_keys_media_ad AFTER DELETE ON media \
+             WHEN {old} BEGIN {} END",
+            recompute("OLD.item_id"),
+            old = original("OLD")
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_keys_sources_ai AFTER INSERT ON sources BEGIN {} END",
+            recompute("NEW.item_id")
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_keys_sources_au AFTER UPDATE OF bytes, \
+             duration_ms, width, site, item_id ON sources BEGIN {mine} {giver} END",
+            mine = recompute("NEW.item_id"),
+            giver = recompute_giver
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_keys_sources_ad AFTER DELETE ON sources BEGIN {} END",
+            recompute("OLD.item_id")
+        ),
+    ];
+    for ddl in ddls {
+        conn.execute(&ddl, [])?;
+    }
+
+    conn.execute_batch(
+        "BEGIN;
+        UPDATE meta SET value = '12' WHERE key = 'schema_version';
         COMMIT;",
     )?;
     Ok(())
@@ -6760,6 +6883,386 @@ mod tests {
             cursor = page.next_cursor;
         }
         panic!("the walk never ended after 64 pages of {limit}: {seen:?}");
+    }
+
+    /// The kept columns answer exactly what the live definitions answer, row by row
+    /// over the rich fixture (#97): the v12 trigger has to have stored the very
+    /// expression the filters read, not something that happens to agree today. The
+    /// fixture is the strongest case available offline because it was written through
+    /// the ordinary helpers — the trigger is being checked on writes it was never
+    /// told about.
+    #[test]
+    fn the_fact_key_columns_answer_the_definitions_row_by_row() {
+        let conn = query_fixture();
+        let defs = [
+            ("fact_bytes", crate::query::fact_key("bytes")),
+            ("fact_duration_ms", crate::query::fact_key("duration_ms")),
+            ("fact_width", crate::query::fact_key("width")),
+            ("fact_source", crate::query::source_key()),
+        ];
+        for (col, expr) in defs {
+            let mismatch: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT count(*) FROM items WHERE \
+                         ({col} IS NULL) <> ({expr} IS NULL) OR \
+                         ({col} IS NOT NULL AND {expr} IS NOT NULL AND {col} <> {expr})"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(mismatch, 0, "{col} disagrees with its definition");
+        }
+        // The equality above must not be earned by every column being NULL everywhere:
+        // the fixture carries measured rows, and the order tests below pin their values.
+        let measured: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM items WHERE fact_bytes IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(measured > 0, "no fixture row has a measured size");
+        let sited: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM items WHERE fact_source IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(sited > 0, "no fixture row has a source slug");
+    }
+
+    /// The columns follow **every** fact write, and only those: a stored row added,
+    /// changed, or deleted moves the key; a thumbnail never does (it is not an
+    /// original); a source added, measured, moved to another item, or removed moves
+    /// it on both sides of the move (#97 — this is what the triggers are for, so no
+    /// write site has to remember to refresh anything).
+    #[test]
+    fn the_fact_key_columns_follow_every_fact_write() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for id in ["it1", "it2"] {
+            conn.execute(
+                "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES (?1,'post','t','0','0')",
+                params![id],
+            )
+            .unwrap();
+        }
+        let key = |item: &str, col: &str| -> Option<i64> {
+            conn.query_row(
+                &format!("SELECT {col} FROM items WHERE id = ?1"),
+                params![item],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(key("it1", "fact_bytes"), None, "nothing measured yet");
+        let src: Option<String> = conn
+            .query_row(
+                "SELECT fact_source FROM items WHERE id = 'it1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(src, None, "no source yet");
+
+        conn.execute(
+            "INSERT INTO media (item_id,kind,hash,mime,width,data,bytes) VALUES \
+             ('it1','full','h1','video/mp4',10,X'00',100)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(key("it1", "fact_bytes"), Some(100));
+        assert_eq!(key("it1", "fact_width"), Some(10));
+
+        // A thumbnail is not an original: its bytes must not join the key.
+        conn.execute(
+            "INSERT INTO media (item_id,kind,hash,mime,data,bytes) VALUES ('it1','thumb','h2','image/jpeg',X'00',9999)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(key("it1", "fact_bytes"), Some(100), "a tile is not media bytes");
+
+        conn.execute("UPDATE media SET bytes = 300 WHERE hash = 'h1'", [])
+            .unwrap();
+        assert_eq!(key("it1", "fact_bytes"), Some(300));
+        conn.execute(
+            "INSERT INTO media (item_id,kind,hash,mime,data,bytes) VALUES ('it1','full','h3','video/mp4',X'00',500)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(key("it1", "fact_bytes"), Some(500), "MAX over both rows");
+        conn.execute("DELETE FROM media WHERE hash = 'h3'", [])
+            .unwrap();
+        assert_eq!(key("it1", "fact_bytes"), Some(300), "and back when it goes");
+
+        conn.execute(
+            "INSERT INTO sources (item_id,site,url) VALUES ('it1','z','http://z/1')",
+            [],
+        )
+        .unwrap();
+        let src: Option<String> = conn
+            .query_row(
+                "SELECT fact_source FROM items WHERE id = 'it1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(src.as_deref(), Some("z"), "a source names the item's place");
+
+        conn.execute(
+            "INSERT INTO sources (item_id,site,url,bytes) VALUES ('it1','a','http://a/1',400)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(key("it1", "fact_bytes"), Some(400), "the bigger side wins");
+        let src: Option<String> = conn
+            .query_row(
+                "SELECT fact_source FROM items WHERE id = 'it1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(src.as_deref(), Some("a"), "MIN over the sites");
+
+        // Move the 'a' source to the other item: BOTH sides recompute — the receiver
+        // gains the slug, the giver loses it (and its size falls back to the media row).
+        conn.execute(
+            "UPDATE sources SET item_id = 'it2' WHERE url = 'http://a/1'",
+            [],
+        )
+        .unwrap();
+        let src1: Option<String> = conn
+            .query_row(
+                "SELECT fact_source FROM items WHERE id = 'it1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(src1.as_deref(), Some("z"), "the giver keeps its own remaining site");
+        assert_eq!(key("it1", "fact_bytes"), Some(300));
+        let src2: Option<String> = conn
+            .query_row(
+                "SELECT fact_source FROM items WHERE id = 'it2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(src2.as_deref(), Some("a"));
+        assert_eq!(key("it2", "fact_bytes"), Some(400));
+
+        // Deleting the item itself cascades over the fact rows; the trigger fires on
+        // rows whose item is already gone and updates nothing, which is the harmless
+        // side of the design — the surviving item's keys must not move.
+        conn.execute("DELETE FROM items WHERE id = 'it2'", [])
+            .unwrap();
+        assert_eq!(key("it1", "fact_bytes"), Some(300));
+    }
+
+    /// The dedupe merge is the sharpest write of all: it *moves* sources between
+    /// items with one `UPDATE ... SET item_id` and re-inserts media rows at the
+    /// keeper. The keeper's keys hold the merged library and the dropped item leaves
+    /// without taking anything with it (#97: no write site had to remember this).
+    #[test]
+    fn a_merge_moves_fact_keys_with_the_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for id in ["keep", "drop"] {
+            conn.execute(
+                "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES (?1,'post','t','0','0')",
+                params![id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO media (item_id,kind,hash,mime,data,bytes) VALUES ('keep','full','h1','video/mp4',X'00',100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sources (item_id,site,url) VALUES ('keep','z','http://z/1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media (item_id,kind,hash,mime,data,bytes) VALUES ('drop','full','h2','video/mp4',X'00',50)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sources (item_id,site,url,bytes) VALUES ('drop','m','http://m/1',700)",
+            [],
+        )
+        .unwrap();
+
+        merge_items(&conn, "keep", "drop").unwrap();
+
+        let (bytes, src): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT fact_bytes, fact_source FROM items WHERE id = 'keep'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(bytes, Some(700), "the moved source's measurement joins the key");
+        assert_eq!(src.as_deref(), Some("m"), "MIN of the keeper's and the moved sites");
+        let gone: i64 = conn
+            .query_row("SELECT count(*) FROM items WHERE id = 'drop'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(gone, 0);
+    }
+
+    /// A vault measured before the columns existed gets its keys from the v12
+    /// backfill, not from a facts re-run: the migration walks what `media` and
+    /// `sources` already answer. Rewound by dropping the triggers and the columns
+    /// and stamping v11 — the state a real upgrade arrives in — and an untracked
+    /// write lands while the vault is in that state, which the backfill still
+    /// counts because it reads the fact tables, not a journal (#97).
+    #[test]
+    fn v12_backfills_a_library_measured_before_the_columns_existed() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES ('old','post','t','0','0')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media (item_id,kind,hash,mime,data,bytes) VALUES ('old','full','h1','video/mp4',X'00',100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sources (item_id,site,url,bytes) VALUES ('old','a','http://a/1',250)",
+            [],
+        )
+        .unwrap();
+
+        for t in [
+            "fact_keys_media_ai",
+            "fact_keys_media_au",
+            "fact_keys_media_ad",
+            "fact_keys_sources_ai",
+            "fact_keys_sources_au",
+            "fact_keys_sources_ad",
+        ] {
+            conn.execute(&format!("DROP TRIGGER {t}"), []).unwrap();
+        }
+        for c in ["fact_bytes", "fact_duration_ms", "fact_width", "fact_source"] {
+            conn.execute(&format!("ALTER TABLE items DROP COLUMN {c}"), [])
+                .unwrap();
+        }
+        conn.execute(
+            "UPDATE meta SET value = '11' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        // A write with no columns and no triggers: the v12 backfill reads the fact
+        // tables, so this row is counted too.
+        conn.execute(
+            "INSERT INTO media (item_id,kind,hash,mime,data,bytes) VALUES ('old','video','h2','video/mp4',X'00',55)",
+            [],
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        let (bytes, src): (Option<i64>, Option<String>) = conn
+            .query_row(
+                "SELECT fact_bytes, fact_source FROM items WHERE id = 'old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(bytes, Some(250), "the backfill fills from media and sources as they stand");
+        assert_eq!(src.as_deref(), Some("a"));
+
+        // The triggers come back with the columns: a later write is followed again.
+        conn.execute(
+            "INSERT INTO media (item_id,kind,hash,mime,data,bytes) VALUES ('old','full','h3','video/mp4',X'00',4242)",
+            [],
+        )
+        .unwrap();
+        let bytes: Option<i64> = conn
+            .query_row("SELECT fact_bytes FROM items WHERE id = 'old'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(bytes, Some(4242));
+
+        // Idempotent: running the step again re-syncs to the same answers.
+        init_schema(&conn).unwrap();
+        let bytes: Option<i64> = conn
+            .query_row("SELECT fact_bytes FROM items WHERE id = 'old'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(bytes, Some(4242));
+        let trigs: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'fact_keys_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(trigs, 6);
+    }
+
+    /// The page a fact order actually ships (#97): the key is the column — in the
+    /// key column, in the order, and therefore in the cursor arms — and the
+    /// subquery appears nowhere in the statement. This is the shape the scale
+    /// probe then times, so the measurement and the shipping SQL stay the same
+    /// string.
+    #[test]
+    fn a_fact_order_pages_on_the_column_not_the_definition() {
+        let plan = query::parse("sort:size", Scope::Media).unwrap().plan();
+        let (sql, _) = page_statement(Scope::Media, &plan, None, 50);
+        assert!(sql.contains("items.fact_bytes AS _key0"), "{sql}");
+        assert!(
+            sql.contains("ORDER BY items.fact_bytes IS NULL, items.fact_bytes DESC, items.id"),
+            "{sql}"
+        );
+        assert!(!sql.contains("MAX(v"), "the page still re-evaluates the definition: {sql}");
+        assert!(!sql.contains("MIN(s.site)"), "the page still re-evaluates the site key: {sql}");
+    }
+
+    /// The guard on a media trigger is the query box's own original-row rule (#97), and
+    /// the pin is the trigger text rather than a value: a missing guard cannot show up
+    /// as a wrong answer — a thumbnail write computes the same key either way — only as
+    /// a slower store, which no value assertion would catch.
+    #[test]
+    fn the_media_triggers_guard_on_the_original_media_rule() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for name in [
+            "fact_keys_media_ai",
+            "fact_keys_media_au",
+            "fact_keys_media_ad",
+        ] {
+            let sql: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                sql.contains(crate::query::ORIGINAL_MEDIA_ROW),
+                "{name} recomputes an item for a thumbnail write: {sql}"
+            );
+        }
+        // A `sources` row always carries a fact, so its trigger carries no `WHEN` at
+        // all — guarding one would drop disk measurements. (Its *body* does mention the
+        // media rule: the definition reads both tables.)
+        let src: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'fact_keys_sources_ai'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            !src.contains("WHEN"),
+            "a source row always counts, so its trigger needs no guard: {src}"
+        );
     }
 
     /// A page hands back the keys SQLite ordered it by - a number for a byte count, a

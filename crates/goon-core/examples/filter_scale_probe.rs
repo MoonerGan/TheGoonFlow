@@ -65,8 +65,9 @@ const QUERIES: &[&str] = &[
     "-ext:gif",
     // #90: the order became something the box can say, so a typed order is part of what
     // the grid pays for, not a free re-render. These are the shapes the dropdown offers:
-    // a plain column, a fact key (a subquery per row), two keys, a fact under a filter,
-    // and the default order flipped. The walk in a typed order is its own section below.
+    // a plain column, a fact key (a materialized column since #97's schema v12), two
+    // keys, a fact under a filter, and the default order flipped. The walk in a typed
+    // order is its own section below.
     "sort:title",
     "sort:size",
     "sort:circle sort:title",
@@ -121,31 +122,7 @@ fn main() -> Result<(), String> {
     // total by itself, so the difference between the two columns is what the page
     // alone costs, which is the number stage S5 needs when it decides what to
     // re-run on every keystroke.
-    println!(
-        "{:<44} {:>9} {:>9} {:>9} {:>9} {:>9}",
-        "query", "grid+tot", "p95", "count p50", "count p95", "matches"
-    );
-    let mut worst = (0_u128, String::new());
-    for text in QUERIES {
-        let plan = query::parse(text, Scope::Media)
-            .unwrap_or_else(|e| panic!("{text:?} must parse for the probe: {}", e.message))
-            .plan();
-        let matches = db::count_matches(&conn, Scope::Media, &plan).expect("counts");
-        let page =
-            timed(|| db::search_items(&conn, Scope::Media, &plan, PAGE, None, true).expect("page"));
-        let total = timed(|| db::count_matches(&conn, Scope::Media, &plan).expect("counts"));
-        println!(
-            "{:<44} {:>8} ms {:>8} ms {:>8} ms {:>8} ms {:>9}",
-            text, page.0, page.1, total.0, total.1, matches
-        );
-        if page.1 > worst.0 {
-            worst = (page.1, (*text).to_string());
-        }
-    }
-    println!(
-        "\nslowest grid call (page + total): {:?} at {} ms",
-        worst.1, worst.0
-    );
+    query_table(&conn).map_err(|e| format!("the worked examples: {e}"))?;
 
     // The cost the grammar knowingly accepts, printed instead of left to be
     // discovered later: `CAST(created_at AS INTEGER)` makes an index on the TEXT
@@ -157,6 +134,23 @@ fn main() -> Result<(), String> {
     explain(&conn, "size>100mb");
     explain(&conn, "type:video");
 
+    // The three order sections, and nothing else. A full run of this file is minutes,
+    // and a card about the sort needs the orders, not the tag-shape study: this gate
+    // makes a run that fits the machine's foreground ceiling, and it says in its own log
+    // which sections it never ran (#97).
+    if std::env::var("GOON_SCALE_ORDERS_ONLY").is_ok() {
+        fact_key_costs(&conn).map_err(|e| format!("fact key columns: {e}"))?;
+        sort_costs(&conn).map_err(|e| format!("typed orders: {e}"))?;
+        println!("\nNOT MEASURED in this run: the index and cursor forms, the descending pair,");
+        println!("the tag predicate shape, the typed prefix read, paging and the delete shift,");
+        println!("the cardinality crossover and the shape choice: GOON_SCALE_ORDERS_ONLY asked");
+        println!("for the typed orders and the fact-key columns only. Every number above is the");
+        println!("same fixture, the same machine and the same shipping statements as a full run.");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
+
     // Decision 9 and the two cursor forms, measured with and without an index on the
     // grid sort key. Each of these sections creates and drops what it needs, so the
     // ones after it still describe the schema the app creates.
@@ -166,6 +160,12 @@ fn main() -> Result<(), String> {
     // whether the ~50 ms target is a budget the board has to restate or one the
     // code can meet.
     tag_predicate_shape(&conn).map_err(|e| format!("tag predicate shape: {e}"))?;
+
+    // #97: the fact order reads a materialized column now, so the card's open questions
+    // are measured here — what keeping the column current costs a fact write, what one
+    // 100 k-item upgrade pays, and whether an index on the key buys anything. It leaves
+    // the schema as the app creates it, so `sort_costs` after it times the shipping shape.
+    fact_key_costs(&conn).map_err(|e| format!("fact key columns: {e}"))?;
 
     // #90: the order is now a term in the box, so a typed order is part of what the grid
     // pays for. Read-only, and before `paging`, which ends by deleting rows.
@@ -371,12 +371,231 @@ fn page_costs(conn: &Connection, text: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The worked examples of plan §4, timed through the shipping entry points: the grid
+/// page **and** its paired total (`search_items`, the one call the desktop makes), and
+/// `count_matches` on its own, so the difference between the columns is what the page
+/// alone costs. Split out of `main` so the orders-only gate prints the same table a full
+/// run prints instead of a paraphrase of it.
+fn query_table(conn: &Connection) -> rusqlite::Result<()> {
+    println!(
+        "{:<44} {:>9} {:>9} {:>9} {:>9} {:>9}",
+        "query", "grid+tot", "p95", "count p50", "count p95", "matches"
+    );
+    let mut worst = (0_u128, String::new());
+    for text in QUERIES {
+        let plan = query::parse(text, Scope::Media)
+            .unwrap_or_else(|e| panic!("{text:?} must parse for the probe: {}", e.message))
+            .plan();
+        let matches = db::count_matches(conn, Scope::Media, &plan)?;
+        let page = timed(|| {
+            db::search_items(conn, Scope::Media, &plan, PAGE, None, true).expect("page")
+        });
+        let total = timed(|| db::count_matches(conn, Scope::Media, &plan).expect("counts"));
+        println!(
+            "{:<44} {:>8} ms {:>8} ms {:>8} ms {:>8} ms {:>9}",
+            text, page.0, page.1, total.0, total.1, matches
+        );
+        if page.1 > worst.0 {
+            worst = (page.1, (*text).to_string());
+        }
+    }
+    println!(
+        "\nslowest grid call (page + total): {:?} at {} ms",
+        worst.1, worst.0
+    );
+    Ok(())
+}
+
+/// #97: the fact sort keys stopped being a subquery and became columns on `items`
+/// filled by triggers (schema v12). Three questions the card left open, measured rather
+/// than inherited:
+///
+/// * the **write side**: the facts job writes `BATCH` = 200 measurements at a time
+///   (`apps/desktop/src-tauri/src/facts.rs`), so 200 stored-row updates are timed with
+///   the triggers keeping the keys, then again with the columns and triggers gone. The
+///   delta is what keeping one key current costs. The fixture's `media` rows hold an
+///   8-byte stub, so a row rewrite costs less here than in a real vault, which makes the
+///   trigger's share of the write **larger** here than it is in an app vault — a floor
+///   pointing the wrong way, and the record says so;
+/// * the **upgrade**: one 100 k-item vault rewound to v11 (columns and triggers dropped,
+///   one fact written while nothing was keeping the keys), then migrated as a single
+///   timed pass, with every column checked against its own definition afterwards;
+/// * the **index options**: the card's second option, an index over fact-carrying items,
+///   tried in three shapes — plain, partial, and one shaped like the shipping
+///   `ORDER BY` (`fact_bytes IS NULL, fact_bytes DESC, id`) — each created, `ANALYZE`d
+///   so the planner is not guessing, printed from `EXPLAIN QUERY PLAN`, and timed. Each
+///   is dropped again: the app creates no index on the key.
+fn fact_key_costs(conn: &Connection) -> rusqlite::Result<()> {
+    const TRIGGERS: [&str; 6] = [
+        "fact_keys_media_ai",
+        "fact_keys_media_au",
+        "fact_keys_media_ad",
+        "fact_keys_sources_ai",
+        "fact_keys_sources_au",
+        "fact_keys_sources_ad",
+    ];
+    const COLUMNS: [&str; 4] = [
+        "fact_bytes",
+        "fact_duration_ms",
+        "fact_width",
+        "fact_source",
+    ];
+
+    println!("\n=== #97: what the fact keys as columns cost ===");
+
+    // The facts job's own batch. `SET bytes = bytes` writes the same value on purpose:
+    // the trigger fires because the column is written, and re-measuring must not drift
+    // the numbers every later section reads.
+    let batch: Vec<i64> = conn
+        .prepare("SELECT id FROM media WHERE kind = 'full' LIMIT 200")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if batch.len() < 200 {
+        panic!(
+            "the fixture offered {} stored rows to write, not 200",
+            batch.len()
+        );
+    }
+    let write_batch = |c: &Connection| {
+        for id in &batch {
+            c.execute(
+                "UPDATE media SET bytes = bytes WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .expect("fact write");
+        }
+    };
+
+    let with = timed(|| write_batch(conn));
+    for t in TRIGGERS {
+        conn.execute(&format!("DROP TRIGGER {t}"), [])?;
+    }
+    for c in COLUMNS {
+        conn.execute(&format!("ALTER TABLE items DROP COLUMN {c}"), [])?;
+    }
+    conn.execute(
+        "UPDATE meta SET value = '11' WHERE key = 'schema_version'",
+        [],
+    )?;
+    // One write in the state a real upgrade arrives in: no columns, nothing keeping
+    // them. The v12 backfill reads the fact tables rather than a journal, so this row
+    // is counted by the upgrade below.
+    conn.execute(
+        "UPDATE media SET bytes = bytes WHERE id = ?1",
+        rusqlite::params![batch[0]],
+    )?;
+    let without = timed(|| write_batch(conn));
+    let delta = with.0 as i64 - without.0 as i64;
+    println!(
+        "  one facts batch ({} stored measurements): {} ms with the keys kept, {} ms with them gone",
+        batch.len(),
+        with.0,
+        without.0
+    );
+    println!(
+        "    keeping a key current costs {delta} ms a batch, {:.1} us a row (p95 {} vs {} ms)",
+        (delta as f64 * 1000.0) / batch.len() as f64,
+        with.1,
+        without.1
+    );
+
+    let upgraded = Instant::now();
+    db::init_schema(conn)?;
+    println!(
+        "  v11 -> v12 over {ITEMS} items, one pass: {} ms ({} columns backfilled, {} triggers created)",
+        upgraded.elapsed().as_millis(),
+        COLUMNS.len(),
+        TRIGGERS.len()
+    );
+
+    // Right, not just fast: every column against the definition the query box filters
+    // by, read from `query::fact_key` itself rather than paraphrased here.
+    let defs = [
+        ("fact_bytes", query::fact_key("bytes")),
+        ("fact_duration_ms", query::fact_key("duration_ms")),
+        ("fact_width", query::fact_key("width")),
+        ("fact_source", query::source_key()),
+    ];
+    let mut disagree = 0_i64;
+    for (col, expr) in &defs {
+        let rows: i64 = conn.query_row(
+            &format!(
+                "SELECT count(*) FROM items WHERE ({col} IS NULL) <> ({expr} IS NULL) \
+                 OR ({col} IS NOT NULL AND {expr} IS NOT NULL AND {col} <> {expr})"
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+        disagree += rows;
+    }
+    println!("  rows whose column disagrees with its definition after the upgrade: {disagree}");
+
+    // The reads, in the two shapes the card names: the fact order over the whole view,
+    // and a fact order under a tag filter. The plan SQLite picks is printed each time,
+    // because whether the index is used at all is the answer, not a detail.
+    let read_orders = |label: &str| -> rusqlite::Result<()> {
+        for text in ["sort:size", "big_breasts sort:size:asc"] {
+            let plan = query::parse(text, Scope::Media)
+                .unwrap_or_else(|e| panic!("{text:?} must parse for the probe: {}", e.message))
+                .plan();
+            let page = timed(|| {
+                db::search_items(conn, Scope::Media, &plan, PAGE, None, true).expect("page + total")
+            });
+            let first = db::search_items(conn, Scope::Media, &plan, PAGE, None, false)?;
+            let (sql, params) = db::page_statement(Scope::Media, &plan, first.next_cursor.as_ref(), PAGE);
+            explain_shape(conn, &format!("{label} | {text}"), &sql, &params);
+            println!(
+                "    {text}: page 1 + its total p50 {} ms, p95 {} ms",
+                page.0, page.1
+            );
+        }
+        Ok(())
+    };
+
+    println!("\n  the schema the app creates (no index on the key):");
+    read_orders("no index")?;
+    for (label, name, ddl) in [
+        (
+            "plain",
+            "items_fact_bytes_plain",
+            "CREATE INDEX items_fact_bytes_plain ON items (fact_bytes)",
+        ),
+        (
+            "order-shaped",
+            "items_fact_bytes_order",
+            "CREATE INDEX items_fact_bytes_order ON items \
+             ((fact_bytes IS NULL), fact_bytes DESC, id)",
+        ),
+        (
+            "partial",
+            "items_fact_bytes_partial",
+            "CREATE INDEX items_fact_bytes_partial ON items (fact_bytes) \
+             WHERE fact_bytes IS NOT NULL",
+        ),
+    ] {
+        let made = Instant::now();
+        conn.execute(ddl, [])?;
+        let made_ms = made.elapsed().as_millis();
+        let analyzed = Instant::now();
+        conn.execute("ANALYZE", [])?;
+        println!(
+            "\n  {label} index ({ddl}) — built in {made_ms} ms, ANALYZE {} ms:",
+            analyzed.elapsed().as_millis()
+        );
+        read_orders(label)?;
+        conn.execute(&format!("DROP INDEX {name}"), [])?;
+    }
+    println!("\n  every index above dropped again; a v12 vault carries no index on the key.");
+    Ok(())
+}
+
 /// #90: what a typed order costs at the design target, and what it costs to **keep
 /// reading** in it. The grid's own order has `items_updated_idx` behind it and its cursor
-/// form written out beside it; a `sort:` over a fact has neither — its key is a subquery,
-/// and the keyset comparison mentions that subquery once per arm. So the sort and the walk
-/// are measured here instead of assumed free: the deep-page line is the one that decides
-/// whether a sorted grid still meets the ~50 ms budget decision 9 set for the page.
+/// form written out beside it; a `sort:` over a fact has the first and not the second —
+/// since #97 its key is a materialized column, with no index behind it, and the keyset
+/// comparison mentions that column once per arm. So the sort and the walk are measured
+/// here instead of assumed free: the deep-page line is the one that decides whether a
+/// sorted grid still meets the ~50 ms budget decision 9 set for the page.
 fn sort_costs(conn: &Connection) -> rusqlite::Result<()> {
     for text in [
         "sort:title",
