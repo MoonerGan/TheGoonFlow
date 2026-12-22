@@ -411,6 +411,15 @@ proxy if you set one).
   **Re-fetch metadata** to visit all of the item's sources and pull in cover
   art, tags, title and version it was missing. Each source reports what it
   gave (or why it failed) right in the editor.
+- **Archive contents (both editors):** an item with an archive among its sources gets a section
+  listing what is inside it — counts first, then entries — read from the container's own
+  index, so nothing is unpacked to make the list. Press a picture or a video entry to look at it:
+  a still is decoded in memory, a clip plays from the app's own local stream, and pressing the
+  entry again closes it. An entry this build cannot read is still listed and says why in one line
+  (password-protected, a packer with no decoder here, a name that points outside the archive,
+  bigger than it will stream). `.rar` and `.7z` have no reader in this build and say that
+  instead of an empty list. **Extract zip…** stays the way to make a game launchable; this
+  section writes no file anywhere.
 - **Query** (sidebar, both views): one box, one grammar. A bare word is one tag
   (`renpy`); `tag:"…"` is an exact name with its namespace; a quoted phrase
   searches titles and circles; `source:` is provenance (`source:dlsite`,
@@ -586,6 +595,8 @@ proxy if you set one).
 | Wrong passphrase loop | No recovery — that's crypto, not a bug. Restore from a backup or nuke & restart. |
 | Import found 0 games | The scan goes 5 levels deep; the game folder itself must contain the engine files. A Ren'Py game is recognized even when it ships only compiled `game/*.rpa` files — if a folder still isn't recognized, the import's answer **names the counts and its
   detail tells you exactly what it saw**: folders checked, archives found (7z/rar must be extracted first; a .zip game goes through *+ Game zip*), folders that almost matched, and the picked folder's top-level contents. Selecting the game's folder directly always works. |
+| Want to look inside an archive without unpacking it | Open the item: the **Archive contents** section lists what is in it and opens a picture or a clip straight out of the container, writing nothing next to the archive. |
+| That section says "no rar reader in this build" | This build has no reader for `.rar` or `.7z`, so it names the container it cannot read instead of showing an empty list. Unpack it with your own archiver, then **Link folder…** the result. |
 | Bookmark import feels slow | It's probably the *enrich online* fetch, which is deliberately polite (one request per site, several seconds apart for some sites). The activity strip shows exactly which link it's on. Hit **Stop** any time — everything imported so far is kept — and re-run with enrich off (or import again later with just the new bookmarks); duplicates are skipped automatically. |
 | Clip says "…is disabled — enable it under Settings" | That site is switched off (repack mirrors ship off). Turn it on in *Settings* and clip again. |
 | Clip says "can't identify that link" | It is not a media file and not a site the app knows yet. Site support grows over time; the link text itself is never lost if you keep it in your browser. |

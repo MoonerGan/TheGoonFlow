@@ -19,6 +19,8 @@
     addMod,
     addSource,
     applyMod,
+    archiveContents,
+    archiveEntry,
     deleteItem,
     deleteMod,
     getItem,
@@ -40,6 +42,9 @@
     storeVideo,
     updateItem,
     videoInfo,
+    type ArchiveContents,
+    type ArchiveEntry,
+    type ArchiveFrame,
     type CandidateImage,
     type EnrichReport,
     type ExtractPlan,
@@ -142,6 +147,17 @@
   let extracting = $state(false);
   let confirmExtract = $state(false);
 
+  // #94: what the archive sources of this item hold. A listing reads only the
+  // container's index, so it is cheap enough to run whenever the dialog opens, and
+  // it runs for every kind of item — an art pack in a zip is a gallery, not a game.
+  let archives = $state<ArchiveContents[]>([]);
+  const ARCHIVE_PAGE = 24;
+  let showAllArchive = $state(false);
+  let readingArchive = $state<string | null>(null);
+  // One entry open at a time: a hundred pictures in a zip would otherwise be a
+  // hundred unpacked bodies sitting in the webview.
+  let openArchive = $state<{ key: string; frame: ArchiveFrame } | null>(null);
+
   // mods / tool recipes (#25, games only)
   let mods = $state<ModRow[]>([]);
   let modKind = $state<"mtool" | "cheat" | "other" | "dll">("mtool");
@@ -212,6 +228,13 @@
       // #53: what pictures the source pages offered. Games too - an f95 thread
       // clip is a game item whose art lives in attachments.
       await loadImages();
+      // #94: what this item's archives hold. An item with no archive source
+      // answers a refusal, which is the same visible nothing as having none.
+      try {
+        archives = await archiveContents(item.id);
+      } catch {
+        // advisory, like the launch preview beside it
+      }
       if (isGame) {
         try {
           launchPlan = await previewLaunch(item.id);
@@ -595,6 +618,37 @@
     }
   }
 
+  /** an entry's size in the unit that fits it; a 40 KB picture is not "0.0 MB" */
+  function entrySize(n: number): string {
+    if (n >= 1024 * 1024) return mb(n);
+    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+    return `${n} B`;
+  }
+
+  /**
+   * Read one entry of one archive and show it (#94). Nothing is extracted: the still
+   * arrives as inline bytes and the video plays from the session stream, so the
+   * game's own folder and its archive stay exactly as they are. Pressing the entry
+   * that is already open closes it. The key is the archive's index and the entry's
+   * position in the listing rather than its name, because a zip is allowed two
+   * entries with the same name and a name-keyed preview would light up both rows.
+   */
+  async function openArchiveEntry(at: number, i: number, e: ArchiveEntry) {
+    const key = `${at}:${i}`;
+    if (openArchive?.key === key) {
+      openArchive = null;
+      return;
+    }
+    readingArchive = key;
+    try {
+      openArchive = { key, frame: await archiveEntry(item.id, at, e.name) };
+    } catch (err) {
+      bad(String(err));
+    } finally {
+      readingArchive = null;
+    }
+  }
+
   function mb(n: number | null): string {
     return n ? `${(n / (1024 * 1024)).toFixed(1)} MB` : "unknown size";
   }
@@ -834,6 +888,79 @@
           {/if}
         {/if}
       </Section>
+
+      {#if archives.length > 0}
+        <Section
+          title="Archive contents"
+          count={archives.length}
+          hint="— read inside the container; nothing is written out"
+        >
+          {#each archives as a, at (at)}
+            <div class="field-label">
+              {a.label}
+              <span class="hint">
+                — {a.container}, {a.pictures} picture{a.pictures === 1 ? "" : "s"},{" "}
+                {a.videos} video{a.videos === 1 ? "" : "s"}
+                {#if a.problems}, {a.problems} that cannot be read{/if}
+              </span>
+            </div>
+            {#each a.notes as n}
+              <p class="hint">{n}</p>
+            {/each}
+            {#if a.readable && a.entries.length > 0}
+              {#each a.entries.slice(0, showAllArchive ? a.entries.length : ARCHIVE_PAGE) as e, i (i)
+              }
+                {@const key = `${at}:${i}`}
+                <div class="source-row">
+                  {#if e.problem}
+                    <code title={e.name}>{e.name}</code>
+                    <span class="hint" title={e.problem}>{e.problem}</span>
+                  {:else if e.media === "picture" || e.media === "video"}
+                    <button
+                      class="ghost"
+                      disabled={readingArchive !== null}
+                      onclick={() => openArchiveEntry(at, i, e)}
+                      title="read this entry into memory; nothing is written to disk"
+                    >
+                      {readingArchive === key ? "Reading…" : e.name}
+                    </button>
+                    <span class="hint">{entrySize(e.bytes)}</span>
+                  {:else}
+                    <code title={e.name}>{e.name}</code>
+                    <span class="hint">{entrySize(e.bytes)}</span>
+                  {/if}
+                </div>
+                {#if openArchive?.key === key}
+                  <div class="archive-preview">
+                    {#if openArchive.frame.data && openArchive.frame.mime}
+                      <img
+                        src={`data:${openArchive.frame.mime};base64,${openArchive.frame.data}`}
+                        alt={e.name}
+                      />
+                    {:else if openArchive.frame.play}
+                      <!-- svelte-ignore a11y_media_has_caption -->
+                      <!-- #94: the entry's bytes stream over the app's own session
+                           stream; there is no file and no caption track to point at. -->
+                      <video src={openArchive.frame.play} controls preload="metadata"></video>
+                    {/if}
+                    {#if openArchive.frame.note}
+                      <p class="hint">{openArchive.frame.note}</p>
+                    {/if}
+                  </div>
+                {/if}
+              {/each}
+              {#if a.entries.length > ARCHIVE_PAGE}
+                <div class="row">
+                  <button class="ghost" onclick={() => (showAllArchive = !showAllArchive)}>
+                    {showAllArchive ? "Show fewer" : `Show all ${a.entries.length}`}
+                  </button>
+                  <span class="hint">{a.entries.filter((x) => !x.problem).length} can be read</span>
+                </div>
+              {/if}
+            {/if}
+          {/each}
+        </Section>
+      {/if}
 
       {#if isGame}
         <Section

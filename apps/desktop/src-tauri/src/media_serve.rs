@@ -73,12 +73,24 @@ pub type VaultResolver = Arc<dyn Fn(i64, u64, u64) -> Option<VaultWindow> + Send
 /// grant was probed through it: the same proxy policy that proved the host
 /// answers `206` is the one that has to serve it.
 enum Grant {
-    Disk { path: PathBuf, mime: String },
+    Disk {
+        path: PathBuf,
+        mime: String,
+    },
     Link {
         url: String,
         mime: String,
         total: u64,
         client: reqwest::Client,
+    },
+    /// #94: one entry inside a container on this machine. The bytes are read out of
+    /// the archive per window and never written out first — that is the card's rule
+    /// ("without extracting to disk"), and it is why this is its own grant shape
+    /// rather than a `Disk` grant at a path that does not exist.
+    Archive {
+        path: PathBuf,
+        entry: String,
+        mime: String,
     },
 }
 
@@ -345,6 +357,41 @@ impl Session {
         };
         format!("http://127.0.0.1:{}/{}/link/{token}", self.port, self.key)
     }
+
+    /// #94: grant one entry of an archive this app resolved from the item's own
+    /// `file:///` source. Re-granting the same entry returns the same url, so a
+    /// player that re-opens the same clip keeps its buffer. The archive's path never
+    /// crosses to the webview, and neither does the entry name it was granted under
+    /// beyond the token that stands for it.
+    pub fn grant_archive(&self, path: PathBuf, entry: String, mime: String) -> String {
+        let token = {
+            let mut book = self.shared.grants.lock().unwrap();
+            match book
+                .by_token
+                .iter()
+                .find(|(_, g)| {
+                    matches!(g, Grant::Archive { path: p, entry: e, .. } if *p == path && *e == entry)
+                })
+                .map(|(t, _)| t.clone())
+            {
+                Some(existing) => existing,
+                None => {
+                    let token = secret();
+                    book.by_token.insert(
+                        token.clone(),
+                        Grant::Archive { path, entry, mime },
+                    );
+                    book.order.push(token.clone());
+                    evict_oldest(&mut book);
+                    token
+                }
+            }
+        };
+        format!(
+            "http://127.0.0.1:{}/{}/archive/{token}",
+            self.port, self.key
+        )
+    }
 }
 
 fn evict_oldest(book: &mut GrantBook) {
@@ -524,6 +571,7 @@ fn route(method: &str, target: &str, range: Option<&str>, shared: &Shared) -> Ou
         "vault" => vault_window(ident, range, shared),
         "disk" => disk_window(ident, range, shared),
         "link" => link_window(ident, range, shared),
+        "archive" => archive_window(ident, range, shared),
         _ => not_found(),
     }
 }
@@ -583,6 +631,11 @@ fn lookup_grant(shared: &Shared, token: &str) -> Option<Grant> {
                 mime: mime.clone(),
                 total: *total,
                 client: client.clone(),
+            },
+            Grant::Archive { path, entry, mime } => Grant::Archive {
+                path: path.clone(),
+                entry: entry.clone(),
+                mime: mime.clone(),
             },
         })
 }
@@ -657,6 +710,52 @@ fn link_window(ident: &str, range: Option<&str>, shared: &Shared) -> Outcome {
         }
         Plan::Whole => unsatisfiable(total), // total == 0: an empty body answers nothing
     }
+}
+
+/// #94: one window of one entry inside an archive, read **in memory** per request.
+/// The window numbers come from the entry's own unpacked size, not the archive's
+/// file size, which is what lets a player seek an entry that never existed as a
+/// file. A stored entry is a positioned read inside the archive; a deflated entry is
+/// walked from the start of its stream, and `archive::read_window`'s measured cost
+/// for that walk is in `docs/TESTING.md` — it is the reason the grant step refuses an
+/// entry over the ceiling instead of letting a player stall on one.
+fn archive_window(ident: &str, range: Option<&str>, shared: &Shared) -> Outcome {
+    let Some(Grant::Archive { path, entry, mime }) = lookup_grant(shared, ident) else {
+        return not_found();
+    };
+    // The head window doubles as the metadata, exactly as `vault_window` does: the
+    // entry's unpacked size is what `plan` clips against, and it is re-read per
+    // request, so an archive replaced on disk since the grant is answered with the
+    // numbers of the bytes this response really reads.
+    let head = match crate::archive::read_window(&path, &entry, 0, WINDOW) {
+        Ok(w) => w,
+        Err(e) => return archive_says(e),
+    };
+    let total = head.total;
+    match clip_whole(plan(range, total), total) {
+        Plan::Whole => whole_outcome(mime, 0, Body::Bytes(Vec::new())),
+        Plan::Unsatisfiable => unsatisfiable(total),
+        Plan::Partial { start, end } => {
+            let want = end - start + 1;
+            if start == 0 && want <= head.bytes.len() as u64 {
+                let mut bytes = head.bytes;
+                bytes.truncate(want as usize);
+                return partial_outcome(mime, 0, bytes, total);
+            }
+            match crate::archive::read_window(&path, &entry, start, want) {
+                Ok(w) if w.bytes.is_empty() => unsatisfiable(w.total),
+                Ok(w) => partial_outcome(mime, start, w.bytes, w.total),
+                Err(e) => archive_says(e),
+            }
+        }
+    }
+}
+
+/// The answer when the container is there, the entry is named in it, and the bytes
+/// still refuse to come out. Not 404 (the grant exists) and not 416 (the seek is
+/// fine): the archive is the thing that failed, and its sentence is what is sent.
+fn archive_says(e: String) -> Outcome {
+    text(422, "Unprocessable Entity", format!("{e}\n"))
 }
 
 async fn link_window_bytes(
@@ -1116,6 +1215,115 @@ mod tests {
         assert_eq!(header(&headers, "content-range").as_deref(), Some("bytes 0-9/10"));
         assert_eq!(tail, &body[..10]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #94: an entry inside an archive answers over the same stream as a stored row
+    /// or a loose file, and the numbers it answers with are the entry's **unpacked**
+    /// size. That is the point of the whole path: no file holding those bytes ever
+    /// existed, so a size taken from anywhere else would be somebody else's number.
+    #[test]
+    fn an_archive_entry_answers_ranges_over_the_session_stream() {
+        let (_locked, session, _) = vault_session(1024);
+        let b = crate::Scratch::new("goon-archive-serve", "windows");
+        let z = b.join("pack.zip");
+        let body = avi_body(60_000);
+        let file = std::fs::File::create(&z).expect("archive file");
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::FileOptions::<()>::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zw.start_file("clip.avi", opts).expect("entry");
+        std::io::Write::write_all(&mut zw, &body).expect("entry bytes");
+        zw.finish().expect("central directory");
+        // The container is bigger than the entry it holds, so a `total` read from
+        // the file would be visibly wrong below.
+        assert!(z.metadata().unwrap().len() > body.len() as u64);
+
+        let url = session.grant_archive(z.clone(), "clip.avi".into(), "video/x-msvideo".into());
+        let (status, headers, win) = get(&url, Some("bytes=1000-2047"));
+        assert_eq!(status, 206);
+        assert_eq!(
+            header(&headers, "content-range").as_deref(),
+            Some("bytes 1000-2047/60000")
+        );
+        assert_eq!(win, &body[1000..2048]);
+
+        // A plain GET is one window of the entry, as with a disk grant.
+        let (status, headers, head) = get(&url, None);
+        assert_eq!(status, 206);
+        assert_eq!(head.len(), body.len());
+        assert_eq!(
+            header(&headers, "content-range").as_deref(),
+            Some("bytes 0-59999/60000")
+        );
+
+        // Past the end of the **entry**, not past the end of the archive file: the
+        // file has bytes at that offset and they are not the player's bytes.
+        let (status, headers, _) = get(&url, Some(&format!("bytes={}-", body.len() + 1)));
+        assert_eq!(status, 416);
+        assert_eq!(
+            header(&headers, "content-range").as_deref(),
+            Some("bytes */60000")
+        );
+
+        // Re-granting the same entry is the same token, so a player that re-opens a
+        // clip keeps its buffer instead of minting a second window into one entry.
+        assert_eq!(
+            session.grant_archive(z.clone(), "clip.avi".into(), "video/x-msvideo".into()),
+            url
+        );
+
+        // An entry the archive does not hold is a sentence, not an empty 200 and not
+        // a 404 that hides the reason.
+        let bad = session.grant_archive(z, "nope.avi".into(), "video/x-msvideo".into());
+        let (status, _, answer) = get(&bad, Some("bytes=0-99"));
+        assert_eq!(status, 422);
+        let said = String::from_utf8_lossy(&answer).to_string();
+        assert!(said.contains("nope.avi"), "sentence was: {said}");
+
+        // A grant survives the archive being deleted; the answer says the file is
+        // gone rather than serving zeroes, which is the failure #79 refuses
+        // everywhere else in this module.
+        let gone = b.join("was-here.zip");
+        std::fs::write(&gone, b"PK\x05\x06 then nothing").expect("junk archive");
+        let url2 = session.grant_archive(gone.clone(), "clip.avi".into(), "video/x-msvideo".into());
+        std::fs::remove_file(&gone).expect("removed the archive");
+        let (status, _, answer) = get(&url2, Some("bytes=0-99"));
+        assert_eq!(status, 422);
+        let said = String::from_utf8_lossy(&answer).to_string();
+        assert!(said.contains("cannot open"), "sentence was: {said}");
+    }
+
+    #[test]
+    fn an_archive_grant_is_not_a_way_to_read_a_whole_archive() {
+        // The token stands for one entry of one container. Asking it for more than
+        // the transport chunk is clipped to the chunk, so no request can make the app
+        // allocate an entry it was never going to show.
+        let (_locked, session, _) = vault_session(1024);
+        let b = crate::Scratch::new("goon-archive-serve", "clip");
+        let z = b.join("big.zip");
+        let body = avi_body(900_000);
+        let file = std::fs::File::create(&z).expect("archive file");
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::FileOptions::<()>::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zw.start_file("clip.avi", opts).expect("entry");
+        std::io::Write::write_all(&mut zw, &body).expect("entry bytes");
+        zw.finish().expect("central directory");
+        let url = session.grant_archive(z, "clip.avi".into(), "video/x-msvideo".into());
+        let (status, headers, win) = get(
+            &url,
+            Some(&format!("bytes=0-{}", media::RANGE_CHUNK + 1000)),
+        );
+        assert_eq!(status, 206);
+        assert!(
+            (win.len() as u64) <= media::RANGE_CHUNK,
+            "one request asked for {} bytes",
+            win.len()
+        );
+        assert_eq!(
+            header(&headers, "content-range").as_deref(),
+            Some("bytes 0-899999/900000")
+        );
     }
 
     #[test]

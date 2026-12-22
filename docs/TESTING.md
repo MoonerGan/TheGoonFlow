@@ -3572,4 +3572,167 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         service-worker claim behind the two folders* (`dom.serviceWorkers.enabled=false` on hardened
         profiles) is the README's, not re-measured.
 
+    70. **Does an archive in the library show what is inside it, and does reading one touch the
+        disk?** `apps\desktop\src-tauri\src\archive.rs` (#94). The app could already unpack an archive
+        beside itself (`extract.rs`, #17), which is what a game's launcher needs and nothing else: an
+        art pack in a `.zip` holds a hundred pictures, and the only way to look at one of them was to
+        write all hundred out next to the archive. This module reads the container instead of unpacking
+        it — its index for the listing, one entry's bytes in memory when a picture is opened, windows of
+        one entry for a player that seeks a video — and the editor shows the result in an **Archive
+        contents** section that works for a game and for a media item alike.
+
+        The card's two rules are each pinned by a test rather than by review:
+
+        | the rule | where it holds | what the test does |
+        | --- | --- | --- |
+        | never overwrite a game's own files | the module has **no write path**: it opens the container read-only and never joins an entry name to a folder, so a zip-slip name has nothing to escape *into* | `listing_and_reading_write_no_file_anywhere` takes a census of its scratch folder (`name\tsize`, sorted), lists and reads every entry of an archive holding `../outside.png`, and requires the census back unchanged, with no `outside.png` beside the archive. `a_zip_slip_entry_is_listed_flagged_and_never_written` adds that the entry is still listed, still flagged, and still readable — refusing its bytes would hide what the archive holds |
+        | a corrupt entry is reported by name, not skipped | a listing reads only the central directory (`by_index_raw`), which never decompresses, so one bad entry cannot hide the other ninety | `a_corrupt_entry_is_reported_by_name_when_it_is_read` breaks one entry's data and leaves its index intact: both entries are still listed (`problems: 0`, because a listing cannot know a CRC it has not read), the healthy entry still reads, and the broken one answers `"bad.png": the archive could not unpack it (…)` |
+
+        Listing is cheap enough to run whenever the dialog opens, and it is the whole listing:
+        `listing_sees_pictures_videos_and_names_the_rest` counts a **120-entry** archive and requires
+        all 120 pictures back, so a container that lists only part of itself is caught.
+
+        **Listed is not readable**, and that distinction is what makes a damaged or unreadable archive
+        answer something instead of an empty list. Every refusal names its entry:
+
+        | the sentence | when it is said | test |
+        | --- | --- | --- |
+        | `"art.png" is packed with method 12, which this build cannot decode` | the index's method number has no decoder linked here (`deflate` only), so the entry is listed, named, and the number tells a person which reader would have to be added | `an_unsupported_method_is_named_not_guessed` |
+        | `"page.png" is password-protected` | general-purpose bit 0 set; the entry is still listed as a picture and a read repeats the reason | `an_encrypted_entry_is_refused_by_name_not_by_empty_list` |
+        | `"../escape.png" names a path outside the archive` | a traversal name, flagged on the listing | `a_zip_slip_entry_is_listed_flagged_and_never_written` |
+        | `"empty.png" has no size in the archive's own index` | a streamed zip that recorded no size, where the read ceiling is the only number there is | `a_zero_sized_entry_is_named_and_the_read_cap_is_named` |
+        | `no rar reader in this build — the contents are not listed` | `.rar` / `.cbr`, `.7z` / `.cb7`: the container is named, the note says what is missing, no entry is invented. `container_of` maps the extension, and the comic-book spellings are the same containers under another name, so answering "not an archive" for a `.cbz` would be a lie | `a_rar_or_7z_says_what_it_is_instead_of_an_empty_list`, `a_cbz_is_a_zip_and_a_cb7_is_not` |
+        | `unreadable zip: …` / `cannot open: …` / `this file is not an archive format this app knows` | an index that will not parse, an archive deleted after the item was added, and a file that is no container at all — three different facts, three sentences | `an_unreadable_index_and_a_missing_file_both_say_so` |
+        | `"link.png" is a symlink entry — never followed` | a symlink entry in the index: listed, named, and never followed | **no test** — no archive with a symlink entry was built here (see below) |
+        | an entry called `lies.jpg` reads back as `image/png` | a name is a claim and the bytes decide (#46). The listing's mime is labelled as the name's claim; `read_entry` and `head_mime` re-sniff magic | `a_picture_is_named_by_its_bytes_not_its_name` |
+
+        **Windows, because a player seeks.** An entry streams over the same loopback media stream as a
+        vault row or a loose file (#79), and the numbers it answers with are the entry's **unpacked**
+        size: `an_archive_entry_answers_ranges_over_the_session_stream` puts a 60 000-byte entry inside
+        an archive file bigger than the entry, requires `bytes 1000-2047/60000`, requires 416 with
+        `bytes */60000` past the *entry* (the file has bytes at that offset and they are not the
+        player's bytes), requires the same token again when the same entry is re-granted, and requires
+        that an entry the archive does not hold answers `422` with a sentence naming it instead of a 404
+        that hides the reason. `an_archive_grant_is_not_a_way_to_read_a_whole_archive` keeps one request
+        inside `media::RANGE_CHUNK`, so a token for one entry cannot be made to allocate a container.
+
+        A **stored** entry's window is a positioned read inside the container; a **deflated** entry's
+        window is a walk from the start of its stream, because a deflate stream cannot be entered in the
+        middle. Both paths return the same bytes — `windows_of_a_deflated_entry_are_the_same_bytes_as_the_whole`
+        and `windows_of_a_stored_entry_are_the_bytes_at_that_offset` reassemble the entry from windows and
+        compare it with the whole read — and the cost asymmetry is measured, not assumed. It is printed by
+        `a_deflated_window_costs_a_walk_and_the_walk_is_measured` (debug test binary, one run, this box)
+        and **printed rather than asserted**, because a duration in the assertion list would make a
+        slower disk fail the suite for a reason that is not the fact being measured (#49):
+
+        | what was measured | result |
+        | --- | --- |
+        | the fixture | a 32 MiB entry, 32 MiB packed — an incompressible body, because a video is already compressed and deflate buys it nothing; pricing the walk on bytes that squash 100:1 would be a number nobody could use |
+        | worst **stored** seek (the last window) | 6 ms |
+        | worst **deflated** seek (walks the whole stream) | 111 ms |
+        | first deflated window (offset 0) | 0 ms |
+        | eight seeks spread over the entry | stored 0 ms, deflated 386 ms |
+        | the whole entry, read straight through in eight 4 MiB windows (the transport chunk) | stored 12 ms, deflated 503 ms |
+
+        A 111 ms walk covers 32 MiB, so a walk costs roughly 3.5 ms per MiB here, and it is linear in the
+        offset by construction: reaching an offset means reading everything before it. That is where the
+        third ceiling comes from, and the three are three different facts:
+
+        | ceiling | value | why this number | test |
+        | --- | --- | --- | --- |
+        | `MAX_ENTRY_BYTES` — a picture read whole | 96 MiB | `media::MAX_MEDIA_BYTES`: a picture inside an archive is held to the ceiling a picture in the vault is | `a_picture_entry_uses_the_ceilings_the_vault_already_has` |
+        | `MAX_DEFLATED_VIDEO_ENTRY_BYTES` | 64 MiB | at ~3.5 ms per MiB a worst seek is a fifth of a second; past this every seek costs more than the window it fetches, so the entry is refused with a sentence pointing at extraction | `a_video_entry_past_a_ceiling_is_refused_by_name_before_anything_is_walked` |
+        | `MAX_VIDEO_ENTRY_BYTES` — a stored entry, a positioned read | 512 MiB | `video::STORE_CAP`, and still inside `media::RANGE_ADDRESS_LIMIT`, which is what a window offset can address at all | the same test, plus `the_entry_ceilings_stay_behind_the_addressing_wall` |
+
+        The ceiling tests hand the writer a **declared** size — a central-directory field set by hand
+        over tiny data — instead of building a 70 MiB file: the listing and the ceilings read that field,
+        so it is the same evidence the shipping path reads, and the number in the refusal is the number
+        the archive really declared. The ordering of the three (the walk ceiling bites first, and nothing
+        exceeds the addressing wall) is pinned with `const _: () = assert!(…)`, the form
+        `media::the_addressing_wall_is_behind_every_ceiling_we_set` already uses: a guard the compiler
+        answers cannot be skipped by a test that never ran.
+
+        **The gap that comes with the window, written down.** A whole-entry read checks the index's CRC;
+        a positioned window does not, because checking it would mean re-reading the whole entry on every
+        seek. `a_stored_window_answers_bytes_even_from_a_corrupt_entry` pins it as it is: the same broken
+        entry answers an error to `read_entry` and answers its damaged bytes to `read_window`. A corrupt
+        stored video therefore plays garbage instead of failing at the first seek — which is what a
+        player gets from the same corrupt file loose on disk.
+
+        **What crosses to the webview.** The listing carries the container's **file name** and has no
+        path field at all, and `archive_entry` takes an **archive index** rather than a path, so a page
+        can say which entry it wants without ever learning the folder the container lives in (#79's
+        rule, inherited rather than restated).
+        `the_listing_names_a_file_and_not_the_folder_it_lives_in` checks that on the
+        serialised shape, and both halves of it were shown able to fail: with the label pointed at
+        `path.display()` it fails on the name assertion with the whole scratch path on the left, and with
+        a folder pushed into `notes` it fails on `the folder crossed: {…}`. The second half searches for
+        the **escaped** separator, because JSON escapes a Windows `\` and a check that looks for the raw
+        path is a check that cannot fail. A *read* that cannot open its container is the one place a full
+        path is said out loud ("cannot open \…\box.zip": the why), because that is the answer a
+        person needs in order to go and look at the file; the listing's own missing-file note stays
+        at `cannot open: the system cannot find the file specified`, which says what happened and names no
+        folder.
+        `an_archive_number_answers_the_archive_that_number_was_listed_for` pins the address the entry read
+        uses: the number answers the very path the listing printed it for, a non-archive source takes no
+        number, a number past the end answers `this item has no archive number 2`, a missing item answers
+        `item not found`, and a locked vault answers `vault is locked` rather than pretending the file is
+        unreadable.
+        `contents_for_an_item_answers_per_archive_and_refuses_no_archive` covers the listing's own two
+        refusals — an item with no archive source, and an item that does not exist — and
+        `archives_in_reads_the_items_own_sources_and_skips_the_rest` keeps source order and de-duplicates
+        a path an item carries twice.
+
+        | gate | result |
+        | --- | --- |
+        | `cargo test -p goonflow-desktop --lib archive:: -- --nocapture` | exit `0` — **22 passed, 0 failed**,
+          195 filtered out, including the two `MEASURED` lines above (`%TEMP%\goon-dev\arch20.log`) |
+        | the new listing check, run twice on purpose to show it fires | label pointed at `path.display()`: **1
+          failed**, `assertion left == right failed: the name labels the row` with the whole scratch path on
+          the left (`%TEMP%\goon-dev\leak1.log`); a folder pushed into `notes`: **1 failed**,
+          `the folder crossed: {…}` (`%TEMP%\goon-dev\leak2.log`). Both injections were taken back
+          out, and the row above is the tree as committed |
+        | `cargo test -p goonflow-desktop --lib` (the whole desktop binary) | exit `0` — **203 passed, 0 failed**,
+          13 ignored, 1 filtered out — that one is the timing test, left out of that run so it stayed
+          short; it is in every other row here |
+        | `cargo test -p goonflow-desktop --lib media_serve` | exit `0` — **13 passed, 0 failed**, 204 filtered
+          out: the two new ones are the entry answering ranges, and one grant not being a way to read a
+          whole archive (`%TEMP%\goon-dev\serve4.log`) |
+        | `cargo test --workspace --all-targets` (`tools\run-test.ps1 -tag m94d`) | exit `0` — **406 passed, 0 failed, 15 ignored** over 7 suites (`tools\cargo-test-m94d.log`); the same run at HEAD before this increment printed **382 passed, 0 failed, 15 ignored**, so **+24 tests** |
+        | `tools\run-clippy.ps1 -tag c94d`, after `cargo clean -p goon-core -p goonflow-desktop` | exit `0` — **4 warnings, all four already on `main`**: the empty line after a doc comment in `companion.rs`, the constant `assert!` in `video.rs`, and the two in `videothumb.rs`. The first run of this code reported five more and they were **fixed, not allowed**: two fields nothing read (`EntryBytes::name`, a copy of a name the caller already had, and `EntryWindow::offset`, a copy of an offset the caller already had) and three `assert!`s on constants, which are `const _` pins now |
+        | `rustfmt --edition 2021 --config skip_children=true apps\desktop\src-tauri\src\archive.rs` | exit `0` |
+        | `npm.cmd run build`; `npm.cmd exec --yes svelte-check` | build exit `0`; **0 errors and 0 warnings**. The one a11y warning the new panel raised (`<video>` with no caption track) carries the same `svelte-ignore a11y_media_has_caption` comment `Viewer.svelte` uses, for the same reason: the bytes come off the session stream and there is no caption track to point at |
+        | `node tools\char-audit.js`; the same tool pointed at the new file alone | **CLEAN, 147 files**; and
+        CLEAN, 1 file for `archive.rs`. The 147th file is this increment's own: the baseline
+        before it was 146 — a byte-odd character in a new file would fail the audit, so the
+        count going up by one is this file being read, not the audit widening itself |
+        | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 18
+          name-in-range, 112 failed, 209 not measured**. Identical to the baseline before this increment,
+          which is what it should be: item 70 cites test names, log file names and measured numbers, and
+          no `path:line` claim — every number in it came out of a run printed above, not out of a
+          source line someone remembered |
+
+        **Not measured, and said rather than assumed.** *The panel was never opened in a window.*
+        `archive_contents` and `archive_entry` are measured at the command and at the stream route; what
+        the section looks like on screen is not, because there is no display here and no run of the app's
+        own window. *RAR and 7z stay unread*: this build has no reader for either, and which decoder to
+        adopt is an operator ruling (`unrar` wraps the unRAR C source; `unrar-rs` has a non-standard
+        licence and a 2026-08 creation date; `rar-codec` is Apache-2.0 from 2026-10 with 4 008 downloads;
+        `sevenz-rust` covers 7z), not something this increment decided. *A container whose extension
+        disagrees with its bytes* is not exercised: `container_of` answers from the extension, so a zip
+        renamed `.rar` is refused as a rar rather than tried as a zip, and nothing here measures which
+        answer a person would rather have. *The symlink entry* is a sentence in the code with no archive
+        behind it. *The walk numbers* are a debug test binary, an incompressible synthetic fixture, one
+        machine, one run; the release build was not measured, and a real `.mp4` inside a real `.zip` has
+        its own magic and its own ratio. *The extraction advice in the deflated-video sentence is only a
+        button for game items*: `ItemEditor.svelte` loads `extractPlan` and shows **Extract zip…** under
+        `if (isGame)`, so a gallery item whose huge deflated clip is refused is told to extract the
+        archive while its dialog offers no such button — the command itself works from any item's sources
+        whatever the kind, which is why the sentence is not a lie, but the button gap is open work.
+        *Whether one 4 MiB window is the right size for a deflated entry* is `media::RANGE_CHUNK`'s
+        existing number, untouched here. *A `.zip` that lies about its method* — declared stored, actually
+        deflated — is not exercised either: `read_window` branches on the index, and the stored path would
+        hand back still-compressed bytes, which is the same trust `zip` itself puts in the central
+        directory.
+
 ## 4. House rules that prevent whole classes of damage

@@ -620,6 +620,21 @@ textarea:focus {
   flex: 0 0 auto;
 }
 
+/* ---------- one archive entry, shown from memory (#94) ---------- */
+/* The preview is the entry's own bytes in the page: nothing was extracted to make
+   it, and it stays at a height the dialog can hold without pushing the rest of the
+   editor off screen. */
+.archive-preview {
+  margin: 0.25rem 0 0.5rem;
+}
+
+.archive-preview img,
+.archive-preview video {
+  display: block;
+  max-width: 100%;
+  max-height: 22rem;
+}
+
 /* ---------- the Sources site row (#38, second kick-back) ---------- */
 /* The first fix wrapped `.site-cookie` and called it done. The 2026-11-15
    screenshot shows what that did: a paste box shrunk to a 40 px stub, Set /

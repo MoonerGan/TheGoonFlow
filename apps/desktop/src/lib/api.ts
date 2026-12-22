@@ -771,6 +771,52 @@ export const extractPlan = (itemId: string) =>
 export const extractGame = (itemId: string) =>
   invoke<ExtractReport>("extract_game", { itemId });
 
+// ---------- archive contents (#94) ----------
+export type ArchiveEntry = {
+  name: string;
+  /** what the archive's own index says the entry unpacks to; 0 is what a streamed
+   *  zip says before it has written its data, and it is printed as 0 */
+  bytes: number;
+  /** size as stored in the archive */
+  packed: number;
+  media: "picture" | "video" | "other" | "dir";
+  /** the mime the entry's **name** claims. A name is a claim: the bytes decide
+   *  what an entry is when one is read (#46) */
+  mime: string | null;
+  /** why this entry cannot be read as it stands, in one line */
+  problem: string | null;
+};
+export type ArchiveContents = {
+  /** the container’s file name. Its folder is deliberately not sent: the
+   *  listing is fetched on every dialog open and a page can do nothing with a path
+   *  (#79’s rule, inherited by #94) */
+  label: string;
+  container: "zip" | "rar" | "7z" | "unknown";
+  /** false means this build has no reader for this container at all, which is a
+   *  different answer from an empty archive and is said in notes */
+  readable: boolean;
+  entries: ArchiveEntry[];
+  pictures: number;
+  videos: number;
+  other: number;
+  problems: number;
+  notes: string[];
+};
+export type ArchiveFrame = {
+  name: string;
+  kind: "picture" | "video" | "other" | "dir";
+  mime: string | null;
+  /** inline bytes for a still, base64 — the shape a vault frame arrives in */
+  data: string | null;
+  /** a session-stream url for a video; nothing is written out to get it */
+  play: string | null;
+  note: string | null;
+};
+export const archiveContents = (itemId: string) =>
+  invoke<ArchiveContents[]>("archive_contents", { itemId });
+export const archiveEntry = (itemId: string, archiveIndex: number, entry: string) =>
+  invoke<ArchiveFrame>("archive_entry", { itemId, archiveIndex, entry });
+
 // ---------- mods / tools (#25) ----------
 export type ModRow = {
   id: number;

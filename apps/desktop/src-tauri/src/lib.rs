@@ -1,3 +1,4 @@
+mod archive;
 mod bookmarks;
 mod bulkstore;
 mod companion;
@@ -2785,6 +2786,131 @@ async fn extract_game(
     report
 }
 
+// ---------- archive contents (#94) ----------
+
+/// The nth archive source of an item, by the same order `archive_contents` prints.
+/// The webview names a position, never a path: a path of a file on this machine does
+/// not cross to the webview (#79's rule, and #94 inherits it), and an index that no
+/// longer exists answers a sentence rather than reading some other file.
+fn archive_of(core: &Core, item_id: &str, index: usize) -> Result<PathBuf, String> {
+    let sources = {
+        let inner = core.inner.lock().unwrap();
+        let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+        let Some(d) = goon_core::db::get_item(&opened.conn, item_id).map_err(err)? else {
+            return Err("item not found".into());
+        };
+        d.sources
+    };
+    let found = archive::archives_in(&sources);
+    found
+        .get(index)
+        .map(|(p, _)| p.clone())
+        .ok_or_else(|| format!("this item has no archive number {index}"))
+}
+
+/// What one archive of this item holds: its entries, counted whole, plus the
+/// archive-level sentences. Listing never decompresses and never writes, so this is
+/// cheap enough to call when the item’s detail panel opens. The wire shape names a
+/// container by its file name and never by the folder it sits in.
+#[tauri::command]
+fn archive_contents(
+    state: tauri::State<'_, AppState>,
+    item_id: String,
+) -> Result<Vec<archive::Contents>, String> {
+    archive::contents_for(&state.core, &item_id)
+}
+
+/// One entry of one archive, in the shape the viewer already speaks (#62/#79): a
+/// still arrives as inline bytes, a video arrives as a stream url, and anything that
+/// could not be read arrives with the sentence that says why.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveFrame {
+    name: String,
+    /// "picture" | "video" | "other", from the entry's own name
+    kind: &'static str,
+    /// what the **bytes** turned out to be, from magic, or None when the reader
+    /// recognised nothing (#46: the name is a claim, the bytes decide)
+    mime: Option<String>,
+    data: Option<String>,
+    play: Option<String>,
+    note: Option<String>,
+}
+
+#[tauri::command]
+fn archive_entry(
+    state: tauri::State<'_, AppState>,
+    item_id: String,
+    archive_index: usize,
+    entry: String,
+) -> Result<ArchiveFrame, String> {
+    let path = archive_of(&state.core, &item_id, archive_index)?;
+    let c = archive::contents(&path);
+    let Some(e) = c.entries.iter().find(|x| x.name == entry) else {
+        return Err(format!("{} has no entry named {entry}", c.label));
+    };
+    // The listing already knows this entry cannot be read — password-protected, a
+    // method this build has no decoder for, no size in the index. Saying that
+    // without trying is honest and cheap, and the reader repeats it if the index lied.
+    if let Some(p) = &e.problem {
+        return Ok(ArchiveFrame {
+            name: entry,
+            kind: e.media,
+            mime: e.mime.clone(),
+            data: None,
+            play: None,
+            note: Some(p.clone()),
+        });
+    }
+    if e.media == "video" {
+        // The ceilings live in the listing, which is what computed `e.problem` above:
+        // one place per fact, and the grant step cannot hand out a token for an
+        // entry the listing already refused.
+        //
+        // The bytes, not the name, decide whether there is a video here at all —
+        // the same rule `sniff_file_video` applies to a loose file.
+        let Some(mime) = archive::head_mime(&path, &entry) else {
+            return Ok(ArchiveFrame {
+                name: entry,
+                kind: e.media,
+                mime: None,
+                data: None,
+                play: None,
+                note: Some("these bytes are not a video container this app knows".into()),
+            });
+        };
+        let play = state
+            .media
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.grant_archive(path, entry.clone(), mime.to_string()));
+        // The grant list is the only thing that makes this url answer, so no stream
+        // means no url — and the viewer has to be told that rather than handed a
+        // `src` that fails on its own.
+        let note = play
+            .is_none()
+            .then(|| "no media stream is running for this vault".to_string());
+        return Ok(ArchiveFrame {
+            name: entry,
+            kind: e.media,
+            mime: Some(mime.to_string()),
+            data: None,
+            play,
+            note,
+        });
+    }
+    let got = archive::read_entry(&path, &entry, archive::MAX_ENTRY_BYTES)?;
+    Ok(ArchiveFrame {
+        name: entry,
+        kind: e.media,
+        mime: got.mime.map(str::to_string),
+        data: Some(B64.encode(got.bytes)),
+        play: None,
+        note: None,
+    })
+}
+
 // ---------- mods / tools (#25, D10) ----------
 
 #[tauri::command]
@@ -3577,6 +3703,8 @@ pub fn run() {
             remove_stored_video,
             extract_plan,
             extract_game,
+            archive_contents,
+            archive_entry,
             list_mods,
             add_mod,
             delete_mod,

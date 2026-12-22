@@ -1747,6 +1747,21 @@ tools/
     inventing a second answer to "which hosts are allowed". `docs/TESTING.md` item 69 carries what was
     measured.
 
+52. **A container is read, not unpacked; and listed is not readable** (#94). An archive in the
+    library used to have one story: `extract.rs` writes the whole thing beside itself, which is
+    what a game's cwd needs and nothing else. Reading what is inside is a second thing, and it has
+    to stay a second thing — `archive.rs` has **no write path**, so a zip-slip entry has no
+    folder to escape into, a listing never decompresses (it reads the central directory), and an
+    entry's bytes reach the viewer in memory. That structure is what makes the rule true without
+    anyone having to remember it: nothing here can overwrite a game's own files, because nothing
+    here can create a file. The other half is that an answer and an empty answer are different
+    facts: a container this build cannot read, an archive whose index will not parse, an archive
+    that has been deleted, and an archive with nothing in it each say which one they are, and every
+    entry that cannot be read carries a sentence naming itself — password-protected, method 12,
+    a path outside the archive, no size in the index, bigger than the size this app will walk per
+    seek. Those ceilings are measured, not assumed: a stored entry's window is a positioned read
+    and a deflated entry's window is a walk from the start of its stream, so the two are not allowed
+    the same size. `docs/TESTING.md` item 70 carries the measurements and the numbers they set.
 ## 5. Testing
 
 ```powershell
@@ -1775,6 +1790,9 @@ cmd /c "cargo test --workspace > tools\cargo-test.log 2>&1"
   `cancel_all` reach the work loop, finished list bounded.
 - `bookmarks` (job path) — a pre-cancelled import stops early and reports
   `stopped: true`; the finished job's snapshot shows the full total.
+- `archive` (#94) — a container is listed from its own index, one entry is read in memory, and
+  every refusal names its entry. What a seek costs and where the ceilings sit are **printed**, not
+  asserted; `docs/TESTING.md` item 70 carries the numbers.
 
 When M3 site-packs land: save HTML/JSON **fixtures** per site and test
 parsers against them (site redesigns must become failing tests, not silent
