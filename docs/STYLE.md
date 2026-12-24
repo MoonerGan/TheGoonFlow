@@ -26,6 +26,10 @@ The standard, in the shape it asks for.
 - A paragraph beside a job's result → a toast, click for detail.
 - A queue that was a button → type it in the query box.
 - A panel that only explained itself → delete it.
+- A button that names one internal step of the work → the word for what the person is
+  waiting for. The unlock button says `Opening…`, not `Deriving key…`: the label is up
+  2 782 ms across a real press (`%TEMP%\goon-dev\label2.log`), and the key derivation is
+  one part of that, not the whole of it.
 
 ## Checks
 

@@ -69,7 +69,7 @@
 
     <div style="margin-top: 1.25rem">
       <button class="primary" type="submit" disabled={busy || !passphrase}>
-        {busy ? "Deriving key…" : "Unlock"}
+        {busy ? "Opening…" : "Unlock"}
       </button>
     </div>
 
