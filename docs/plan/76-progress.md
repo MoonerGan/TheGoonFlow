@@ -608,7 +608,7 @@ reviewer: `db::Suggestion` (`db.rs:1007`) is an autocomplete row, while
 `db::SuggestionRow` (`db.rs:1750`) is a game *match* suggestion from an older stage.
 Two things, two names; do not merge them.
 
-**The view travels as a word.** `Scope::parse_wire` (`query.rs:71`) accepts exactly
+**The view travels as a word.** `Scope::parse_wire` (`query.rs:75`) accepts exactly
 `media` and `games` and anything else is a `ParseError` whose message names both.
 A boolean, or an `Option` where `None` means "no scope", is how a frontend typo ends
 up quietly searching the other library; refusing by name is invariant 10's rule

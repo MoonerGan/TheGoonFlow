@@ -115,6 +115,22 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
 
+    // #104: one fact filter spelled two ways, on this fixture. Its own gate because the
+    // sections below it — the worked-example table, and #97's upgrade-and-index study — are
+    // minutes of machine time and neither is what this card asks. It names in its own log
+    // the sections it never ran.
+    if std::env::var("GOON_SCALE_FACT_FILTERS_ONLY").is_ok() {
+        fact_filter_costs(&conn).map_err(|e| format!("fact filter forms: {e}"))?;
+        println!("\nNOT MEASURED in this run: the worked-example table, the index and cursor");
+        println!("forms, the descending pair, the tag predicate shape, the fact-key write and");
+        println!("upgrade costs, the typed orders, the typed prefix read, paging and the delete");
+        println!("shift — GOON_SCALE_FACT_FILTERS_ONLY asked for the #104 column-vs-walk read");
+        println!("only. Same fixture, same machine, same shipping statements as a full run.");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
+
     // Every number below comes out of stage S3's own functions, not out of a
     // copy of their SQL: a probe that rebuilt the statements by hand would be
     // timing something that never runs in production. `search_items` is the one
@@ -166,6 +182,7 @@ fn main() -> Result<(), String> {
     // 100 k-item upgrade pays, and whether an index on the key buys anything. It leaves
     // the schema as the app creates it, so `sort_costs` after it times the shipping shape.
     fact_key_costs(&conn).map_err(|e| format!("fact key columns: {e}"))?;
+    fact_filter_costs(&conn).map_err(|e| format!("fact filter forms: {e}"))?;
 
     // #90: the order is now a term in the box, so a typed order is part of what the grid
     // pays for. Read-only, and before `paging`, which ends by deleting rows.
@@ -387,9 +404,8 @@ fn query_table(conn: &Connection) -> rusqlite::Result<()> {
             .unwrap_or_else(|e| panic!("{text:?} must parse for the probe: {}", e.message))
             .plan();
         let matches = db::count_matches(conn, Scope::Media, &plan)?;
-        let page = timed(|| {
-            db::search_items(conn, Scope::Media, &plan, PAGE, None, true).expect("page")
-        });
+        let page =
+            timed(|| db::search_items(conn, Scope::Media, &plan, PAGE, None, true).expect("page"));
         let total = timed(|| db::count_matches(conn, Scope::Media, &plan).expect("counts"));
         println!(
             "{:<44} {:>8} ms {:>8} ms {:>8} ms {:>8} ms {:>9}",
@@ -542,7 +558,8 @@ fn fact_key_costs(conn: &Connection) -> rusqlite::Result<()> {
                 db::search_items(conn, Scope::Media, &plan, PAGE, None, true).expect("page + total")
             });
             let first = db::search_items(conn, Scope::Media, &plan, PAGE, None, false)?;
-            let (sql, params) = db::page_statement(Scope::Media, &plan, first.next_cursor.as_ref(), PAGE);
+            let (sql, params) =
+                db::page_statement(Scope::Media, &plan, first.next_cursor.as_ref(), PAGE);
             explain_shape(conn, &format!("{label} | {text}"), &sql, &params);
             println!(
                 "    {text}: page 1 + its total p50 {} ms, p95 {} ms",
@@ -586,6 +603,153 @@ fn fact_key_costs(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute(&format!("DROP INDEX {name}"), [])?;
     }
     println!("\n  every index above dropped again; a v12 vault carries no index on the key.");
+    Ok(())
+}
+
+/// #104: one fact predicate spelled **two ways** on the same fixture — the stored
+/// column the app reads now, and the pair walk it read before — timed side by side,
+/// with their row counts required to agree. The speed-up is only a speed-up if both
+/// spellings answer the same items, and at 100 k that is cheap to check rather than
+/// reason about.
+///
+/// Each case is timed in three shapes (paired total, page, page deep in the answer
+/// set), because the page alone is the shape that hides the difference: it stops at
+/// `PAGE` rows off a newest-first scan, so it never answers the filter often enough to
+/// show a cost. The cases that plan to the walk anyway are printed with their own cost
+/// rather than skipped: `height>` has no stored column, and a near-end comparison
+/// cannot be answered by a maximum, so an unchanged number is part of the record too.
+fn fact_filter_costs(conn: &Connection) -> rusqlite::Result<()> {
+    println!("\n=== #104: one fact filter, stored column vs pair walk ===");
+    const CASES: [(&str, &str, &str, i64); 6] = [
+        ("size>100mb", "bytes", ">", 100 * 1024 * 1024),
+        ("size>=1mb", "bytes", ">=", 1024 * 1024),
+        ("width>1200", "width", ">", 1200),
+        ("length>2m", "duration_ms", ">", 120_000),
+        // The near end: a maximum cannot answer "is any side below the bound", so
+        // the planner keeps the walk and the number should not move.
+        ("size<100mb", "bytes", "<", 100 * 1024 * 1024),
+        // The far end, but no stored column for this fact.
+        ("height>800", "height", ">", 800),
+    ];
+    // Three shapes per case, because one of them hides the difference and two do not.
+    // A grid page stops at `PAGE` rows off a newest-first scan, so a filter that
+    // matches most of the library costs almost nothing either way — that is the number
+    // a page reports, and it is not the number this card is about. The **paired total**
+    // `search_items` runs beside every page answers the filter once per row, and a
+    // **deep page** answers it once per row it skips on the way in. Those are where a
+    // per-row definition walk costs what the card says it costs.
+    let count_sql = |fragment: &str| {
+        format!(
+            "SELECT count(*) FROM items WHERE items.kind IN ('gallery','post') \
+             AND ({fragment})"
+        )
+    };
+    // The offset is a bind, never text, so this builder takes only the fragment; the
+    // caller passes `LIMIT` and `OFFSET` in the parameter list, in the order the
+    // shipping statement binds them.
+    let page_sql = |fragment: &str| {
+        format!(
+            "{} WHERE items.kind IN ('gallery','post') AND ({fragment}){ORDER} \
+             LIMIT ? OFFSET ?",
+            db::page_columns(query::Sort::GRID)
+        )
+    };
+    // Half way into the answer set, capped: past the cap the depth stops telling this
+    // card anything new, and the fixture's answer sets are bigger than the cap.
+    const DEEP: i64 = 20_000;
+    for (label, fact, op, bound) in CASES {
+        let mut column_params: Vec<query::Value> = Vec::new();
+        let column = query::fact_pair(fact, op, query::Value::Int(bound), &mut column_params);
+        let mut walk_params: Vec<query::Value> = Vec::new();
+        let walk = query::fact_pair_walk(fact, op, query::Value::Int(bound), &mut walk_params);
+        let one_spelling = column == walk;
+        // The page's own `LIMIT ?` and `OFFSET ?` are binds too, so they travel with
+        // the fragment's parameters — the order the shipping statement binds them in.
+        let page_params = |params: &[query::Value], offset: i64| {
+            let mut all = params.to_vec();
+            all.push(query::Value::Int(PAGE));
+            all.push(query::Value::Int(offset));
+            all
+        };
+        let run_page = |sql: &str, params: &[query::Value]| -> usize {
+            let mut stmt = conn.prepare(sql).expect("the page prepares");
+            stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+                r.get::<_, String>(0)
+            })
+            .expect("the page runs")
+            .count()
+        };
+        let run_count = |sql: &str, params: &[query::Value]| -> i64 {
+            conn.query_row(sql, rusqlite::params_from_iter(params.iter()), |r| {
+                r.get::<_, i64>(0)
+            })
+            .expect("the count runs")
+        };
+        let column_count = count_sql(&column);
+        let walk_count = count_sql(&walk);
+        let column_total = run_count(&column_count, &column_params);
+        let walk_total = run_count(&walk_count, &walk_params);
+        if column_total != walk_total {
+            panic!(
+                "{label}: the stored column answered {column_total} items and the walk \
+                 answered {walk_total}; the two forms disagree, so the numbers below would \
+                 be a comparison of two different answers"
+            );
+        }
+        let depth = (column_total / 2).min(DEEP);
+        if one_spelling {
+            // Nothing was chosen for this case: `{op}` is not the far end of the pair
+            // (`height` has no stored column either), so there is one spelling and no
+            // comparison to make. Its cost is still printed, because "unchanged" needs
+            // a number beside it or it reads as an assumption.
+            let count_ms = timed(|| run_count(&column_count, &column_params));
+            let page_stmt = page_sql(&column);
+            let page_ms = timed(|| run_page(&page_stmt, &page_params(&column_params, 0)));
+            let deep_ms = timed(|| run_page(&page_stmt, &page_params(&column_params, depth)));
+            println!(
+                "  {label:<12} {column_total} items answer — one spelling only: {op} is not \
+                 the far end of the pair, so the planner kept the walk and there is nothing \
+                 to compare. What that unchanged walk costs: paired total p50 {} ms (p95 {}), \
+                 page p50 {} ms (p95 {}), page at {depth} p50 {} ms (p95 {})",
+                count_ms.0, count_ms.1, page_ms.0, page_ms.1, deep_ms.0, deep_ms.1
+            );
+            continue;
+        }
+        // One page statement per spelling: the depth is a bind, not text, so the deep
+        // page is the same SQL with a different `OFFSET ?`.
+        let column_page = page_sql(&column);
+        let walk_page = page_sql(&walk);
+        let c_total_ms = timed(|| run_count(&column_count, &column_params));
+        let w_total_ms = timed(|| run_count(&walk_count, &walk_params));
+        let c_page_ms = timed(|| run_page(&column_page, &page_params(&column_params, 0)));
+        let w_page_ms = timed(|| run_page(&walk_page, &page_params(&walk_params, 0)));
+        let c_deep_ms = timed(|| run_page(&column_page, &page_params(&column_params, depth)));
+        let w_deep_ms = timed(|| run_page(&walk_page, &page_params(&walk_params, depth)));
+        println!(
+            "  {label:<12} {column_total} items answer both forms — the column reads \
+             {column}, the walk reads the two EXISTS arms"
+        );
+        println!(
+            "      paired total  column p50 {} ms (p95 {}) vs walk p50 {} ms (p95 {})",
+            c_total_ms.0, c_total_ms.1, w_total_ms.0, w_total_ms.1
+        );
+        println!(
+            "      page          column p50 {} ms (p95 {}) vs walk p50 {} ms (p95 {})",
+            c_page_ms.0, c_page_ms.1, w_page_ms.0, w_page_ms.1
+        );
+        println!(
+            "      page at {depth}  column p50 {} ms (p95 {}) vs walk p50 {} ms (p95 {})",
+            c_deep_ms.0, c_deep_ms.1, w_deep_ms.0, w_deep_ms.1
+        );
+        // The plan that matters is the total's: the page's plan is the grid scan with a
+        // subquery bolted on either way, which is why its number barely moves.
+        explain_shape(conn, "total/column", &column_count, &column_params);
+        explain_shape(conn, "total/walk", &walk_count, &walk_params);
+    }
+    println!(
+        "\n  the fixture is plaintext SQLite with synthetic facts, so these are a floor, not \
+         the number a locked vault shows."
+    );
     Ok(())
 }
 

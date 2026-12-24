@@ -42,7 +42,11 @@
 //! * **Media predicates are `EXISTS`, never a join.** An item has several `media`
 //!   rows (`thumb`, `full`, `video`), so a `JOIN media` in the grid query would
 //!   multiply both the rows and the paired `COUNT(*)`; and no fact predicate ever
-//!   reads a `thumb` row, because a re-encoded tile is not the item's size.
+//!   reads a `thumb` row, because a re-encoded tile is not the item's size. Since #104
+//!   a `>` / `>=` fact predicate reads `items.fact_*` instead of walking the pair, so
+//!   that guard lives in the column's definition rather than in the fragment — the same
+//!   rule, one place earlier, pinned on rows by
+//!   `a_thumbnail_row_never_fills_the_stored_column`.
 //! * **Nothing here is stored.** The box's text is session state: this module
 //!   takes a `&str`, returns an AST and a parameterized fragment, and never
 //!   writes to the vault — no connection exists in this file at all. A [`Plan`]
@@ -2224,30 +2228,12 @@ fn fragment(node: &Node, negated: bool, params: &mut Vec<Value>, shape: TagShape
             params.push(number(*value));
             format!("items.rating {} ?", cmp.sql())
         }
-        Node::Size { cmp, bytes } => fact_pair(
-            "m.bytes",
-            "s.bytes",
-            fact_op(*cmp),
-            Value::Int(*bytes),
-            params,
-        ),
-        Node::Length { cmp, ms } => fact_pair(
-            "m.duration_ms",
-            "s.duration_ms",
-            fact_op(*cmp),
-            Value::Int(*ms),
-            params,
-        ),
-        Node::Width { cmp, px } => {
-            fact_pair("m.width", "s.width", fact_op(*cmp), Value::Int(*px), params)
+        Node::Size { cmp, bytes } => fact_pair("bytes", fact_op(*cmp), Value::Int(*bytes), params),
+        Node::Length { cmp, ms } => {
+            fact_pair("duration_ms", fact_op(*cmp), Value::Int(*ms), params)
         }
-        Node::Height { cmp, px } => fact_pair(
-            "m.height",
-            "s.height",
-            fact_op(*cmp),
-            Value::Int(*px),
-            params,
-        ),
+        Node::Width { cmp, px } => fact_pair("width", fact_op(*cmp), Value::Int(*px), params),
+        Node::Height { cmp, px } => fact_pair("height", fact_op(*cmp), Value::Int(*px), params),
         Node::Ratio { cmp, ratio } => {
             // Symmetric with `width`/`height`: the same two places a pixel size
             // can be recorded, so an item measured only on its disk/link source
@@ -2275,21 +2261,75 @@ fn fragment(node: &Node, negated: bool, params: &mut Vec<Value>, shape: TagShape
     }
 }
 
+/// The stored column that answers a magnitude test on this fact, or `None` when
+/// v12 stored no column for it (`height` has none, and `ratio:` divides two of
+/// them, so neither reads a column). Public for the same reason as [`fact_key`]:
+/// the scale probe names both forms in one run, so the number that says which is
+/// faster comes from the code that ships rather than from a paraphrase of it.
+pub fn stored_fact_column(fact: &str) -> Option<&'static str> {
+    match fact {
+        "bytes" => Some("items.fact_bytes"),
+        "duration_ms" => Some("items.fact_duration_ms"),
+        "width" => Some("items.fact_width"),
+        _ => None,
+    }
+}
+
 /// A fact predicate over the two places a fact can be recorded: the vault's own
 /// row, and the `sources` row that caches what a disk file or a bare link
 /// measured (76-rulings B). Either one matching is enough, so the pair is an
 /// OR — and both sides compare numbers, so an unmeasured NULL never matches.
-fn fact_pair(
-    media_column: &str,
-    source_column: &str,
-    op: &str,
-    bound: Value,
-    params: &mut Vec<Value>,
-) -> String {
+///
+/// **The far end of the pair reads the stored column** (#104). `>` and `>=` ask
+/// "is any side at or above this bound", which is the same question the v12
+/// trigger already answered once per row when it stored `items.fact_*` as the
+/// `MAX` of exactly these two arms ([`fact_key`], and #97's ruling that the
+/// column and the filter must be the same definition). So the filter reads the
+/// column — one column comparison, no correlated walk over `media` and `sources`
+/// per row — and the two forms cannot disagree, because the trigger stores the
+/// very expression the pair spells.
+///
+/// Every other comparison keeps the walk, and that is not laziness: the stored
+/// value is a **maximum**, so it cannot answer a near-end question. `size<100mb`
+/// asks "is any side below the bound", which a maximum cannot tell you (a 2 GiB
+/// side and a 500 MB side match, and the stored 2 GiB does not); `size:1gb` asks
+/// for an exact side, and `-size>1gb` plans the contrary measurement "some side
+/// is at most the bound", which a maximum also cannot say. Those three keep the
+/// two EXISTS arms, and `the_near_end_of_a_fact_pair_still_walks_both_sides`
+/// pins which is which, while
+/// `the_far_end_of_a_fact_pair_answers_the_rows_the_walk_answers` proves the
+/// equivalence on real rows instead of trusting this paragraph.
+pub fn fact_pair(fact: &str, op: &str, bound: Value, params: &mut Vec<Value>) -> String {
+    if op == ">" || op == ">=" {
+        if let Some(column) = stored_fact_column(fact) {
+            params.push(bound);
+            return format!("{column} {op} ?");
+        }
+    }
+    let media_column = format!("m.{fact}");
+    let source_column = format!("s.{fact}");
     let for_media = bound.clone();
     let for_source = bound;
     params.push(for_media);
     params.push(for_source);
+    format!(
+        "(EXISTS (SELECT 1 FROM media AS m WHERE m.item_id = items.id AND \
+         {ORIGINAL_MEDIA} AND {media_column} {op} ?) OR \
+         EXISTS (SELECT 1 FROM sources AS s WHERE s.item_id = items.id AND \
+         {source_column} {op} ?))"
+    )
+}
+
+/// The same predicate **always as the walk**, whatever the planner would choose.
+/// Public only so the scale probe can time the two forms against each other in
+/// one run on one fixture; production reads [`fact_pair`], and
+/// `the_far_end_of_a_fact_pair_answers_the_rows_the_walk_answers` is what proves
+/// the shipping form answers the same rows.
+pub fn fact_pair_walk(fact: &str, op: &str, bound: Value, params: &mut Vec<Value>) -> String {
+    let media_column = format!("m.{fact}");
+    let source_column = format!("s.{fact}");
+    params.push(bound.clone());
+    params.push(bound);
     format!(
         "(EXISTS (SELECT 1 FROM media AS m WHERE m.item_id = items.id AND \
          {ORIGINAL_MEDIA} AND {media_column} {op} ?) OR \
@@ -3081,7 +3121,12 @@ mod tests {
         assert!(size.contains("m.bytes <= ?"), "{size}");
         assert!(size.contains("s.bytes <= ?"), "{size}");
         assert!(!size.contains("NOT ("), "{size}");
-        // A negated fact and its positive read the same two places.
+        // A negated fact and its positive ask the same question about the same two
+        // places. Since #104 the positive may read the materialized column instead
+        // of the pair — which is the same two places, because the v12 trigger stores
+        // the `MAX` of exactly those two arms — so the shape check is: it either
+        // names both tables, or it reads a column whose own definition does. What
+        // settles the matter is the row test below.
         for (positive, negative) in [
             ("width>1200", "-width>1200"),
             ("length<1:30", "-length<1:30"),
@@ -3089,10 +3134,14 @@ mod tests {
         ] {
             let up = media(positive).plan().sql;
             let down = media(negative).plan().sql;
-            for needle in ["FROM media AS m", "FROM sources AS s"] {
+            for (side, sql) in [("positive", &up), ("negated", &down)] {
+                let reads_both =
+                    sql.contains("FROM media AS m") && sql.contains("FROM sources AS s");
+                let reads_the_pair_column = is_pair_column(sql);
                 assert!(
-                    up.contains(needle) && down.contains(needle),
-                    "{positive} / {negative} read different tables: {up} vs {down}"
+                    reads_both || reads_the_pair_column,
+                    "{positive} / {negative}: the {side} reads neither the pair nor its \
+                     stored column: {sql}"
                 );
             }
         }
@@ -3116,8 +3165,10 @@ mod tests {
         assert_eq!(matched(&conn, "size>1gb"), ["i_huge"]);
         assert_eq!(
             matched(&conn, "-size>1gb"),
-            ["i_diskonly", "i_small"],
-            "i_site_only, i_local_only and i_both_sites have no size at all"
+            ["i_diskonly", "i_small", "i_two_sides"],
+            "i_site_only, i_local_only and i_both_sites have no size at all, and i_two_sides \
+             answers the contrary measurement because **both** its sides — 1 200 in the vault, \
+             4 096 on the cache — are under the bound"
         );
         assert_eq!(matched(&conn, "type:gif"), ["i_huge"]);
         assert_eq!(matched(&conn, "-type:gif"), ["i_small"]);
@@ -3258,10 +3309,12 @@ mod tests {
             .unwrap()
     }
 
-    /// A seeded, obviously synthetic vault: six items covering the storage shapes
-    /// and the three states of a fact (measured big, measured small, measured only
-    /// on the source cache, never measured at all). No id or title here belongs to
-    /// a real library.
+    /// A seeded, obviously synthetic vault: seven items covering the storage shapes
+    /// and the states of a fact (measured big, measured small, measured only on the
+    /// source cache, measured on **both sides at once and differently**, never
+    /// measured at all). The last of those is the one a stored maximum cannot answer,
+    /// so it is what makes #104's pair-vs-column equivalence test bite. No id or title
+    /// here belongs to a real library.
     fn seeded_library() -> rusqlite::Connection {
         use crate::db;
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -3273,6 +3326,7 @@ mod tests {
             "i_huge",
             "i_small",
             "i_diskonly",
+            "i_two_sides",
         ] {
             db::insert_item(&conn, &fixture_item(id, &format!("Fixture {id}"))).unwrap();
         }
@@ -3316,6 +3370,7 @@ mod tests {
             ("i_site_only", "https://eh.example/fixture/2"),
             ("i_huge", "https://eh.example/fixture/3"),
             ("i_small", "https://eh.example/fixture/4"),
+            ("i_two_sides", "https://eh.example/fixture/5"),
         ] {
             db::insert_source(&conn, id, "ehentai", url, None, None).unwrap();
         }
@@ -3358,12 +3413,41 @@ mod tests {
                     "1760000000"
                 ])
                 .unwrap();
+            // measured on **both sides at once, and differently**: 1 200 bytes in the
+            // vault, 4 096 on the cached link side (the UPDATE below). No pixels and no
+            // duration anywhere, so this row belongs to the byte tests and to nothing
+            // else. It is the shape a stored maximum cannot answer: `bytes < 2000` is
+            // true of it through the vault arm, and false of its stored 4 096, so any
+            // near-end comparison swapped onto the column fails on this row in front of
+            // the equivalence test rather than in theory (#104).
+            media
+                .execute(rusqlite::params![
+                    "i_two_sides",
+                    "fixture-hash-two-sides",
+                    None::<i64>,
+                    None::<i64>,
+                    1_200_i64,
+                    None::<i64>,
+                    None::<i64>,
+                    "1760000000"
+                ])
+                .unwrap();
         }
         // a source measured on disk (the cache the #65 probe and the facts job
         // write), with no vault row behind it: `width`/`ratio` must both read it.
         conn.execute(
             "UPDATE sources SET bytes = 4096, width = 3000, height = 1000,
                      probed_at = '1760000000' WHERE item_id = 'i_diskonly'",
+            [],
+        )
+        .unwrap();
+        // The other half of the two-sided row: the same item's link source, measured at
+        // a **different** size than its vault row. The v12 trigger stores this item's
+        // `fact_bytes` as the maximum of the two arms, which is exactly the number a
+        // `size>` question can use and exactly the wrong number for a `size<` one.
+        conn.execute(
+            "UPDATE sources SET bytes = 4096, probed_at = '1760000000'
+             WHERE item_id = 'i_two_sides'",
             [],
         )
         .unwrap();
@@ -3849,6 +3933,19 @@ mod tests {
             "-type:image",
         ] {
             let sql = media(query).plan().sql;
+            if is_pair_column(&sql) {
+                // #104: this comparison reads the stored column, so the guard is not
+                // in the fragment. It lives in the definition the trigger wrote, and
+                // the evidence that it holds is a row test, not a string match:
+                // `a_thumbnail_row_never_fills_the_stored_column` inserts a 5 GB tile
+                // for an item with no original and requires that the item still
+                // answers nothing.
+                assert!(
+                    !sql.contains("m.bytes") && !sql.contains("m.width"),
+                    "{query:?} reads a column and a table at once: {sql}"
+                );
+                continue;
+            }
             assert!(
                 sql.contains("m.kind IN ('full','video')")
                     || sql.contains("m.kind = 'full'")
@@ -3877,11 +3974,253 @@ mod tests {
         let ratio = media("ratio:>2").plan().sql;
         assert!(ratio.contains("m.width IS NOT NULL"), "{ratio}");
         assert!(ratio.contains("m.height > 0"), "{ratio}");
-        // Both places a fact can live are read: the vault's row and the cached
-        // measurement on a disk/link source (76-rulings B).
+        // The far end of a fact pair reads the stored column, not the pair
+        // (#104): `length>2m` asks "is any side at or above 2m", which is what
+        // the v12 trigger already stored as the `MAX` of both arms.
         let length = media("length>2m").plan().sql;
-        assert!(length.contains("m.duration_ms > ?"), "{length}");
-        assert!(length.contains("s.duration_ms > ?"), "{length}");
+        assert!(length.contains("items.fact_duration_ms > ?"), "{length}");
+        assert!(!length.contains("m.duration_ms"), "{length}");
+        assert!(!length.contains("s.duration_ms"), "{length}");
+        // The near end still walks both sides, because a maximum cannot answer
+        // "is any side below the bound".
+        let under = media("size<100mb").plan().sql;
+        assert!(under.contains("m.bytes < ?"), "{under}");
+        assert!(under.contains("s.bytes < ?"), "{under}");
+    }
+
+    /// The two forms of a fact predicate, run over the seeded library: one id list
+    /// per form, so a difference is a row that answers one way and not the other.
+    fn ids_where(conn: &rusqlite::Connection, sql: &str, params: &[Value]) -> Vec<String> {
+        let statement = format!("SELECT id FROM items WHERE {sql} ORDER BY id");
+        let mut stmt = conn.prepare(&statement).unwrap();
+        let binds: Vec<&dyn rusqlite::ToSql> =
+            params.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+        stmt.query_map(binds.as_slice(), |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    /// Whether a fragment reads one of the stored fact columns instead of walking
+    /// the pair (#104). Paired with `the_column_definition_is_the_pairs_definition`,
+    /// which is what makes reading a column the same as reading both arms: the
+    /// trigger writes exactly the string `fact_key` spells.
+    fn is_pair_column(sql: &str) -> bool {
+        [
+            "items.fact_bytes",
+            "items.fact_duration_ms",
+            "items.fact_width",
+        ]
+        .iter()
+        .any(|column| sql.contains(column))
+    }
+
+    #[test]
+    fn the_column_definition_is_the_pairs_definition() {
+        // The one fact that lets a filter read a column instead of the pair: the
+        // stored value's definition is the pair, spelled once. If a future edit
+        // narrowed `fact_key` — dropped the source arm, or let a thumb row count —
+        // the column and the walk would drift apart and this is the check that
+        // says so (#97's ruling, inherited by #104).
+        for fact in ["bytes", "duration_ms", "width"] {
+            let definition = fact_key(fact);
+            assert!(
+                definition.contains("FROM media AS m"),
+                "{fact}: {definition}"
+            );
+            assert!(
+                definition.contains("FROM sources AS s"),
+                "{fact}: {definition}"
+            );
+            assert!(
+                definition.contains(ORIGINAL_MEDIA),
+                "{fact}: a thumb row could fill the stored column: {definition}"
+            );
+            assert!(
+                stored_fact_column(fact).is_some(),
+                "{fact} has no stored column to read"
+            );
+        }
+        assert!(
+            stored_fact_column("height").is_none(),
+            "v12 stored no height column"
+        );
+    }
+
+    #[test]
+    fn a_thumbnail_row_never_fills_the_stored_column() {
+        // The invariant that `width>1200` must measure the original and not the
+        // 360 px tile moved when #104 moved the far end of the pair onto
+        // `items.fact_*`: the filter no longer says the guard out loud. Two places
+        // say it now — the trigger's `WHEN` guard (`ORIGINAL_MEDIA_ROW`, so a tile
+        // write costs no recompute) and the definition's own guard (`ORIGINAL_MEDIA`
+        // inside [`fact_key`], so a tile is out of the maximum when something else
+        // recomputes). So the proof is rows, not a substring, and it comes in two
+        // cases: an item whose only `media` row is a 5 GB tile answers nothing at all,
+        // and an item that has an original *and* a tile keeps its own number when the
+        // facts pass rewrites that original. With the definition's guard taken out on
+        // purpose, this is the check that says so on rows: it failed with
+        // `left: Some(5000000000), right: Some(1024)`
+        // (`%TEMP%\goon-dev\inject104d.log`).
+        let conn = seeded_library();
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, width, height, data, bytes,
+                                 duration_ms, animated, probed_at)
+             VALUES ('i_site_only', 'thumb', 'fixture-hash-thumb', 'image/png', 4000, 3000,
+                     x'89504e470d0a1a0a', 5_000_000_000, 60_000, 0, '1760000000')",
+            [],
+        )
+        .unwrap();
+        let stored: Option<i64> = conn
+            .query_row(
+                "SELECT fact_bytes FROM items WHERE id = 'i_site_only'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, None, "a tile row wrote the stored byte count");
+        for query in ["size>1mb", "width>1200", "length>1m"] {
+            let plan = media(query).plan();
+            let rows = ids_where(&conn, &plan.sql, &plan.params);
+            assert!(
+                !rows.contains(&"i_site_only".to_string()),
+                "{query:?} measured a tile row: {rows:?}"
+            );
+        }
+        // The case the trigger's own guard cannot cover: the tile sits on an item that
+        // does have an original, so the next facts pass recomputes that item — and the
+        // number it stores must still be the original's 1 024, not the tile's 5 GB.
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, width, height, data, bytes,
+                                 duration_ms, animated, probed_at)
+             VALUES ('i_small', 'thumb', 'fixture-hash-thumb-small', 'image/png', 4000,
+                     3000, x'89504e470d0a1a0a', 5_000_000_000, 60_000, 0, '1760000000')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE media SET bytes = 1_024, probed_at = '1760000100'
+             WHERE item_id = 'i_small' AND kind = 'full'",
+            [],
+        )
+        .unwrap();
+        let kept: Option<i64> = conn
+            .query_row(
+                "SELECT fact_bytes FROM items WHERE id = 'i_small'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, Some(1_024), "a tile row entered the stored maximum");
+        assert!(
+            !matched(&conn, "size>1gb").contains(&"i_small".to_string()),
+            "the tile made the item look like a 5 GB vault row: {:?}",
+            matched(&conn, "size>1gb")
+        );
+    }
+
+    #[test]
+    fn the_far_end_of_a_fact_pair_answers_the_rows_the_walk_answers() {
+        // #104: a `>` / `>=` fact filter reads the materialized column instead of
+        // walking `media` and `sources` per row. The claim is that the two answer
+        // the **same rows**, and this runs both forms over every fact, every
+        // comparison and eight bounds on the seeded library — which covers a side
+        // measured big, a side measured small, a fact recorded only on the source
+        // cache, the same fact recorded on both sides at **different** values, and
+        // rows nobody ever measured. The near-end comparisons plan the walk on both
+        // sides, so they are compared against themselves; the loop does not have to
+        // know which form is which to catch a drift, and it does catch one: with `<`
+        // allowed to read the column this test fails on `bytes < 2000`, where the
+        // column answered `["i_small"]` and the walk answered
+        // `["i_small", "i_two_sides"]` (`%TEMP%\goon-dev\inject104b.log`).
+        let conn = seeded_library();
+        for fact in ["bytes", "duration_ms", "width", "height"] {
+            for op in [">", ">=", "<", "<=", "="] {
+                for bound in [
+                    0_i64,
+                    1_024,
+                    1_200,
+                    2_000,
+                    3_000,
+                    4_096,
+                    5_000_000_000,
+                    6_000_000_000,
+                ] {
+                    let mut column_params = Vec::new();
+                    let column_sql = fact_pair(fact, op, Value::Int(bound), &mut column_params);
+                    let mut walk_params = Vec::new();
+                    let walk_sql = fact_pair_walk(fact, op, Value::Int(bound), &mut walk_params);
+                    let column_rows = ids_where(&conn, &column_sql, &column_params);
+                    let walk_rows = ids_where(&conn, &walk_sql, &walk_params);
+                    assert_eq!(
+                        column_rows,
+                        walk_rows,
+                        "{fact} {op} {bound}: {} ({column_params:?}) answered {column_rows:?}, \
+                         the walk answered {walk_rows:?}",
+                        if column_sql == walk_sql {
+                            "the walk"
+                        } else {
+                            "the column"
+                        }
+                    );
+                }
+            }
+        }
+        // The two ends are not complements, and that is not a gap: `i_two_sides` answers
+        // `size>2000` **and** `size<2000`, because its cached side measured 4 096 and its
+        // vault side measured 1 200. Each query names a measurement of a side, and
+        // neither claims a size the item as a whole has — which is why reading a stored
+        // maximum can answer one of them and not the other.
+        let two_sides = "i_two_sides".to_string();
+        assert!(
+            matched(&conn, "size>2000").contains(&two_sides),
+            "the column lost the cached side"
+        );
+        assert!(
+            matched(&conn, "size<2000").contains(&two_sides),
+            "the walk lost the vault side"
+        );
+        assert!(
+            !matched(&conn, "size<1024").contains(&two_sides),
+            "no side of it is under 1 KiB"
+        );
+    }
+
+    #[test]
+    fn which_fact_filters_read_the_column_and_which_still_walk() {
+        // The rule in one test: the far end of the pair is the column, everything
+        // the stored maximum cannot answer stays the walk. A change here that
+        // moves a near-end comparison onto the column would silently change which
+        // rows a query answers, which is why the shape is pinned as well as the
+        // rows.
+        let cases: &[(&str, bool)] = &[
+            ("size>100mb", true),
+            ("size>=100mb", true),
+            ("length>2m", true),
+            ("width>1200", true),
+            // A negated near end plans the far-end comparison, so it reads too.
+            ("-size<100mb", true),
+            ("-width<=1200", true),
+            // Near ends, and the exact match: a maximum answers none of them.
+            ("size<100mb", false),
+            ("size<=100mb", false),
+            ("size:1gb", false),
+            ("-size>1gb", false),
+            ("-length>=2m", false),
+            // `height:` has no stored column at all, so even its far end walks.
+            ("height>800", false),
+        ];
+        for (query, reads_column) in cases {
+            let sql = media(query).plan().sql;
+            let mentions_column = sql.contains("items.fact_");
+            assert_eq!(*reads_column, mentions_column, "{query:?} planned as {sql}");
+            if *reads_column {
+                assert!(
+                    !sql.contains("m.bytes") && !sql.contains("m.width"),
+                    "{query:?} reads a column **and** walks: {sql}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3902,9 +4241,13 @@ mod tests {
                 "NOT ((EXISTS (SELECT 1 FROM sources AS sl",
             ),
             // A negated *fact* is not a NOT: it plans the contrary measurement,
-            // so an un-measured item cannot answer it (review B3).
+            // so an un-measured item cannot answer it (review B3). `-width<400`
+            // plans "some side is 400 or more", which is the far end of the pair,
+            // so since #104 it reads the stored column; `-size>1gb` plans "some
+            // side is at most the bound", which a maximum cannot answer, so it
+            // still walks both arms.
             ("-size>1gb", "m.bytes <= ?"),
-            ("-width<400", "m.width >= ?"),
+            ("-width<400", "items.fact_width >= ?"),
         ];
         for (query, needle) in cases {
             let sql = media(query).plan().sql;
@@ -4531,9 +4874,18 @@ mod tests {
         // disagree about an item's size — and `db.rs` pins the trigger's equality.
         let size = media("sort:size").sorts[0].field.expr();
         assert_eq!(size, "items.fact_bytes");
-        assert_eq!(media("sort:length").sorts[0].field.expr(), "items.fact_duration_ms");
-        assert_eq!(media("sort:width").sorts[0].field.expr(), "items.fact_width");
-        assert_eq!(media("sort:source").sorts[0].field.expr(), "items.fact_source");
+        assert_eq!(
+            media("sort:length").sorts[0].field.expr(),
+            "items.fact_duration_ms"
+        );
+        assert_eq!(
+            media("sort:width").sorts[0].field.expr(),
+            "items.fact_width"
+        );
+        assert_eq!(
+            media("sort:source").sorts[0].field.expr(),
+            "items.fact_source"
+        );
     }
 
     /// The trigger's skip-list and the definition's skip-list are one rule spelled two

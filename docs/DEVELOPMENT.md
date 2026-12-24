@@ -358,10 +358,11 @@ tools/
   `fact_keys_media_*` / `fact_keys_sources_*` triggers re-evaluate that same string
   whenever a fact row is written, so no write site has to remember a refresh and a
   thumbnail write is skipped by the same original-row rule the definition uses. They are
-  derived state, not a second source of truth: a filter still reads the definition, a
-  sort reads the column, and the trigger body *is* the definition (a test pins the
-  column against it row by row). They carry no index, and NULL still means "nobody
-  measured this" (invariant 27).
+  derived state, not a second source of truth: the trigger body *is* the definition (a
+  test pins the column against it row by row), a sort reads the column, and a filter
+  reads it only for the comparison a maximum can answer — `>` and `>=`, since #104 — with
+  every other comparison still reading the definition. They carry no index, and NULL
+  still means "nobody measured this" (invariant 27).
 - `site_settings` (v2) — per site: `enabled`, `cookie`, `rate_ms`. Read with
   `site_enabled(conn, site, default)` — the default differs per site (repack
   mirrors ship **off**, D8), so never assume `true`.
@@ -1627,12 +1628,18 @@ tools/
 
     `docs/TESTING.md` item 61 carries what was measured, including the halves this machine could not.
 
-47. **A fact the grid sorts by is stored; a fact it filters by is computed; both come from one
-    definition** (#97). Schema v12 put `sort:`'s four fact keys in `items.fact_bytes` /
-    `fact_duration_ms` / `fact_width` / `fact_source`, and `SortField::expr` names the column:
-    re-evaluating the two-arm `MAX` per row of the match set cost ~0.55 s a page at 100 k items
-    against a 20 ms column order, and the key is spelled again in the `ORDER BY` and in every
-    keyset-cursor arm, so a subquery key is paid three times a page.
+47. **A fact the grid sorts by or filters by reads one stored column, and that column has
+    exactly one definition** (#97, #104). Schema v12 put `sort:`'s four fact keys in
+    `items.fact_bytes` / `fact_duration_ms` / `fact_width` / `fact_source`, and
+    `SortField::expr` names the column: re-evaluating the two-arm `MAX` per row of the match
+    set cost ~0.55 s a page at 100 k items against a 20 ms column order, and the key is
+    spelled again in the `ORDER BY` and in every keyset-cursor arm, so a subquery key is paid
+    three times a page. Since #104 a **`>` / `>=` filter reads that column too**: the stored
+    value is the `MAX` of the same two arms the predicate asks about, so "is any side at or
+    above this bound" is a question the column answered once per row already. On the same
+    100 k fixture the paired total behind such a filter went from ~119-151 ms to ~15-16 ms, and
+    a page 20 000 rows into the answer set from ~60-96 ms to ~30-37 ms
+    (`docs/TESTING.md` item 71).
 
     - **Never refresh a key at a write site.** The `fact_keys_media_*` / `fact_keys_sources_*`
       triggers re-evaluate the stored definition whenever a fact row is written. A list of write
@@ -1645,14 +1652,26 @@ tools/
       instead of paraphrasing them; `db.rs` pins the stored column against the definition row by
       row, and `ORIGINAL_MEDIA` / `ORIGINAL_MEDIA_ROW` pin that the subquery and the trigger skip
       exactly the same media rows (a thumbnail is not an item's size).
+    - **A column answers only the comparison its aggregate can answer.** The stored value is a
+      **maximum**, so it answers `>` and `>=` and nothing else. `size<100mb` asks whether *any*
+      side is under the bound, which a maximum cannot say (a 2 GiB side and a 500 MB side match
+      the question, and the stored 2 GiB does not); `size:1gb` asks for an exact side, and a
+      negated `>` plans the contrary "some side is at most" measurement, which a maximum also
+      cannot say. Those keep the two `EXISTS` arms; so do `height` and `ratio`, because v12
+      stored no column for them. A swap that ignores this changes which rows a query answers,
+      which is why `the_far_end_of_a_fact_pair_answers_the_rows_the_walk_answers` runs both
+      forms over every fact, comparison and bound on real rows instead of trusting this rule —
+      and it does fail when one is swapped (`docs/TESTING.md` item 71).
     - **The columns are derived state, not a second source of truth.** They carry no index, and
-      a filter still reads the definition, so an item's size has one answer. NULL keeps meaning
-      "nobody measured this" (invariant 27): a stored key is NULL exactly when the subquery is.
+      every reading of one is checked against the definition it came from, so an item's size has
+      one answer however it is read. NULL keeps meaning "nobody measured this" (invariant 27): a
+      stored key is NULL exactly when the subquery is.
     - **Another sortable fact needs its own migration step**, with the same shape — column,
       backfill before the triggers, guard, and a row-by-row check against the definition — not an
       edit to v12, because a vault already stamped 12 never runs it again.
 
-    `docs/TESTING.md` item 65 carries what was measured, and what was not.
+    `docs/TESTING.md` item 65 carries the sort half and item 71 the filter half, each with what
+    was not measured.
 
 48. **Media that streams is delivered in windows over a session stream, never as a whole body
     in the page** (#79). A stored video row, a file that stays on disk, and a video link all

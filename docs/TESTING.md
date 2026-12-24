@@ -3789,4 +3789,114 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         hand back still-compressed bytes, which is the same trust `zip` itself puts in the central
         directory.
 
+    71. **A fact filter reads the stored column, and only where a maximum can answer the
+        question** (#104). `size>100mb`, `length>2m` and `width>1200` used to re-evaluate
+        `query::fact_key`'s two-arm `MAX` once per row of the match set — the same definition
+        schema v12 already stores in `items.fact_bytes` / `fact_duration_ms` / `fact_width`
+        (item 65, #97). Since #104 a `>` or `>=` fact comparison reads that column; every other
+        comparison still walks `media` and `sources`. Measured 2026-12-23 with
+        `GOON_SCALE_FACT_FILTERS_ONLY=1 cargo run -p goon-core --release --example
+        filter_scale_probe` on the same throwaway 100 k-item plaintext fixture (80 000 rows in
+        the media scope), the same machine, p50 of 21 reps, exit `0`
+        (`%TEMP%\goon-dev\factfilters97.log`; an earlier run of the same section,
+        `%TEMP%\goon-dev\factfilters96.log`, agreed to a few ms on every line — the second is
+        the tree as committed, the first was before a clippy fix that changed no SQL).
+
+        **The rule, stated once in the code that ships** (`query::fact_pair`). The stored value
+        is the `MAX` of exactly the two arms the predicate asks about, so "is any side at or
+        above this bound" is the same question twice — the column answers it once per row
+        instead of once per query per row. A maximum answers nothing else: `size<100mb` asks
+        whether *any* side is under the bound (a 2 GiB side and a 500 MB side match, and the
+        stored 2 GiB does not), `size:1gb` asks for an exact side, and a negated `-size>1gb`
+        plans the contrary "some side is at most" measurement. `height` and `ratio` have no
+        stored column at all, so even their far end walks. `query::fact_pair_walk` is public
+        only so the probe can time both spellings out of the shipping code rather than out of a
+        paraphrase of it.
+
+        | query | items that answer | paired total — column vs walk | page 1 | page at 20 000 |
+        | --- | --- | --- | --- | --- |
+        | `size>100mb` | 66 274 | **16 ms** (p95 16) vs 124 ms (p95 126) | 0 ms vs 0 ms | **30 ms** (p95 31) vs 62 ms (p95 63) |
+        | `size>=1mb` | 69 965 | **15 ms** (p95 16) vs 119 ms (p95 119) | 0 ms vs 0 ms (p95 1) | **30 ms** (p95 31) vs 60 ms (p95 62) |
+        | `width>1200` | 42 867 | **15 ms** (p95 17) vs 138 ms (p95 139) | 0 ms vs 2 ms | **37 ms** vs 96 ms (p95 97) |
+        | `length>2m` | 48 268 | **15 ms** (p95 16) vs 151 ms (p95 152) | 1 ms vs 5 ms | **35 ms** (p95 36) vs 92 ms (p95 94) |
+        | `size<100mb` | 9 198 | one spelling — 152 ms (p95 154) | 25 ms | 164 ms at 4 599 (p95 166) |
+        | `height>800` | 45 450 | one spelling — 137 ms (p95 142) | 1 ms | 90 ms at 20 000 (p95 91) |
+
+        Why three shapes, when the page is the thing the grid runs: a page off the newest-first
+        scan stops at 300 rows, so it answers the filter a few hundred times either way and
+        prints `0 ms` for both spellings — the shape that hides the difference. The **paired
+        total** `search_items` runs beside every page answers it once per row of the library,
+        and a **deep page** answers it once per row it skips on the way in; those are where the
+        per-row definition was actually paid, and they are the numbers the card was about.
+        `EXPLAIN QUERY PLAN` prints the same split: the column's total is `SCAN items` with no
+        subquery at all, the walk's is `SCAN items` plus a `CORRELATED SCALAR SUBQUERY` into
+        `media_hash_idx` and a second into `sources_item_idx`. The two bottom rows are the cases
+        where nothing was chosen — one spelling, so there is nothing to compare — and their cost
+        is printed anyway, because "unchanged" without a number beside it reads as an assumption.
+
+        **The two forms have to answer the same items, and that is a row test, not a
+        paragraph.** `the_far_end_of_a_fact_pair_answers_the_rows_the_walk_answers` runs both
+        spellings over every fact, every comparison and eight bounds on the seeded library and
+        asserts the id lists are identical; the probe makes the same comparison at 100 k and
+        panics rather than timing two different answers. The seeded library gained a seventh
+        item, `i_two_sides`, for exactly this: 1 200 bytes in its vault row and 4 096 on the
+        cached link side, no pixels and no duration anywhere. It is the shape a maximum cannot
+        answer, and adding it moved one existing expectation — `-size>1gb` now selects it too,
+        because *both* of its sides are under 1 GB, which is what "measured, and at most" means.
+        The same test prints the pair's asymmetry instead of hiding it: that item answers
+        `size>2000` **and** `size<2000`, because each query names a measurement of a side and
+        neither claims a size the item as a whole has.
+
+        **Shown able to fail**, four injections, each taken back out afterwards:
+
+        | injection | what fired |
+        | --- | --- |
+        | `<` allowed to read the column (`fact_pair`'s far-end test widened) | first run, before the new fixture row: `which_fact_filters_read_the_column_and_which_still_walk` — `assertion left == right failed: "size<100mb" planned as items.fact_bytes < ?` — plus `an_unprobed_fact_is_left_to_never_match` (**2 failed**, `%TEMP%\goon-dev\inject104a.log`). After `i_two_sides` existed the same injection also broke the row loop — `bytes < 2000: the column ([Int(2000)]) answered ["i_small"], the walk answered ["i_small", "i_two_sides"]` — and the `-size>1gb` expectation (**4 failed**, `%TEMP%\goon-dev\inject104b.log`). The second run is the one that proves the **row** test, not the shape test, is doing the work |
+        | `ORIGINAL_MEDIA` dropped from `query::fact_key` — the definition drift invariant 47 forbids | the v12 trigger changed with it, because it calls the same function: `db::tests::the_fact_key_columns_follow_every_fact_write` failed with `left: Some(9999), right: Some(300)`, and `query::tests::the_column_definition_is_the_pairs_definition` failed with `bytes: a thumb row could fill the stored column: (SELECT MAX(v) FROM (SELECT m.bytes AS v FROM media AS m WHERE m.item_id = items.id UNION ALL …))` (**2 failed**, `%TEMP%\goon-dev\inject104c.log`) |
+        | the same drift, against the strengthened tile test | `a_thumbnail_row_never_fills_the_stored_column` failed with `left: Some(5000000000), right: Some(1024)` (**2 failed**, `%TEMP%\goon-dev\inject104d.log`) |
+        | a page builder that bound its offset as text instead of as a parameter | not injected: clippy found the other half of it, an `offset` parameter nothing read, and it is gone rather than silenced (`tools\cargo-clippy-c104b.log`) |
+
+        Two older checks were **rewritten, not deleted**, because they asserted a substring that
+        moved. `a_fact_never_measures_a_thumbnail` required every fact predicate to contain
+        `m.kind IN ('full','video')`; on a column read that guard is no longer in the fragment,
+        so the test now follows it to where it lives — the definition, checked as a string in
+        `the_column_definition_is_the_pairs_definition` and as rows in
+        `a_thumbnail_row_never_fills_the_stored_column`. That row test has two cases: an item
+        whose only `media` row is a 5 GB tile stores `NULL` and answers nothing, and an item that
+        has an original *and* a tile keeps its own 1 024 when the next facts pass rewrites the
+        original — the case a trigger's own `WHEN` guard cannot cover on its own, which is why
+        the guard in the definition and the guard in the trigger are both pinned. The
+        negated-pair check (`width>1200` / `-width>1200` read the same two places) accepts either
+        spelling and says why: the column's definition *is* the two places.
+
+        | gate | result |
+        | --- | --- |
+        | `cargo test -p goon-core --lib query::` | exit `0` — **82 passed, 0 failed**, 120 filtered out (`%TEMP%\goon-dev\q104e.log`) |
+        | `cargo test -p goon-core --lib` | exit `0` — **200 passed, 0 failed**, 2 ignored (`%TEMP%\goon-dev\core104b.log`) |
+        | `cargo test --workspace --all-targets` (`tools\run-test.ps1 -tag m104b`) | exit `0` — **418 passed, 0 failed, 15 ignored** over 7 suites (`tools\cargo-test-m104b.log`); the same tree minus this increment printed **414 passed**, so **+4 tests**, all four of them this card's |
+        | `GOON_SCALE_FACT_FILTERS_ONLY=1 cargo run -p goon-core --release --example filter_scale_probe` | exit `0`, the table above; the run names in its own log the sections it skipped, because a full run of that file does not fit this box's foreground ceiling |
+        | `tools\run-clippy.ps1 -tag c104b` | exit `0` — **4 lint warnings, all four already on `main`** (the empty line after a doc comment in `companion.rs`, the constant `assert!` in `video.rs`, and the two in `videothumb.rs`). The first run of this code printed a fifth, an unused `offset` in the new probe code, and it was **fixed, not allowed**: the depth is a bind, so the builder takes no offset at all (`tools\cargo-clippy-c104a.log` is the run that said so) |
+        | `cargo build -p goonflow-desktop` | exit `0` (`tools\cargo-build-m104.log`) — only the pre-existing `LNK4099` PDB noise from `openssl_sys`. The desktop crate did not change in this increment, and it was built after the clippy fix confirmed it |
+        | `rustfmt --edition 2021 --config skip_children=true` on both touched files | exit `0`, and `--check` after it prints nothing |
+        | `node tools\char-audit.js`; the same tool pointed at `PROVENANCE.md` alone | **CLEAN, 148 files**, and CLEAN, 1 file for `PROVENANCE.md`. The count is one above item 70's 147 and **this increment added no file** (`git status` shows four modified files and nothing added): the extra file is `apps/desktop\src-tauri\tests\data\rar\PROVENANCE.md`, which `221c1f9` added and `git ls-files` tracks, so that row's 147 was a count taken before it existed |
+        | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**, identical to the baseline. It was **not** identical on the first run: 14/112 had moved to 14/113, because this increment's four-line header edit in `query.rs` pushed `Scope::parse_wire` from line 71 to line 75 and a stale citation in `docs/plan\76-progress.md` was pointing at 71. The pointer was updated to `query.rs:75`, which is the repair, not the number being waved away. Item 71 cites test names, log names and measured numbers and no `path:line` claim |
+
+        **Not measured, and said rather than assumed.** *A locked vault was never timed*: the
+        fixture is plaintext SQLite with synthetic facts, so every number above is a floor and
+        SQLCipher's per-page cost sits on top of all of them. *A real 100 k-item vault was never
+        opened*: the counts in the table (66 274 of 80 000 match `size>100mb`) describe the
+        probe's synthetic bytes, not anybody's library. *`height` and `ratio` are still per-row
+        walks* — v12 stored no column for them, and giving them one is a migration step under
+        invariant 47, not an edit to v12 — so nothing here measures what they would cost after
+        one. *No index on the key* was created or used: item 65 measured three index shapes and
+        the shipping schema carries none, so the column read above is a column read out of a
+        scan. *`<`, `<=` and `=` still pay the walk* — 152 ms for the paired total in this
+        fixture — so the card is **half** closed: making a near-end question cheap needs a stored
+        **minimum** beside the maximum, which is a migration and a backfill, not a planner
+        change. *The page-1 numbers are `0`–`1 ms` read off a 21-rep p50*, so what they say is
+        "no change", not "faster". *The tile and two-sided fixtures are hand-written rows*: no
+        facts job, no store writer and no dedupe merge ran to produce them, so the trigger
+        behaviour they pin is pinned at the SQL level, not at the level of the writers that
+        normally call it.
+
 ## 4. House rules that prevent whole classes of damage
