@@ -1,3 +1,4 @@
+mod app_dirs;
 mod archive;
 mod bookmarks;
 mod bulkstore;
@@ -297,6 +298,8 @@ pub(crate) fn scratch_core(tag: &str, unlocked: bool) -> (Core, Scratch) {
 pub struct AppState {
     core: Core,
     exe_dir: PathBuf,
+    /// #61: where this run's own data lives, and why. The webview's profile is what this is about.
+    app_data: app_dirs::AppData,
     companion: Option<companion::CompanionInfo>,
     /// #66: the one-click pairing offers alive right now, and what the last
     /// paired browser said about itself. Shares its life with `companion`: no
@@ -368,6 +371,9 @@ struct AppStatus {
     unlocked: bool,
     vault_root: Option<String>,
     companion: Option<CompanionStatus>,
+    /// #61: the app's own data folder, and whether it stayed beside the exe. The webview profile
+    /// lives there; the answer is a property of the machine, not of the vault.
+    app_data: app_dirs::AppData,
     /// See `Inner::vault_gen`: changes on lock/nuke/attach, so anything caching
     /// decrypted vault material in the webview knows to drop it (#44).
     generation: u64,
@@ -397,6 +403,7 @@ fn app_status(state: tauri::State<'_, AppState>) -> AppStatus {
             }),
         }),
         generation: inner.vault_gen.load(Ordering::SeqCst),
+        app_data: state.app_data.clone(),
     }
 }
 
@@ -3516,6 +3523,18 @@ pub fn run() {
 
     let locked = Arc::new(AtomicBool::new(true));
 
+    // #61: where the app's own data lives, settled before any window exists. Tauri roots the
+    // webview's profile at `path().app_local_data_dir()`, which on Windows is
+    // `%LOCALAPPDATA%\<identifier>` — outside the folder the app lives in, and named after it. The
+    // override roots every app directory beside the exe instead. When that folder cannot be written
+    // the override is left unset and `app_data` says so in one line: tauri's own way of handling a
+    // path WebView2 cannot use is to log it and fall back silently, and a silent move out of the
+    // app's folder is exactly what this card was raised about.
+    let mut ctx = tauri::generate_context!();
+    let (app_data, data_root) = app_dirs::decide(&exe_dir, &ctx.config().identifier);
+    ctx.config_mut().app.app_directories_override =
+        data_root.map(tauri::utils::config::AppDirectoriesOverride::Root);
+
     // Resolve vault at startup: pointer → volume label/path; fallback to a
     // default folder beside the exe (handy for dev and single-folder use).
     let mut vault_root = goon_locator::load(&exe_dir).and_then(|p| goon_locator::resolve(&p));
@@ -3547,6 +3566,7 @@ pub fn run() {
     let state = AppState {
         core,
         exe_dir,
+        app_data,
         companion,
         pairing,
         locked,
@@ -3726,7 +3746,7 @@ pub fn run() {
             list_jobs,
             cancel_job
         ])
-        .build(tauri::generate_context!())
+        .build(ctx)
         .expect("error while building The Goon Flow");
 
     // Arm the panic key before anything else can go wrong — it must always
@@ -3931,6 +3951,14 @@ mod integration_tests {
                 queue: Arc::new(queue::SiteQueue::default()),
             },
             exe_dir: tmp.to_path_buf(),
+            // #61: the status carries where the app's own data lives. This fixture states the
+            // fallback shape so the status's own test sees the field without the test writing a
+            // profile anywhere: no webview ever started here.
+            app_data: app_dirs::AppData {
+                inside: false,
+                path: tmp.join(app_dirs::APP_DATA_DIR_NAME).display().to_string(),
+                reason: Some("fixture: this vault never started a webview".to_string()),
+            },
             companion: None,
             pairing: None,
             locked: Arc::new(AtomicBool::new(false)),

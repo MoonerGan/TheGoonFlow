@@ -16,6 +16,7 @@
   import { activityTick, answerJob, startWatching, stopWatching } from "../lib/activity.svelte";
   import { info, warn } from "../lib/toast.svelte";
   import ActivityBar from "../components/ActivityBar.svelte";
+  import AppDataNote from "../components/AppDataNote.svelte";
   import ClipDialog from "../components/ClipDialog.svelte";
   import SettingsPanel from "../components/SettingsPanel.svelte";
   import GamesView from "./GamesView.svelte";
@@ -143,6 +144,9 @@
         panic key not armed
       </button>
     {/if}
+    <!-- #61: the same shape as the panic pill above: a capability that is not where it should be is
+         said out loud, in the chrome, for as long as it is true. Settings names the folder. -->
+    <AppDataNote data={status.appData} variant="pill" onclick={() => (tab = "settings")} />
     {#if status.companion}
       <span class="pill" title="companion port">:{status.companion.port}</span>
     {/if}

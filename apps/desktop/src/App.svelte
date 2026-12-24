@@ -49,9 +49,9 @@
     </div>
   </div>
 {:else if !status.hasVault}
-  <SetupView mode="create" {refresh} />
+  <SetupView mode="create" {status} {refresh} />
 {:else if !status.vaultResolved}
-  <SetupView mode="attach" {refresh} />
+  <SetupView mode="attach" {status} {refresh} />
 {:else if !status.unlocked}
   <UnlockView {status} {refresh} />
 {:else}

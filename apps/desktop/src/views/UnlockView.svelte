@@ -1,6 +1,7 @@
 <script lang="ts">
   import { unlockVault, type AppStatus } from "../lib/api";
   import { nukeVaultWithErase } from "../lib/session";
+  import AppDataNote from "../components/AppDataNote.svelte";
 
   let { status, refresh }: { status: AppStatus; refresh: () => Promise<void> } = $props();
 
@@ -75,6 +76,10 @@
     {#if error}
       <p class="error">{error}</p>
     {/if}
+
+    <!-- #61: the lock screen is the first thing you see when the app lands on someone else's
+         machine, and it is the moment the app's own data has already gone somewhere. -->
+    <AppDataNote data={status.appData} />
 
     <hr style="border: none; border-top: 1px solid var(--border); margin: 1.5rem 0" />
 

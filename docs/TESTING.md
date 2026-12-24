@@ -4206,4 +4206,130 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         has none, so whether a press on that line should do something is a question this item does not
         answer.
 
+74. **Does the app's own data stay in the app folder, and does a folder that cannot hold it say so**
+        (#61, on the operator's ruling **(a)** — *"the app points WebView2's `data_directory` at its own
+        folder, so DESIGN.md, DEVELOPMENT.md and USER-GUIDE all become true as written"*).
+
+        **The lever the card named does not reach the exe folder.** `app.windows[].data_directory` is
+        resolved by `WebviewBuilder::from_config`: a **relative** path is joined onto
+        `dirs::data_local_dir()/<label>/`, and an absolute one is answered
+        `data_directory … is not a relative path, ignoring config` (tauri 2.12.5
+        `src/webview/mod.rs:398-430`). That is read out of the crate source and not measured at runtime,
+        and it does not need measuring, because the same code's default is `path().app_local_data_dir()`
+        — the value tauri's own manager hands to WebView2 (`manager/webview.rs:561-569`). So the
+        override that moves the profile is `app > appDirectoriesOverride` in its `Root` shape: config,
+        data and local data resolve at the folder itself, `caches` under `caches`, logs under `logs`
+        (`tauri-utils-2.10.2 src/config.rs:3233-3237`), an absolute path is taken as is and a relative
+        one resolves against the exe directory (`tauri-2.12.5 src/path/mod.rs:440-470`). Unlike
+        `data_directory`, that override is validated while the config is parsed rather than logged and
+        dropped at webview build time, which is the silent-fallback risk the card named.
+
+        **The decision is made by writing, before any window exists.** `app_dirs::decide` creates
+        `<exe dir>\app-data`, writes a file into it, removes that file, and only then sets the override.
+        When it cannot, the override is left unset and `AppData` carries `inside: false`, the folder it
+        fell back to, and the OS's own words — tauri's own answer to a path it does not like is a log
+        line and a silent default, and a silent move out of the app folder is the thing this card was
+        raised about. Two tests:
+
+        | test | what it pins |
+        | --- | --- |
+        | `a_folder_the_app_can_write_is_taken_and_asks_for_nothing_back` | the folder beside the exe is taken, the override offered is exactly that folder, it exists before the app is built, and **nothing the probe wrote is left in it** (the directory listing comes back empty) |
+        | `a_folder_the_app_cannot_write_is_refused_and_says_why` | a path that is already a file is refused: no override is offered, the reason names the folder that failed, and the fallback it names is `%LOCALAPPDATA%\<identifier>` — the folder tauri would have used, which is the folder the card complains about |
+
+        **Why a write and not an attribute**: on Windows a directory's read-only attribute does not stop
+        files being created inside it, so an attribute test answers "yes" to a folder the OS then
+        refuses. That is why the refusal test blocks the *path* instead of marking a folder read-only,
+        and why a read-only install is named as unmeasured below rather than claimed from an attribute.
+
+        **What the window says.** One component (`AppDataNote.svelte`) holds the sentence —
+        *browser data is not staying in the app folder* — and the reason/path sit in its tooltip;
+        `app_status.appData` carries `inside`, `path`, `reason` to every screen. It shows as a line on
+        the create/reconnect screen and on the lock screen, and as a red pill in the top bar (the same
+        shape the panic-key pill uses, and the same rule: said out loud for as long as it is true).
+        *Settings → Where the app writes* names the folder in both states — `hint` when the data stayed, `error` when it did not.
+
+        **The measurement is on the filesystem, and the app's own claim is compared with it.**
+        `tools\app-data-probe.js` runs two throwaway copies of the exe from two scratch folders and
+        reads the folders, the running page and `%LOCALAPPDATA%\<identifier>` around each run, and it reads four
+        surfaces for the sentence — create screen, lock screen, top bar, Settings — rather than one. The
+        folder name, the identifier and the sentence are read out of `app_dirs.rs`, `tauri.conf.json`
+        and `AppDataNote.svelte` rather than typed into the probe, so the probe cannot check a folder or
+        a sentence the app no longer uses.
+
+        | shape | what the app claimed | what was on disk | what the window showed |
+        | --- | --- | --- | --- |
+        | **A** — the app folder can be written | `inside: true`, path `<scratch>\exe-writable\app-data`, `reason: null` | `app-data\EBWebView` **166 files / 6 261 398 bytes**; `app-data` itself holds the same **166 files**, so nothing but the profile was written there; no `caches`, no `logs` — nothing asked for them this run | Settings line `hint` naming that folder, top-bar pill absent, no line on the create screen |
+        | **B** — `app-data` blocked by a file of the same name | `inside: false`, path `%LOCALAPPDATA%\dev.goonflow.desktop`, reason `…\exe-blocked\app-data cannot be written, so the app's own data is not staying with it` | `app-data` is still a file; the system folder moved during the run — newest write `17:06:46` before it and `17:08:02` after, 516 files / 92 500 779 → 514 files / 92 508 040 bytes | the line on the **create screen** before there was a vault, with the failed folder and the folder it landed in in its tip; then Settings line `error` naming the system folder, its tip naming the folder that failed; pill in the top bar **and** the line on the lock screen, both with the reason in the tooltip |
+
+        The other half of shape A is the one the card's title is about: the same system folder read
+        **516 files / 92 500 779 bytes with newest write `17:06:46` before the run and the identical
+        count and identical newest write after it** — a fixed build does not open that folder at all.
+        It is still there, and this increment does not delete it: a browser profile that was on the
+        machine first is not the probe's or the app's to destroy, and removing it is #101's call, not
+        this card's.
+
+        **A brand-new profile is part of what shape A proves.** The copied exe has never seen this
+        machine's browser data, and the window still rendered: title `Flow`, `#app` with children, the
+        create screen, then the library (`Games 0`, `Media 0`, `Settings`) after the scratch vault
+        opened. Shape B's lock screen was reached **without a reload** — the page noticed a lock it did
+        not ask for, the same notice path the panic key uses (#44).
+
+        **Shown able to fail.** Three ways, all measured against the shipped tree:
+
+        | what was changed | what fired |
+        | --- | --- |
+        | `INJECT-61`: the override is decided and reported but **not applied** (`ctx.config_mut()` line removed), which is tauri's silent fallback as an everyday bug | exit `1`, two `PROBLEM` lines (`%TEMP%\goon-dev\appdata-inject2.log`, exe sha `4EE2291B…`): *no EBWebView under …\exe-writable\app-data, so the profile did not move into the app folder* (that folder held **0 files**), and *`%LOCALAPPDATA%\dev.goonflow.desktop` was written during the run (newest `17:04:32`, run started `17:04:01`), so the app still used the system folder* — 516 files / 92 471 386 bytes became 515 / 92 495 319. **And the window said nothing**: `app_status.appData` still answered `inside: true` with the app-folder path, the Settings line was `hint`, the pill was absent, and the create screen showed no line either (a run fails if that line appears while `inside` is true, so its absence is a check, not a guess). The card's sentence about a silent fallback, reproduced, with only the disk read catching it |
+        | the probe's own attach path, before `tools\cdp-page.js` existed: `t[0]` from the DevTools target list | `tools\filter-ui-probe.js` exited `3` with `{"code":-32000,"message":"Execution context was destroyed."}` and a page titled `about:blank` (`%TEMP%\goon-dev\filterui61.log`). This is #61's own side effect, not a pre-existing bug: now that the app's data lives beside the exe, a probe's throwaway copy builds a **new** profile in its scratch folder, the first paint is slower, and WebView2 lists its first page target **before it has navigated**. The three probes that attached this way now share one helper that waits for a page whose `location.href` is not `about:blank` and whose execution context answers |
+        | `tools\cdp-page.js` made to take whatever the target list answers (`const real = list`) | `node tools\cdp-page-check.js` went from **5/5** to **3/5** and exited `1`: *FAIL an unnavigated target is never attached: attached to a page that was never navigated*, and *FAIL the first live page is attached, and its url is reported: attached to about:blank* (`%TEMP%\goon-dev\cdpcheck61-inject.log`). The helper is what decides which page every UI probe measures, so it has a stubbed self-check of its own (`tools\cdp-page-check.js`, no vault, no exe, no window), and the retry path it adds is checked in both directions: a context destroyed under `ev` is retried, a page error that is not a lost context is **not** |
+
+        **One run, cited as one run.** The numbers above are `%TEMP%\goon-dev\appdata9.log` (exe
+        `C7A9136F…`, exit `0`). Two earlier runs of that same build read 166 files / 6 438 107 bytes and
+        166 files / 6 454 591 bytes — the file count held, the byte count did not, and nothing here
+        treats a byte count as a constant.
+
+        **The create screen was a hole the probe found.** The first shape-B run read the window before any
+        vault existed and printed `window before the vault: … failure line shown false`: the sentence was
+        on the lock screen, in the top bar and in Settings, and not on the one screen a fresh install
+        actually shows. `SetupView.svelte` takes `status` from `App.svelte` and renders the same
+        `AppDataNote` now; shape B reads it back as shown, with the folder that failed and the folder the
+        data landed in inside its tip, and the run fails if the line is missing. Shape A shows nothing
+        there, and the run fails if it appears.
+
+        **Three mistakes this increment's own tooling made, kept in the record.**
+
+        | mistake | what it looked like |
+        | --- | --- |
+        | the probe's first run exited `1` with three `PROBLEM` lines (`%TEMP%\goon-dev\appdata1.log`, exe `3BA57903…`): the disk half was right — 157 files / 4 942 060 bytes under `app-data\EBWebView`, the system folder untouched — while the window half read `Settings line: class null` and `lock screen: failure line shown false` | the same exe sha passed four minutes later (`%TEMP%\goon-dev\appdata2.log`, exit `0`) once the probe's own read was fixed, so the failure belonged to the probe: it looked for a Settings group and a lock-screen line on screens it had not opened. An empty answer from a window is not evidence the window is silent; it is evidence the probe asked in the wrong place |
+        | a run that exited `1` was reported as `exit=0`, because `cmd /c "node … & echo exit=%ERRORLEVEL%"` expands `%ERRORLEVEL%` **before** the command runs | the exit is taken afterwards instead, in PowerShell (`$LASTEXITCODE` after `cmd /c`), and every exit code named in this item was taken that way |
+        | restoring `lib.rs` from a backup after `INJECT-61` kept the backup's older mtime, so `cargo build` called the crate fresh and left the injected binary in place; the next run exited `1` on a tree that looked restored (`%TEMP%\goon-dev\appdata8.log`, exe still `4EE2291B…`) | the log's own exe sha is what caught it — a clean run whose sha is the injected build's sha is not a clean run. Touching the file and rebuilding gave `C7A9136F…`, and `appdata9.log` is that binary's measurement |
+
+        **Gates on the tree that shipped.**
+
+        | check | result |
+        | --- | --- |
+        | `cargo test -p goonflow-desktop --lib app_dirs` | exit `0` — 2 passed (`%TEMP%\goon-dev\test61final.log`) |
+        | `tools\run-test.ps1 -tag m1xx` | exit `0` — 427 passed, 0 failed, 15 ignored (`%TEMP%\goon-dev\m1xx61.log`). The same suite read 425 passed, 0 failed, 15 ignored before these two tests existed |
+        | `cargo clippy --workspace --all-targets` | exit `0`, 4 warnings, every one of them a pre-existing line in `companion.rs`, `video.rs` or `videothumb.rs` — none in a file this card touched (`%TEMP%\goon-dev\clippy61.log`) |
+        | `cargo build -p goonflow-desktop` | exit `0` (`%TEMP%\goon-dev\build61final3.log`), the exe `C7A9136F…` the probe measured |
+        | `npm run build` in `apps\desktop`, then `npx svelte-check` | exit `0` both; svelte-check reports **141 files, 0 errors, 0 warnings** (`%TEMP%\goon-dev\check61c.log`) |
+        | `rustfmt --edition 2021 --check` | `app_dirs.rs` clean, exit `0`. On `lib.rs` it answers 7 hunks — lines 446, 453, 511, 518, 525, 1966, 2099 — and this card's diff touches 1, 301-302, 374-376, 406, 3526-3537, 3569, 3749, 3954-3961: none of the seven is a line that was written here, and reformatting them is not this card's call, because `docs/` cites `lib.rs` by line number |
+        | `node tools\cdp-page-check.js` | exit `0` — 5/5 attach cases (`%TEMP%\goon-dev\cdpcheck61b.log`) |
+        | `node tools\app-data-probe.js` | exit `0` (`%TEMP%\goon-dev\appdata9.log`) |
+        | `node tools\filter-ui-probe.js --tracked` | exit `0` (`%TEMP%\goon-dev\filterui61b.log`) — what the app renders still matches `docs/probes/filter-ui-probe.md`, now that the probe attaches through `tools\cdp-page.js` |
+        | `node tools\suggest-real-press-probe.js` | exit `0` (`%TEMP%\goon-dev\realpress17.log`) |
+        | `node tools\char-audit.js` | exit `0` — **155 file(s) audited, CLEAN** (`%TEMP%\goon-dev\char61c.log`): the 153 before this card plus the two attach helpers, which only become visible to it once `git add -N` names them |
+        | `node tools\query-suggest-check.js` | exit `0` — 23 arithmetic cases OK (`%TEMP%\goon-dev\qs61.log`) |
+        | `node tools\probe-guard-check.js` | exit `0` — 6/6 guard cases OK (`%TEMP%\goon-dev\guard61.log`) |
+        | `node tools\plan-refs.js` | exit `1`, unchanged from before this card: 354 citations — 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured (`%TEMP%\goon-dev\plan61b.log`). It fails on the plan files' pre-existing stale citations; the totals are the same as they were, so nothing written here added one |
+
+        **Not measured, said out loud.**
+
+        | not measured | why it stays open |
+        | --- | --- |
+        | an install that really is read-only — Program Files, or a read-only stick | both need elevation or media this machine does not have. The refusal is measured through the *path* (a file where the folder should be), not through an attribute, and an attribute would not be the test: Windows lets a file be created inside a folder marked read-only |
+        | how big the profile gets | a profile built from nothing measured 6.3 MB. The old build left 75 MB in `%LOCALAPPDATA%`, and whether a stick carries a comparable pile after months of use is not measured |
+        | `caches` and `logs` under `app-data` | neither run wrote a cache file or a log line, so neither folder was ever created. Their routes are read out of the source and cited as that |
+        | the browser profile that was on the machine first | `%LOCALAPPDATA%\dev.goonflow.desktop` is still there — 516 files / 92 500 779 bytes at the start of the measured run. The app stopped writing it and `Scrub now` clears its browsing data; deleting a browser profile nobody asked to delete is #101's call, not this card's |
+        | tauri refusing a bad override at runtime | the override is validated while the config is parsed (`tauri-utils-2.10.2 src/config.rs:3233-3237`), which is why a wrong value is loud instead of the silent default `data_directory` takes; no run here hands it a wrong value to watch |
+
 ## 4. House rules that prevent whole classes of damage

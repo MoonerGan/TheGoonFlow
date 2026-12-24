@@ -108,10 +108,19 @@ TheGoonFlow/
 - **Companion API:** app listens on `127.0.0.1` only, random port, per-session bearer token, strict CORS (extension ID). The MV3 extension (#19) is the only browser integration that exists today — there are no in-app webview tabs to reach over IPC (#20 not started).
 
 ### 4.1 Vault & portability
-- One folder = everything except the web engine's own profile: DB (SQLCipher) + WAL,
-  thumbnails (DB BLOBs), logs. **Not** the WebView2 profile: Tauri defaults it to
-  `%LOCALAPPDATA%\<identifier>\EBWebView` (measured: 75 MB, 326 files) and nothing here
-  sets `data_directory` - #61 is the open decision.
+- One folder = everything: DB (SQLCipher) + WAL, thumbnails (DB BLOBs), encrypted download
+  containers, **WebView2 profile** (#61: `app_dirs::decide` roots every app directory at
+  `app-data` beside the exe, so the profile is `app-data\EBWebView`; caches would land in
+  `app-data\caches` and logs in `app-data\logs` — that routing is read out of the source
+  (`tauri-2.12.5 src/path/mod.rs:440-470`) and was never exercised, because nothing a scratch run did
+  asked for either, so only `app-data\EBWebView` was there). Measured in it: **166 files /
+  6 261 398 bytes** (`%TEMP%\goon-dev\appdata9.log`, exe `C7A9136F…`; two other runs of that build
+  read 6 438 107 and 6 454 591 bytes — a browser profile is not a fixed-size thing), the app folder
+  holding only `GoonFlow.exe`, `app-data\`, `flow.cfg` and the vault, and
+  `%LOCALAPPDATA%\<identifier>` byte-identical and unwritten across that run. A folder that cannot be
+  written is the one way this leaves, and the app says so out loud — the create/reconnect screen, the
+  lock screen, a top-bar pill, and *Settings → Where the app writes*
+  (`tools\app-data-probe.js` measures both shapes).
 - Vault root chosen on first run (default beside exe; browse to USB/partition).
 - App dir holds only `flow.cfg` pointer: volume label + relative path (no sensitive data). Locked/absent vault → neutral "insert drive / pick vault" prompt (deniability: nothing revealed).
 - Setup allows renaming exe/folder; locked state renders as a boring utility window.
@@ -253,7 +262,11 @@ Build order note: extension codegen depends on site-packs (§6).
 - **e-hentai** rate/IP limits → strict limiter, manual gates, APIDB auth.
 - **Repack site link rot** (kimochi/ryuu/otomi) → mirrors not primaries; dead-mirror flags.
 - **Legal:** metadata/link tracking fine; downloading repacks of paid works is user-jurisdiction responsibility → README disclaimer mirroring f95 community tools.
-- **WebView2 on USB** — profile dir must live in vault; verify no fallback to `%LOCALAPPDATA%`.
+- **WebView2 on USB** — the profile lives in `app-data` beside the exe (#61), not in the vault, so a
+  stick carries it. A folder that cannot be written falls back to `%LOCALAPPDATA%` and says so in the
+  window; measured by blocking `app-data` with a file (`tools\app-data-probe.js`). Program Files,
+  exFAT and a real read-only stick are **not measured**, and neither is how far a 6.3 MB new profile
+  grows toward the 75 MB the old build left behind.
 - **SQLCipher perf** on thumbnail BLOB grids → BLOB storage + content-hash dedup + thumbnail size caps; revisit at M3.
 - **Tag safety:** blocklist capability wired into tag system from M1 (e926-style safe filtering possible).
 

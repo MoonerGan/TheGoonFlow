@@ -669,13 +669,25 @@ tools/
 4. **Companion API**: 127.0.0.1 only, random port, bearer token per session;
    `handshake` is the only unauthenticated route and returns no secrets.
 5. **Portable state**: content stays in the vault folder; the only other write is
-   `flow.cfg` beside the exe. No registry, no `%APPDATA%`. **The WebView2 profile is the
-   exception** and it is not in the vault dir: tauri 2.12.5 defaults `data_directory` to
-   `path().app_local_data_dir()` (`manager/webview.rs:561-569`), so this build writes
-   `%LOCALAPPDATA%\<identifier>\EBWebView` - measured 75 MB / 326 files after a normal
-   run, and the smoke test finds the window as `dev.goonflow.desktop-siw`. Moving it
-   beside the exe is the open decision (#61); until then anything that claims otherwise
-   in these docs is wrong.
+   `flow.cfg` beside the exe. No registry, no `%APPDATA%`. Since #61 the app's own directories are
+   rooted beside the exe as well: `app_dirs::decide` probes `<exe dir>\app-data` **by writing a
+   file in it** (a directory's read-only attribute does not stop writes, so the attribute is not the
+   test), and when that succeeds sets `app > appDirectoriesOverride` (`Root`), which makes config,
+   data and local data resolve there. Tauri's webview data dir *is* `path().app_local_data_dir()`
+   (`manager/webview.rs:561-569`), so the WebView2 profile becomes `<exe dir>\app-data\EBWebView`
+   — measured 166 files / 6 261 398 bytes on a scratch run (`%TEMP%\goon-dev\appdata9.log`) while
+   `%LOCALAPPDATA%\<identifier>` stayed byte-identical and unwritten (516 files / 92 500 779 bytes
+   and newest write `17:06:46` before that run, the same count and the same newest write after it).
+   Afterwards the app folder held `GoonFlow.exe`, `app-data\`, `flow.cfg` and the vault, and nothing
+   else. A folder that cannot be written is refused **visibly**: the override is left unset,
+   `app_status.appData` answers `inside: false` with the OS's own reason, and the one sentence is on
+   the create/reconnect screen, on the lock screen and in the top bar, with the folder named under
+   *Settings → Where the app writes* (`tools\app-data-probe.js` measures both shapes, and shape B
+   says the reason appears with the path in every one of those four places). The window's own `data_directory` config is not
+   the lever: `WebviewBuilder::from_config` (tauri 2.12.5 `src/webview/mod.rs:398-430`) resolves it
+   under `dirs::data_local_dir()/<label>/` and ignores an absolute path, so it cannot point at the
+   app folder at all. The smoke test still finds the window as `dev.goonflow.desktop-siw`: that
+   name comes from the identifier, not from where the bytes live.
 6. **Frontend types mirror Rust serde** (`rename_all = "camelCase"`) — keep
    `src/lib/api.ts` in sync with command structs.
 7. Importers are **best-effort, user-correctable**: never overwrite user edits
@@ -1709,8 +1721,9 @@ tools/
 
     - **Nothing decrypted is written to a file.** The stream reads the vault row or the disk
       file and writes socket bytes. A `Blob` or an object URL for decrypted vault bytes is the
-      same leak under another name: the webview's storage, cache and crash dumps sit outside
-      the one-directory wipe the vault's whole promise rests on.
+      same leak under another name: the webview's storage, cache and crash dumps live in the app's
+      own `app-data` folder (#61), which the one-directory wipe the vault's whole promise rests on
+      never reaches.
     - **The grant list is the scope, and it dies with the session.** The stream is born at
       `create_vault` / `unlock` and is torn down at the top of `end_vault_session` — grants
       cleared first, then the accept loop joined. `Cache-Control: no-store` and

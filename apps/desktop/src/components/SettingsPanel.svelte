@@ -24,6 +24,7 @@
     setSiteSetting,
     siteStats,
     type BuildInfo,
+    type AppData,
     type ChromeInfo,
     type CompanionStatus,
     type CookieVerdict,
@@ -65,6 +66,10 @@
    *  file, not of the session, and reading it means hashing the exe. */
   let build = $state<BuildInfo | null>(null);
   let buildErr = $state("");
+  /** #61: where this run put its own data. Read from the same status the rest of the panel
+   *  reads: it is a fact about the machine, and the panel has to be able to name it after the
+   *  startup warning has been dismissed. */
+  let appData = $state<AppData | null>(null);
 
   onMount(async () => {
     try {
@@ -79,7 +84,9 @@
       proxyUrl = (await getProxy()).proxyUrl;
     } catch {}
     try {
-      companion = (await getStatus()).companion;
+      const s = await getStatus();
+      companion = s.companion;
+      appData = s.appData;
     } catch {}
     try {
       panic = await getPanicInfo();
@@ -554,4 +561,23 @@
   <code class="build-record" title="select it if the button is refused">{buildRecord}</code>
 {:else}
   <p class="hint build-id">{buildErr || "this build cannot name its own bytes"}</p>
+{/if}
+
+<!-- #61: the app's own data — config, caches, logs and the browser profile — is supposed to stay
+     beside the exe, and a window that could not do that says so here as well as in the warning. -->
+<div class="group-title" title="where this run keeps its own data, including the browser profile">
+  Where the app writes
+</div>
+{#if appData}
+  {#if appData.inside}
+    <p class="hint" title="every app directory, including the browser profile, lives under this folder">
+      {appData.path}
+    </p>
+  {:else}
+    <p class="error" title={`${appData.reason ?? "the folder beside the exe cannot be written"} — it is in this folder instead, outside the app's own folder`}>
+      {appData.path}
+    </p>
+  {/if}
+{:else}
+  <p class="hint">this window cannot say where its own data lives</p>
 {/if}

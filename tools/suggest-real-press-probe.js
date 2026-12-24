@@ -62,6 +62,7 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const { assertNoForeignInstance, EXIT_NOT_MEASURED } = require('./probe-guard');
+const { attachAppPage } = require('./cdp-page');
 
 const REPO = path.resolve(__dirname, '..');
 const EXE = process.env.GOON_PROBE_EXE || path.join(REPO, 'target/debug/GoonFlow.exe');
@@ -601,47 +602,15 @@ async function main() {
   let panel = null;
   let ws;
   try {
-    let target = null;
-    for (let i = 0; i < 60 && !target; i += 1) {
-      try {
-        const r = await fetch(`http://127.0.0.1:${port}/json/list`);
-        const t = (await r.json()).filter((x) => x.type === 'page' && x.webSocketDebuggerUrl);
-        if (t.length) target = t[0];
-      } catch {
-        /* not up yet */
-      }
-      if (!target) await new Promise((r) => setTimeout(r, 500));
-    }
-    if (!target) throw new Error(`devtools port ${port} never reported a page`);
-    console.log(`page: ${target.url}  pid ${proc.pid}  (devtools :${port})`);
-
-    ws = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((res, rej) => {
-      ws.addEventListener('open', res);
-      ws.addEventListener('error', () => rej(new Error('devtools websocket failed')));
-    });
-    let id = 0;
-    const pending = new Map();
-    ws.addEventListener('message', (evData) => {
-      const m = JSON.parse(evData.data);
-      if (m.id && pending.has(m.id)) {
-        const p = pending.get(m.id);
-        pending.delete(m.id);
-        if (m.error) p.rej(new Error(JSON.stringify(m.error)));
-        else p.res(m.result);
-      }
-    });
-    const send = (method, params) =>
-      new Promise((res, rej) => {
-        id += 1;
-        pending.set(id, { res, rej });
-        ws.send(JSON.stringify({ id, method, params: params || {} }));
-      });
-    const ev = async (expression) => {
-      const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-      if (r.exceptionDetails) throw new Error('page threw: ' + JSON.stringify(r.exceptionDetails).slice(0, 400));
-      return r.result.value;
-    };
+    // Same reason as in `tools\filter-ui-probe.js`: the target list answers with an unnavigated
+    // `about:blank` page first, and a probe's throwaway copy now builds its own browser profile
+    // (#61), so waiting for the app's page is the difference between measuring the app and measuring
+    // a blank document.
+    const page = await attachAppPage(port, { log: (m) => console.log(m) });
+    console.log(`page: ${page.url}  pid ${proc.pid}  (devtools :${port})`);
+    const send = page.send;
+    const ev = page.ev;
+    ws = page;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     const setup = await ev(`(async () => {

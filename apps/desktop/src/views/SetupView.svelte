@@ -5,10 +5,16 @@
     createVault,
     getDefaultVaultDir,
     resetPointer,
+    type AppStatus,
   } from "../lib/api";
   import { nukeVaultWithErase } from "../lib/session";
+  import AppDataNote from "../components/AppDataNote.svelte";
 
-  let { mode, refresh }: { mode: "create" | "attach"; refresh: () => Promise<void> } = $props();
+  let {
+    mode,
+    status,
+    refresh,
+  }: { mode: "create" | "attach"; status: AppStatus; refresh: () => Promise<void> } = $props();
 
   let dir = $state("");
   let passphrase = $state("");
@@ -137,6 +143,10 @@
     {#if error}
       <p class="error">{error}</p>
     {/if}
+
+    <!-- #61: the browser profile is being created this very run, so a folder that cannot hold it is
+         worth saying here, before there is a vault and before there is a Settings panel to open -->
+    <AppDataNote data={status.appData} />
 
     <hr style="border: none; border-top: 1px solid var(--border); margin: 1.5rem 0" />
 

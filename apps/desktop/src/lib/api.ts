@@ -22,12 +22,23 @@ export type CompanionStatus = {
   paired: PairedBrowser | null;
 };
 
+/** #61: where the app's own data lives. The webview's profile is what this is about, and the
+ *  answer is a property of the machine, not of the vault: `inside` is false when the folder beside
+ *  the exe could not be written and the app fell back to the system folder, `reason` is the words
+ *  the OS used, and `path` is where the data actually is. */
+export type AppData = {
+  inside: boolean;
+  path: string;
+  reason: string | null;
+};
+
 export type AppStatus = {
   hasVault: boolean;
   vaultResolved: boolean;
   unlocked: boolean;
   vaultRoot: string | null;
   companion: CompanionStatus | null;
+  appData: AppData;
   /** Bumped by the backend on lock / nuke / attach. Anything caching decrypted
    * vault material in the page must be dropped when this changes (#44). */
   generation: number;

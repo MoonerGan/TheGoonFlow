@@ -12,9 +12,11 @@ progress with Stop. Downloads and the browser extension are on the roadmap (see
 
 ## 1. First run: create your vault
 
-The **vault** is one folder that holds everything: the encrypted database,
-thumbnails, imported images. The app itself holds *nothing* except a tiny
-non-sensitive pointer file (`flow.cfg`) that says which drive the vault is on.
+The **vault** is one folder that holds everything of yours: the encrypted database,
+thumbnails, imported images. The app's own folder holds the app: the exe, a tiny
+non-sensitive pointer file (`flow.cfg`) that says which drive the vault is on, and the
+web engine's own profile under `app-data` (#61). What sits in that profile and how to
+clear it is under **Scrubber** below.
 
 1. Launch the app.
 2. Choose the vault folder:
@@ -30,12 +32,15 @@ non-sensitive pointer file (`flow.cfg`) that says which drive the vault is on.
 ### Running from USB
 Put the app executable *and* choose a vault folder on the same stick (or any
 reachable drive). Carry the stick; plug into any Windows 10/11 machine; the app
-asks for the passphrase and nothing else. Your **content** stays in that folder. One
-exception, and it is not secret: the web engine keeps its own profile at
-`%LOCALAPPDATA%\dev.goonflow.desktop\EBWebView` (measured: 75 MB, 326 files, and the
-folder name is the app identifier). Nothing of yours is stored as readable art there, and
-**Scrub now** clears its browsing data, but a copy of the app on a stick leaves that
-profile behind on whatever machine it runs on. #61 tracks moving it next to the exe.
+asks for the passphrase and nothing else. Your **content** stays in that folder,
+and so does the web engine's own profile: the app keeps everything of its own in
+`app-data` **beside the exe** (#61). It writes nothing outside its folder — until a
+folder cannot be written (a read-only stick, an install under Program Files). Then it
+has to use that machine's `%LOCALAPPDATA%\dev.goonflow.desktop`, and it **says so**:
+one line on the screen you are on — creating a vault, reconnecting one, or the lock
+screen — the same line in the top bar, and the folder named under
+*Settings → Where the app writes*. Nothing of yours is stored as readable art in either
+place, and **Scrub now** clears the browser's browsing data wherever it ended up.
 
 ## 2. Lock, unlock, and the nuke
 
@@ -80,7 +85,8 @@ profile behind on whatever machine it runs on. #61 tracks moving it next to the 
   pointer — touches no vault files. The escape hatch when the pointer points
   at a moved/deleted folder and you just want the app working again.
 - **Scrubber** (Settings tab): the vault is encrypted, but *outside* it there are traces.
-  **Scrub now** clears two things: the app's web session (its own browsing data - note
+  **Scrub now** clears two things: the app's web session (its own browsing data, in `app-data`
+  beside the exe - note
   that every picture the app downloads is fetched in Rust, never through that web view,
   so fetched art is not what sits there) and **Windows Explorer's thumbnail caches**,
   which *do* hold previews of game and video files on any drive. Files Explorer is
