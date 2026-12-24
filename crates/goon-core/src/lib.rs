@@ -16,10 +16,11 @@ mod audit;
 
 /// Storage schema version, tracked in `meta.schema_version`.
 ///
-/// 11 (#76 stage S7 / #78) adds the two probe-note columns and the "still waiting
+/// 13 (#97) adds the fact-order indexes; 12 (#97) stored the four sort keys as columns on
+/// `items`; 11 (#76 stage S7 / #78) adds the two probe-note columns and the "still waiting
 /// to be measured" partial indexes; 10 (#76 stage S1) is the tag-provenance and
 /// media-facts rebuild.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// True when a game's self-reported title identifies the *tool* rather than the
 /// game. Repack installers and RPG Maker / NW.js projects ship placeholder

@@ -21,8 +21,8 @@
 //! touches a real vault.
 
 use goon_core::db;
-use goon_core::query::{self, Scope};
-use rusqlite::Connection;
+use goon_core::query::{self, Dir, Scope, SortField};
+use rusqlite::{Connection, OptionalExtension};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -82,6 +82,12 @@ fn main() -> Result<(), String> {
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{dir:?}: {e}"))?;
+    // The fixture goes away on **every** exit path. The explicit removals below only run
+    // when a run reaches the end of the file, and a section that fails part-way through
+    // (one of them did, on this same fixture) otherwise leaves a 100 k-item vault sitting
+    // in `%TEMP%` — a probe deletes the folder it made, whether or not it answered
+    // (DEVELOPMENT invariant 43).
+    let _fixture = Scratch(dir.clone());
     let path: PathBuf = dir.join("scale.db");
     let _ = std::fs::remove_file(&path);
 
@@ -126,6 +132,22 @@ fn main() -> Result<(), String> {
         println!("upgrade costs, the typed orders, the typed prefix read, paging and the delete");
         println!("shift — GOON_SCALE_FACT_FILTERS_ONLY asked for the #104 column-vs-walk read");
         println!("only. Same fixture, same machine, same shipping statements as a full run.");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
+
+    // #97 (2026-12-23 ruling: the indexes get built): which index shapes the planner
+    // actually uses, with and without statistics, and what each one costs the write side.
+    // Its own gate, because the sections after it are minutes of machine time and none of
+    // them is the question the ruling asks. It names in its own log what it never ran.
+    if std::env::var("GOON_SCALE_FACT_INDEXES_ONLY").is_ok() {
+        fact_index_ship_costs(&conn).map_err(|e| format!("fact order indexes: {e}"))?;
+        println!("\nNOT MEASURED in this run: the worked-example table, the fact-key column and");
+        println!("upgrade costs, the #104 column-vs-walk read, the index and cursor forms, the");
+        println!("descending pair, the tag predicate shape, the typed orders, the typed prefix");
+        println!("read, paging and the delete shift — GOON_SCALE_FACT_INDEXES_ONLY asked for the");
+        println!("index study only. Same fixture, same machine, same shipping statements.");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(());
@@ -183,6 +205,7 @@ fn main() -> Result<(), String> {
     // the schema as the app creates it, so `sort_costs` after it times the shipping shape.
     fact_key_costs(&conn).map_err(|e| format!("fact key columns: {e}"))?;
     fact_filter_costs(&conn).map_err(|e| format!("fact filter forms: {e}"))?;
+    fact_index_ship_costs(&conn).map_err(|e| format!("fact order indexes: {e}"))?;
 
     // #90: the order is now a term in the box, so a typed order is part of what the grid
     // pays for. Read-only, and before `paging`, which ends by deleting rows.
@@ -210,6 +233,44 @@ fn main() -> Result<(), String> {
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// Removes the probe's own scratch folder when the run ends, by whatever route it ended
+/// — including a section that returned `Err` halfway through. Only this folder, which this
+/// process made and named (`DEVELOPMENT` invariant 43).
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // This fixture is 100+ MB of plaintext SQLite, so leaving it behind is real
+        // damage, and it did get left behind: `%TEMP%` had seven of these folders from
+        // earlier runs of this probe, each still holding `scale.db` (and one its
+        // `-wal`/`-shm` pair), because a single `remove_dir_all` right after the
+        // connection closes is refused on Windows — the WAL and its shared-memory map
+        // go away a moment after the handle does. So this retries, and says which
+        // happened instead of swallowing the error (`DEVELOPMENT` invariant 43).
+        for attempt in 0..8 {
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => {
+                    eprintln!("probe scratch {} removed", self.0.display());
+                    return;
+                }
+                // Somebody else got to it first; that is the outcome we wanted.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(last) => {
+                    if attempt == 7 {
+                        eprintln!(
+                            "probe scratch {} is STILL THERE after 8 attempts ({last}) - \
+                             delete it by hand",
+                            self.0.display()
+                        );
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The grid order, read from `db::GRID_ORDER` rather than written out again here:
@@ -570,6 +631,16 @@ fn fact_key_costs(conn: &Connection) -> rusqlite::Result<()> {
     };
 
     println!("\n  the schema the app creates (no index on the key):");
+    // Since v13 the app *does* create an index for every fact order, so this section's
+    // "no index" baseline has to take them off to mean anything, and put them back
+    // afterwards — otherwise item 65's table reads as though nothing shipped.
+    let shipped_ddls: Vec<String> = db::fact_index_ddls()
+        .into_iter()
+        .map(|(_, ddl)| ddl)
+        .collect();
+    for (name, _) in db::fact_index_ddls() {
+        conn.execute(&format!("DROP INDEX IF EXISTS {name}"), [])?;
+    }
     read_orders("no index")?;
     for (label, name, ddl) in [
         (
@@ -602,8 +673,438 @@ fn fact_key_costs(conn: &Connection) -> rusqlite::Result<()> {
         read_orders(label)?;
         conn.execute(&format!("DROP INDEX {name}"), [])?;
     }
-    println!("\n  every index above dropped again; a v12 vault carries no index on the key.");
+    // And the shipped ones back, so `sort_costs` after this section times the schema the
+    // app actually creates rather than the stripped-down one this section compared against.
+    for ddl in &shipped_ddls {
+        conn.execute(ddl, [])?;
+    }
+    println!(
+        "\n  this section's three experimental indexes are dropped again, and the {} indexes \
+         v13 ships are back.",
+        shipped_ddls.len()
+    );
     Ok(())
+}
+
+/// #97's second half, per the operator's ruling of 2026-12-23 that the indexes get
+/// built. It measures the candidate shapes in the order the decision has to be made in:
+///
+/// * **does the planner use the index at all, and does it need `ANALYZE` first?** That is
+///   the first question, not a footnote: an index SQLite ignores is write cost with no
+///   read, and a vault that predates the migration already has `sqlite_stat1` rows for its
+///   older indexes with no row for a new one, while SQLite's automatic `ANALYZE` only runs
+///   when that table is *empty*. Each shape is therefore read twice — once with the index
+///   created and its statistics absent, once after an `ANALYZE` — and the `sqlite_stat1`
+///   rows for the new index are printed in both states.
+/// * **which shape, at which depth**: page 1 and page 20 by cursor, over the whole view and
+///   under a tag, for every sortable fact key in both directions, since an index answers
+///   one direction only ([`query::Sort::index_terms`]).
+/// * **what it costs on the write side**: one facts batch of 200 stored measurements with
+///   no fact index, with the default-direction set, and with both directions; then what
+///   each index costs to build and to hold on disk.
+///
+/// Every index it creates it drops again, and the section says so in its own output.
+fn fact_index_ship_costs(conn: &Connection) -> rusqlite::Result<()> {
+    // Fewer reps than the file's 21, because this section runs the same read in several
+    // index states and the whole point is that it finishes inside the machine's ceiling.
+    // Every line this prints names the rep count it used.
+    const REPS: usize = 9;
+    println!("\n=== #97: do the fact-order indexes get used, and what do they cost ===");
+    println!("  every number in this section is a p50 of {REPS} reps (the other sections use 21),");
+    println!("  on the same fixture, same machine, same shipping statements.");
+
+    // The plan line that matters: how the page reaches `items`, and whether it still has
+    // to sort. The shipping page also carries the thumbnail `EXISTS`, whose own
+    // `USE TEMP B-TREE` is identical in every one of these shapes — the reason
+    // [`driving_step`] explains an id-only statement, and the reason this one prints only
+    // the lines that can change.
+    let plan_of = |sql: &str, params: &[query::Value]| -> rusqlite::Result<()> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+        let lines: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(params.iter()), |r| {
+                r.get::<_, String>(3)
+            })?
+            .flatten()
+            .map(|l| l.trim().to_string())
+            .collect();
+        let drive = lines
+            .iter()
+            .find(|l| l.contains("items"))
+            .cloned()
+            .unwrap_or_else(|| "nothing in the plan names items".to_string());
+        let sort = lines
+            .iter()
+            .find(|l| l.contains("TEMP B-TREE"))
+            .cloned()
+            .unwrap_or_else(|| "no sort step".to_string());
+        println!("      plan: {drive} ; {sort}");
+        Ok(())
+    };
+
+    // One page, timed, with its plan printed. `depth` is how many pages in, walked with
+    // the cursor the page before left — the way the grid actually gets deep, since the
+    // shipping statement has no offset.
+    let read = |text: &str, depth: usize| -> rusqlite::Result<()> {
+        let plan = query::parse(text, Scope::Media)
+            .unwrap_or_else(|e| panic!("{text:?} must parse for the probe: {}", e.message))
+            .plan();
+        let mut cursor = None;
+        for _ in 1..depth {
+            let page = db::search_items(conn, Scope::Media, &plan, PAGE, cursor.as_ref(), false)
+                .expect("a page before the timed one runs");
+            cursor = page.next_cursor;
+        }
+        let (sql, params) = db::page_statement(Scope::Media, &plan, cursor.as_ref(), PAGE);
+        plan_of(&sql, &params)?;
+        let t = timed_n(REPS, || {
+            let page = db::search_items(conn, Scope::Media, &plan, PAGE, cursor.as_ref(), true)
+                .expect("page + total runs");
+            (page.items.len(), page.total)
+        });
+        let (p50, p95) = t;
+        println!("    {text:<26} page {depth:<3} p50 {p50} ms (p95 {p95}) — {REPS} reps");
+        Ok(())
+    };
+
+    // What the planner knows about each of these indexes: its `sqlite_stat1` row, or the
+    // printed absence of one. Whether statistics exist decides whether the index gets used,
+    // so every shape prints the rows rather than being described as "with no statistics".
+    let stat_rows = |names: &[&str]| -> rusqlite::Result<String> {
+        let mut out = Vec::new();
+        for name in names {
+            let row: Option<String> = conn
+                .query_row(
+                    "SELECT stat FROM sqlite_stat1 WHERE idx = ?1",
+                    [name],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            out.push(match row {
+                Some(stat) => format!("{name}={stat}"),
+                None => format!("{name}=NO STAT ROW"),
+            });
+        }
+        Ok(out.join("  "))
+    };
+
+    // The orders the ruling is about: every sortable fact, both directions, and the same
+    // fact under a tag — the shape #97's own table still puts at ~96 ms a page.
+    const ORDERS: [(&str, usize); 10] = [
+        ("sort:size", 1),
+        ("sort:size", 20),
+        ("sort:size:asc", 1),
+        ("sort:size:asc", 20),
+        ("sort:length", 1),
+        ("sort:width", 1),
+        ("sort:source:desc", 1),
+        ("big_breasts sort:size", 1),
+        ("big_breasts sort:size", 20),
+        ("big_breasts sort:size:asc", 1),
+    ];
+    // The baseline is the schema **before** v13, so this takes the shipped indexes off
+    // first: since v13, `init_schema` — which built the fixture — creates them, and a
+    // "no index" line read with them present would be a lie. They go back at the end of
+    // the section, and every shape measured in between is created and dropped by name.
+    let shipped: Vec<(String, String)> = db::fact_index_ddls();
+    for (name, _) in &shipped {
+        conn.execute(&format!("DROP INDEX IF EXISTS {name}"), [])?;
+    }
+    println!(
+        "\n  the schema before v13 — no index over a fact key (the {} indexes v13 ships, \
+         dropped for this baseline):",
+        shipped.len()
+    );
+    for (text, depth) in ORDERS {
+        read(text, depth)?;
+    }
+
+    // Both directions of one key, since an index answers one direction; the DDL comes from
+    // `db::fact_index_ddl`, which is what a migration would create — so what is measured
+    // here is the shipped string, not a paraphrase of it.
+    const SHAPES: [(Option<Scope>, &str); 2] = [
+        (None, "whole table"),
+        (Some(Scope::Media), "partial on the media view"),
+    ];
+    for (scope, shape_label) in SHAPES {
+        let made = [
+            db::fact_index_ddl(SortField::Size, Dir::Desc, scope),
+            db::fact_index_ddl(SortField::Size, Dir::Asc, scope),
+        ];
+        let built = Instant::now();
+        for (_, ddl) in &made {
+            conn.execute(ddl, [])?;
+        }
+        println!(
+            "\n  {} index, both directions of `size` — built in {} ms:\n    {}",
+            shape_label,
+            built.elapsed().as_millis(),
+            made.iter()
+                .map(|(n, _)| n.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!(
+            "    statistics: {}",
+            stat_rows(&[made[0].0.as_str(), made[1].0.as_str()])?
+        );
+        println!("    as a vault meets it — index created, no ANALYZE since:");
+        for text in ["sort:size", "sort:size:asc", "big_breasts sort:size"] {
+            read(text, 1)?;
+        }
+        let analyzed = Instant::now();
+        conn.execute("ANALYZE", [])?;
+        println!(
+            "    after ANALYZE ({} ms): {}",
+            analyzed.elapsed().as_millis(),
+            stat_rows(&[made[0].0.as_str(), made[1].0.as_str()])?
+        );
+        for text in ["sort:size", "sort:size:asc", "big_breasts sort:size"] {
+            read(text, 1)?;
+        }
+        for (name, _) in &made {
+            conn.execute(&format!("DROP INDEX {name}"), [])?;
+        }
+    }
+
+    // The whole set, in both states: four keys × two directions. Whether an index over a
+    // key whose measured share is low (only `width` on a video, say) gets used at all is
+    // this loop's answer, key by key.
+    for (scope, shape_label) in SHAPES {
+        let set = IndexSet::defaults(conn, scope)?;
+        println!(
+            "\n  the default-direction set in the {shape_label} shape: {} indexes, built in {} ms",
+            set.names.len(),
+            set.built_ms
+        );
+        println!("    no ANALYZE since:");
+        for (text, _) in ORDERS.iter().take(7) {
+            read(text, 1)?;
+        }
+        conn.execute("ANALYZE", [])?;
+        println!("    after ANALYZE:");
+        for (text, _) in ORDERS.iter().take(7) {
+            read(text, 1)?;
+        }
+        set.drop_all(conn)?;
+    }
+
+    // The write side, because every index here is over a column six triggers rewrite on
+    // every facts pass. Same batch as the column-cost section: 200 stored measurements,
+    // written the way `apps/desktop/src-tauri/src/facts.rs` writes them.
+    let batch: Vec<i64> = conn
+        .prepare("SELECT id FROM media WHERE kind = 'full' LIMIT 200")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if batch.len() < 200 {
+        panic!(
+            "the fixture offered {} stored rows to write, not 200",
+            batch.len()
+        );
+    }
+    let write_batch = |c: &Connection| {
+        for id in &batch {
+            c.execute(
+                "UPDATE media SET bytes = bytes WHERE id = ?1",
+                rusqlite::params![id],
+            )
+            .expect("a fact write runs");
+        }
+    };
+    let none_ms = timed_n(REPS, || write_batch(conn)).0;
+    println!(
+        "\n  one facts batch ({} stored measurements), {REPS} reps:",
+        batch.len()
+    );
+    println!("    no fact index           p50 {none_ms} ms");
+    for (scope, shape_label) in SHAPES {
+        let four = IndexSet::defaults(conn, scope)?;
+        let ms = timed_n(REPS, || write_batch(conn)).0;
+        println!(
+            "    {shape_label}, 4 indexes  p50 {ms} ms (+{} ms a batch)",
+            ms - none_ms
+        );
+        four.drop_all(conn)?;
+        let eight = IndexSet::both_directions(conn, scope)?;
+        let ms = timed_n(REPS, || write_batch(conn)).0;
+        println!(
+            "    {shape_label}, 8 indexes  p50 {ms} ms (+{} ms a batch), after the 4 were dropped",
+            ms - none_ms
+        );
+        eight.drop_all(conn)?;
+    }
+    let after = timed_n(REPS, || write_batch(conn)).0;
+    println!("    after dropping them again p50 {after} ms (nothing shipped changed)");
+
+    // The configuration that actually ships, read at every depth this section reads. These
+    // are the same strings `migrate_v13` runs, so the record quotes the shipping set rather
+    // than a candidate that was only ever measured.
+    let made = Instant::now();
+    for (_, ddl) in &shipped {
+        conn.execute(ddl, [])?;
+    }
+    // Statistics state that matches what v13 delivers on a real first open. The shapes above
+    // each ran an `ANALYZE`, and those rows are still in `sqlite_stat1` under these very
+    // names, so this read would otherwise be an indexed *and analysed* vault — which the
+    // migration does not produce. The probe removes them here and says so; the same read
+    // after an `ANALYZE` is the "after ANALYZE" line of the shape comparisons above.
+    let has_stats: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1'",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut stale = 0;
+    if has_stats > 0 {
+        // `sqlite_stat1`'s own columns are `tbl`, `idx`, `stat` — not the names a
+        // `sqlite_master` query uses, which is what this line first asked for.
+        stale = conn.query_row(
+            "SELECT count(*) FROM sqlite_stat1 WHERE tbl = 'items' AND idx LIKE 'items_fact_%'",
+            [],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "DELETE FROM sqlite_stat1 WHERE tbl = 'items' AND idx LIKE 'items_fact_%'",
+            [],
+        )?;
+    }
+    println!(
+        "\n  the shipped set — {} indexes, both directions of four keys, whole table, built in \
+         {} ms, no ANALYZE:",
+        shipped.len(),
+        made.elapsed().as_millis()
+    );
+    println!(
+        "    statistics: {} leftover rows for these names from the ANALYZE runs above, removed \
+         by this probe — a vault that just migrated has none",
+        stale
+    );
+    let shipped_names: Vec<&str> = shipped.iter().map(|(n, _)| n.as_str()).collect();
+    println!("    statistics now: {}", stat_rows(&shipped_names[..4])?);
+    println!("                    {}", stat_rows(&shipped_names[4..])?);
+    for (text, depth) in ORDERS {
+        read(text, depth)?;
+    }
+
+    // The upgrade a real vault pays, timed: v12 (fact columns filled, nothing indexed) to
+    // v13. The drop and the version stamp are this probe's own rewind and are printed
+    // separately, so nobody reads them as part of the migration's cost.
+    for (name, _) in &shipped {
+        conn.execute(&format!("DROP INDEX {name}"), [])?;
+    }
+    conn.execute(
+        "UPDATE meta SET value = '12' WHERE key = 'schema_version'",
+        [],
+    )?;
+    let started = Instant::now();
+    db::init_schema(conn)?;
+    println!(
+        "\n  v12 -> v13 over {ITEMS} items: {} ms — {} indexes in one transaction, no ANALYZE",
+        started.elapsed().as_millis(),
+        shipped.len()
+    );
+
+    // What one index costs to build, and what it costs to sit in the file. Size is the
+    // change in *used* pages (`page_count - freelist_count`), measured around one create:
+    // a bare page-count delta reads as noise on a file with a free list, because a dropped
+    // index's pages are handed to the next one instead of being left behind.
+    println!("\n  what one index costs at 100k items (built, dropped, one at a time):");
+    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let used_pages = |c: &Connection| -> rusqlite::Result<i64> {
+        let total: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let free: i64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+        Ok(total - free)
+    };
+    for field in [
+        SortField::Size,
+        SortField::Length,
+        SortField::Width,
+        SortField::Source,
+    ] {
+        for dir in [field.default_dir(), other_dir(field.default_dir())] {
+            let (name, ddl) = db::fact_index_ddl(field, dir, None);
+            // It comes down before it goes up, untimed: the `init_schema` run above created
+            // this index, and timing `CREATE INDEX IF NOT EXISTS` over an index that is
+            // already there would read 0 ms — which is what this line first read.
+            conn.execute(&format!("DROP INDEX IF EXISTS {name}"), [])?;
+            let before = used_pages(conn)?;
+            let made = Instant::now();
+            conn.execute(&ddl, [])?;
+            let built_ms = made.elapsed().as_millis();
+            let pages = used_pages(conn)? - before;
+            println!(
+                "    {name:<34} {built_ms:>4} ms to build, {} KiB on disk",
+                pages * page_size / 1024
+            );
+            conn.execute(&format!("DROP INDEX {name}"), [])?;
+        }
+    }
+    // Back to the state a vault is left in after opening: the shipped set, present.
+    for (_, ddl) in &shipped {
+        conn.execute(ddl, [])?;
+    }
+    println!(
+        "  this section's experimental creates and drops are done, and the {} shipped indexes \
+         are back:",
+        shipped.len()
+    );
+    println!("  the schema is what `init_schema` leaves.");
+    Ok(())
+}
+
+/// The direction that is not this one — so the probe can time the reversed order, which is
+/// the one the default set does not index.
+fn other_dir(dir: Dir) -> Dir {
+    match dir {
+        Dir::Asc => Dir::Desc,
+        Dir::Desc => Dir::Asc,
+    }
+}
+
+/// The candidate set of fact-order indexes: the four sortable fact keys, in the default
+/// direction or in both, in one shape (whole table, or partial on a view). Created and
+/// dropped as one unit so a section cannot leave the fixture holding an index a later
+/// section reads.
+struct IndexSet {
+    names: Vec<String>,
+    built_ms: u128,
+}
+
+impl IndexSet {
+    fn defaults(conn: &Connection, scope: Option<Scope>) -> rusqlite::Result<Self> {
+        Self::build(conn, scope, false)
+    }
+
+    fn both_directions(conn: &Connection, scope: Option<Scope>) -> rusqlite::Result<Self> {
+        Self::build(conn, scope, true)
+    }
+
+    fn build(conn: &Connection, scope: Option<Scope>, both: bool) -> rusqlite::Result<Self> {
+        let made = Instant::now();
+        let mut names = Vec::new();
+        for field in [
+            SortField::Size,
+            SortField::Length,
+            SortField::Width,
+            SortField::Source,
+        ] {
+            let dirs = [field.default_dir(), other_dir(field.default_dir())];
+            for dir in if both { &dirs[..] } else { &dirs[..1] } {
+                let (name, ddl) = db::fact_index_ddl(field, *dir, scope);
+                conn.execute(&ddl, [])?;
+                names.push(name);
+            }
+        }
+        Ok(Self {
+            names,
+            built_ms: made.elapsed().as_millis(),
+        })
+    }
+
+    fn drop_all(self, conn: &Connection) -> rusqlite::Result<()> {
+        for name in &self.names {
+            conn.execute(&format!("DROP INDEX {name}"), [])?;
+        }
+        Ok(())
+    }
 }
 
 /// #104: one fact predicate spelled **two ways** on the same fixture — the stored

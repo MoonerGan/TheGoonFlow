@@ -3897,6 +3897,149 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         "no change", not "faster". *The tile and two-sided fixtures are hand-written rows*: no
         facts job, no store writer and no dedupe merge ran to produce them, so the trigger
         behaviour they pin is pinned at the SQL level, not at the level of the writers that
-        normally call it.
+        normally call it. *One sentence here has since been overtaken*: this row first read
+        "*No index on the key* was created or used … the shipping schema carries none", which was
+        true of the schema #104 shipped in and is **not** true of today's — item 72 (schema v13)
+        gives every fact order its own index. The numbers in the table above were measured on the
+        un-indexed schema and were not re-run after it.
+
+    72. **Every typed fact order gets its own index, in both directions** (#97, schema v13).
+        The operator's ruling of 2026-12-23 overruled item 65's decision not to index — *"we
+        *should* be indexing"*, and *"search should not be this slow either way"* — so v13
+        creates **eight** indexes: `items_fact_bytes_*`, `items_fact_duration_ms_*`,
+        `items_fact_width_*`, `items_fact_source_*`, one `_asc_idx` and one `_desc_idx` over each
+        key. Each index holds one typed order's own term list, so `sort:size` is
+        `((fact_bytes IS NULL), fact_bytes DESC, id)` and not a bare column. The list comes from
+        `query::Sort::index_terms`, the same list `Sort::order_clause` joins with `", "`, and
+        `db::fact_index_ddl` turns it into DDL, so an index cannot drift from the order it was
+        built for and nothing here types a column list by hand.
+
+        **Where the numbers come from.** `GOON_SCALE_FACT_INDEXES_ONLY=1 cargo run -p goon-core
+        --release --example filter_scale_probe`, exit `0`, `%TEMP%\goon-dev\factindexes108.log` —
+        the same throwaway 100 k-item plaintext fixture as items 65 and 71 (80 000 rows in the
+        media scope, `ANALYZE` run at seed), the same machine, p50 of **9 reps**: this section
+        reads each order in several index states, so it uses fewer reps than the file's 21 and
+        prints the rep count on every line. An earlier run of the same section,
+        `%TEMP%\goon-dev\factindexes105.log`, agreed on every line the two runs share. The
+        baseline is `init_schema`'s schema with the eight shipped indexes dropped for the
+        baseline and put back after, which is why it lands on the same numbers item 65 measured
+        before any index existed (51–52 ms, not 15).
+
+        | typed order, page + its paired total | before v13 | with its own index |
+        | --- | --- | --- |
+        | `sort:size` | 51 ms page 1, 50 ms at page 20 | **15 ms**, and **15 ms at page 20** |
+        | `sort:size:asc` | 37 ms, 38 ms at 20 | **16 ms**, **16 ms at 20** |
+        | `sort:length` | 52 ms | **15 ms** |
+        | `sort:width` | 42 ms | **15 ms** |
+        | `sort:source:desc` | 39 ms | **15 ms** |
+        | `big_breasts sort:size` | 203 ms, 201 ms at 20 | **201 ms**, **202 ms at 20** — no change, and the reason is below |
+
+        `EXPLAIN QUERY PLAN` prints the same switch: `SCAN items ; USE TEMP B-TREE FOR ORDER BY`
+        becomes `SCAN items USING INDEX items_fact_bytes_desc_idx ; no sort step`, and the depth
+        column is the point — a page 20 000 rows in no longer re-gathers the match set, so it
+        costs the same as page 1.
+
+        **Both directions of every key, because an index answers one direction only — and the
+        wrong-direction index is worse than no index.** An index scan reverses *every* term,
+        including the unmeasured-last term `(fact_bytes IS NULL)`, so walking `DESC` backwards
+        would put the unmeasured rows **first** and answer a different question. SQLite still
+        reaches for the wrong-direction index, plans `SCAN items USING INDEX
+        items_fact_bytes_desc_idx ; USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY`, and pays:
+
+        | state of the index set | `sort:size:asc` | `sort:source:desc` |
+        | --- | --- | --- |
+        | no fact index at all | 37 ms | 39 ms |
+        | only the other direction indexed | **180 ms** | **152 ms** |
+        | its own index | 16 ms | 15 ms |
+
+        A four-index set — one per key, the direction `sort:` means by default — would have been
+        a **regression** for the four reversed orders: 180 ms against the 37 ms those orders paid
+        with nothing indexed at all. That is measured, and it is why the set is eight.
+
+        **Whole table, not a partial index on the grid's own view, and no `ANALYZE` in the step.**
+        One facts batch of 200 stored measurements, the way `apps/desktop/src-tauri/src/facts.rs`
+        writes them, p50 of 9:
+
+        | index set present | batch p50 | against no index |
+        | --- | --- | --- |
+        | none | 31 ms | — |
+        | whole table, 4 indexes | 41 ms | +10 ms |
+        | whole table, 8 indexes | 52 ms | **+21 ms** — +0.11 ms per stored measurement |
+        | partial on the media view, 4 | 48 ms | +17 ms |
+        | partial on the media view, 8 | 59 ms | +28 ms |
+        | dropped again | 30 ms | nothing that shipped changed |
+
+        | question the ruling left open | measured answer |
+        | --- | --- |
+        | Does the planner need statistics before it will use these? | **No.** With no `sqlite_stat1` row for the index — printed as `items_fact_bytes_desc_idx=NO STAT ROW`, and the probe prints that line rather than asserting it — the plan already names the index and has no sort step, and the read is 15 ms. After an `ANALYZE` (495 ms here) it is the same 15 ms. So the migration runs no `ANALYZE`, and a vault that has statistics for its older indexes and none for a new one — which is every vault that has been opened, since SQLite's automatic `ANALYZE` only runs when `sqlite_stat1` is *empty* — still gets the index |
+        | Which shape? | The partial shape was **faster while its statistics were absent** (4 ms: it doubles as a covering index for the paired total) and the same 15 ms once `ANALYZE` had run, while costing more to keep current (+28 ms a batch against +21 ms). The whole-table shape shipped because its read does not depend on whether this vault has ever been analysed |
+        | What does one index cost? | 65–90 ms to build at 100 k items, 1 988–2 412 KiB each; **17 216 KiB (16.8 MiB) for all eight**, on a fixture whose database file is ~124 MB |
+        | What does the upgrade cost? | **607 ms** v12 → v13 over 100 k items — the eight DDLs and the version stamp in one transaction. Size is `page_count - freelist_count` around one create: a bare page-count delta on a file with a free list reads as noise, because a dropped index's pages are handed to the next one |
+
+        **The indexes are derived state, which is a claim about answers, so it is a row test.**
+        Four tests, and each one says something a plan line cannot:
+
+        | test | what it pins |
+        | --- | --- |
+        | `every_fact_order_has_an_index_in_its_own_shape` | eight indexes exist, one `_asc_idx` and one `_desc_idx` per sortable key, and the text stored in `sqlite_master` **is** the DDL `Sort::index_terms` produced — whitespace-insensitive, and with `IF NOT EXISTS` taken off the expected string, because SQLite does not keep that phrase and the test found so by failing |
+        | `a_fact_order_reads_its_index_and_sorts_nothing` | on a 1 000-row library big enough that the planner has a choice, seven typed orders each name their own index and have **no** `TEMP B-TREE` line at all. An index nobody uses is write cost with no read, and this is the check that they are not decoration |
+        | `the_fact_indexes_change_nothing_a_reader_sees` | six typed orders over a library with every key shape a reader can meet — a tie the id has to break, an item with no original row, a link-side-only measurement, a game — answer the **same ids in the same order** with the indexes and with all eight dropped, on two separate connections so no cached statement of one run is read as the other |
+        | `a_fact_write_moves_an_item_within_the_indexed_order` | a facts write moves an item *inside* the order (4 000 → 40 000 bytes puts it first) and the rows behind it stay in order. Nothing refreshes an index entry by hand: the chain is fact write → trigger → stored column → index entry |
+
+        `v13_adds_the_indexes_to_a_vault_that_predates_them` rewinds a stamped-13 vault to 12 by
+        dropping the eight indexes and stamping the version, runs `init_schema`, and asserts the
+        eight came back, that a second `init_schema` changes nothing, and that the order answers
+        the same ids. The same rewind taught something the plan did not predict, and it is now a
+        comment in the v12 test: **a fact column cannot be dropped while its index exists** —
+        `ALTER TABLE items DROP COLUMN fact_bytes` answered `error in index
+        items_fact_bytes_asc_idx after drop column: no such column: fact_bytes`, so any migration
+        that removes or rebuilds a fact column takes its indexes down first, exactly as it drops
+        the triggers first.
+
+        **What this does not fix, printed rather than assumed.** A fact order **under a tag** is
+        unchanged: 203 → 201 ms for `big_breasts sort:size`, and the plan is
+        `SEARCH items USING INDEX sqlite_autoindex_items_1 (id=?) ; USE TEMP B-TREE FOR ORDER BY`
+        in both states — the planner drives from the tag postings and sorts what it finds, so an
+        index on the sort key is not the thing that half of #97's complaint needs. That half is
+        filed as #104's sibling work and stays open.
+
+        **Shown able to fail.** Three injections, each run over the whole `goon-core` lib suite
+        and taken back out afterwards:
+
+        | injection | what fired |
+        | --- | --- |
+        | ship only the direction `sort:` means by default — `fact_index_ddls` returns one DDL per key (`field.default_dir()`) | **3 failed** (`%TEMP%\goon-dev\inject105a.log`): `every_fact_order_has_an_index_in_its_own_shape` — `left: 4, right: 8` against "four sortable facts, two directions each"; `v13_adds_the_indexes_to_a_vault_that_predates_them` — "v13 did not bring every fact-order index back", `left: 4, right: 8`; and `a_fact_order_reads_its_index_and_sorts_nothing` — `sort:size:asc: the plan never names items_fact_bytes_asc_idx`, and the plan it printed is the 180 ms shape: `SCAN items USING INDEX items_fact_bytes_desc_idx` plus `USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY` |
+        | an index whose column list is **not** the order's term list — `Sort::index_terms` reversed | **2 failed** (`%TEMP%\goon-dev\inject105b.log`): `the_index_terms_are_the_order_terms_unqualified` — `left: ["id", "updated_at DESC"], right: ["updated_at DESC", "id"]`; `a_fact_order_reads_its_index_and_sorts_nothing` — `sort:size: the plan never names items_fact_bytes_desc_idx`, printing `SCAN items … USE TEMP B-TREE FOR ORDER BY`. **What did *not* fail is the finding**: `every_fact_order_has_an_index_in_its_own_shape` passed, because it compares the stored `sqlite_master` text against DDL the same drifted function produced — eight indexes, all of them the wrong shape. The `sqlite_master` comparison cannot catch a term-list drift on its own; the order-equality test and the plan test are what catch it |
+        | the fact-key guard that never fires — `fact_keys_media_au`'s `WHEN` widened to `(…) AND 0`, so the trigger exists and does nothing | **2 failed** (`%TEMP%\goon-dev\inject105d.log`): `a_fact_write_moves_an_item_within_the_indexed_order` — "the page still shows the old biggest", `left: "k_big", right: "k_tie_b"`; and the v12 test `the_fact_key_columns_follow_every_fact_write` — `left: Some(100), right: Some(300)`. The index goes stale through the **column**, which is the whole reason nothing here refreshes an index entry by hand |
+        | the same guard made a constant `WHEN 0` instead | not measured — it did not compile: `error: multiple unused formatting arguments`, because the string no longer used `{new}` or `{old}` (`%TEMP%\goon-dev\inject105c.log`). The row above is the injection that ran; this one is named so the gap is visible rather than tidy |
+
+        | gate | result |
+        | --- | --- |
+        | `rustfmt --edition 2021 --config skip_children=true --check`, four touched files | exit `0`, prints nothing |
+        | `cargo test -p goon-core --lib`, the tree with every injection taken back out | exit `0` — **207 passed, 0 failed**, 2 ignored (`%TEMP%\goon-dev\core105c.log`). Item 71 left this suite at 200, so **+7**, all seven written for this card: two in `query::` (the column spelling, the index terms) and five in `db::` |
+        | `tools\run-test.ps1 -tag m105a` | exit `0` — **425 passed, 0 failed, 15 ignored** over 7 suites (`tools\cargo-test-m105a.log`). The same tree without this increment printed 418, so **+7** — the same seven tests, nothing else moved |
+        | `tools\run-clippy.ps1 -tag c105a` | exit `0` — **4 lint warnings, all four already on `main`**: the empty line after a doc comment in `companion.rs`, the constant `assert!` in `video.rs`, and the `div_ceil` and same-item-`Vec`-push in `videothumb.rs` (`tools\cargo-clippy-c105a.log`). None of the four is in a file this increment touched |
+        | `cargo build -p goonflow-desktop` | exit `0`, ending `Finished dev profile [unoptimized + debuginfo] target(s) in 21.89s`, no `error` line in 247 233 bytes of output, only the pre-existing `LNK4099` PDB noise from `openssl_sys` (`%TEMP%\goon-dev\build105.log`). Worth naming: the wrapper printed `The input line is too long.` and `The syntax of the command is incorrect.` around that call, so the exit code alone would not have shown whether the build ran — the log is the measurement, and it says it did |
+        | `node tools\char-audit.js` | **CLEAN, 148 files** — the same count as item 71, and this increment adds no file |
+        | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**, identical to the baseline. Item 72 cites test names, log names and measured numbers, and no `path:line` claim |
+
+        **Not measured, and said rather than assumed.** *A locked vault was never timed*: the
+        fixture is plaintext SQLite with synthetic facts, so every number above — the 15 ms page,
+        the 607 ms upgrade and the +21 ms batch — is a floor with SQLCipher's per-page cost on top
+        of it. *A real library was never opened*: 100 k items and 80 000 media rows are the probe's
+        own. *Only two of the four reversed orders were measured in the wrong-direction state*
+        (`sort:size:asc`, `sort:source:desc`); `sort:length:asc` and `sort:width:asc` ship for the
+        same reason and were not timed that way. *The games scope was never timed*: the study reads
+        media-scope pages, so "the whole-table shape covers game rows too" is read off a `CREATE
+        INDEX` with no `WHERE` clause, not measured. *Whether SQLite ever writes statistics for
+        these indexes on a real vault was not measured*: the probe prints `NO STAT ROW` for each
+        shipped index on a fixture that was `ANALYZE`d at seed and whose dropped-index rows are
+        gone (the count printed before the shipped-set read was `0`), which is what a migrated
+        vault looks like but is not the same as a vault that has been used for a year. *The 607 ms
+        upgrade is one run of a one-shot step*; the interrupted case is only covered as an
+        idempotent re-run over a stamped-12 vault, not as a killed process. *The 16.8 MiB of
+        indexes is measured on the probe's fixture*; a real vault's rows are wider (titles, tags,
+        source urls), so the same eight indexes will not be 16.8 MiB there. *Nothing measured what
+        eight indexes do at a million items* — the fixture stops at 100 k.
 
 ## 4. House rules that prevent whole classes of damage

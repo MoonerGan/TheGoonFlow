@@ -211,7 +211,10 @@ pub enum Dir {
 }
 
 impl Dir {
-    fn sql(self) -> &'static str {
+    /// The SQL keyword for this direction. Public because the index a `sort:` gets is
+    /// built from the same word the `ORDER BY` uses (`db::fact_index_ddl`), and the two
+    /// have to say the same thing in the same spelling.
+    pub fn sql(self) -> &'static str {
         match self {
             Dir::Asc => "ASC",
             Dir::Desc => "DESC",
@@ -298,19 +301,25 @@ impl SortField {
     /// which is what makes the nulls-last rule below mean "nobody measured this"
     /// rather than "this is zero".
     pub fn expr(self) -> String {
+        format!("items.{}", self.column())
+    }
+
+    /// The same key with no table in front of it — the shape a `CREATE INDEX` column
+    /// list takes, and the only source [`SortField::expr`] reads, so the two spellings
+    /// cannot name different columns. The two stamps are TEXT holding epoch seconds, all
+    /// one width, which `db.rs`'s stamp-width test pins — the same reason `GRID_ORDER`
+    /// has always ordered them as text.
+    pub fn column(self) -> &'static str {
         match self {
-            // Both stamps are TEXT holding epoch seconds, all one width, which
-            // `db.rs`'s stamp-width test pins — the same reason `GRID_ORDER` has always
-            // ordered them as text.
-            SortField::Title => "items.title".to_string(),
-            SortField::Circle => "items.circle".to_string(),
-            SortField::Status => "items.status".to_string(),
-            SortField::Added => "items.created_at".to_string(),
-            SortField::Updated => "items.updated_at".to_string(),
-            SortField::Size => "items.fact_bytes".to_string(),
-            SortField::Length => "items.fact_duration_ms".to_string(),
-            SortField::Width => "items.fact_width".to_string(),
-            SortField::Source => "items.fact_source".to_string(),
+            SortField::Title => "title",
+            SortField::Circle => "circle",
+            SortField::Status => "status",
+            SortField::Added => "created_at",
+            SortField::Updated => "updated_at",
+            SortField::Size => "fact_bytes",
+            SortField::Length => "fact_duration_ms",
+            SortField::Width => "fact_width",
+            SortField::Source => "fact_source",
         }
     }
 
@@ -327,8 +336,11 @@ impl SortField {
     }
 
     /// The direction `sort:<field>` means when the box spells no direction: newest
-    /// first for the stamps, biggest first for a magnitude, A→Z for a name.
-    fn default_dir(self) -> Dir {
+    /// first for the stamps, biggest first for a magnitude, A→Z for a name. Public
+    /// because that is the order worth indexing first — it is the one a user gets without
+    /// typing a direction — and `db::fact_index_ddl` and the scale probe both have to
+    /// agree on which that is.
+    pub fn default_dir(self) -> Dir {
         match self {
             SortField::Added
             | SortField::Updated
@@ -377,24 +389,44 @@ impl Sort {
     /// order no row can name a position to resume after, so a paged walk repeats rows
     /// and drops others. Every sort ends in it for the same reason.
     pub fn order_clause(sort: &[Sort]) -> String {
-        let keys = sort
-            .iter()
-            .map(|s| s.order_term())
-            .collect::<Vec<String>>()
-            .join(", ");
-        format!(" ORDER BY {keys}, items.id")
+        format!(
+            " ORDER BY {}",
+            order_terms(sort, true)
+                .iter()
+                .map(|(expr, dir)| spell(expr, dir))
+                .collect::<Vec<String>>()
+                .join(", ")
+        )
     }
 
-    /// The order expression for this key, with unmeasured facts last. `expr IS NULL`
-    /// sorts 0 before 1, so a measured row always precedes an unmeasured one in both
-    /// directions; a key that cannot be NULL gets no arm at all.
-    fn order_term(&self) -> String {
-        let expr = self.field.expr();
-        if self.field.nullable() {
-            format!("{expr} IS NULL, {expr} {}", self.dir.sql())
-        } else {
-            format!("{expr} {}", self.dir.sql())
-        }
+    /// The same order spelled as a `CREATE INDEX` column list: one element per term, an
+    /// expression term parenthesised because that is what SQLite's index syntax wants.
+    /// This is where #97's indexes come from — an index is *for* an order only if both
+    /// are built from one list, and the two tests that pin it are
+    /// `the_index_terms_are_the_order_terms_unqualified` and, in `db.rs`, the one that
+    /// reads each shipped index back out of `sqlite_master`.
+    ///
+    /// An index answers an order in one direction only: the unmeasured-last term is
+    /// `expr IS NULL`, and a backwards scan of an index reverses *every* term, so it
+    /// would put the unmeasured group first. Which means `sort:size` and
+    /// `sort:size:asc` need one index each — that is not a detail, it is the whole cost
+    /// of indexing a sortable fact, and the write side pays it.
+    pub fn index_terms(sort: &[Sort]) -> Vec<String> {
+        order_terms(sort, false)
+            .into_iter()
+            .map(|(expr, dir)| {
+                let head = if is_plain_column(&expr) {
+                    expr
+                } else {
+                    format!("({expr})")
+                };
+                if dir.is_empty() {
+                    head
+                } else {
+                    format!("{head} {dir}")
+                }
+            })
+            .collect()
     }
 
     /// The cursor's own description of the order it was read from, so a page handed
@@ -407,6 +439,56 @@ impl Sort {
             .collect::<Vec<String>>()
             .join(",")
     }
+}
+
+/// One order term: the expression to order by, and the direction keyword that follows
+/// it (`""` for the id tie-break, which has always been spelled bare). `qualified`
+/// picks the statement spelling (`items.fact_bytes`) or the index-column-list spelling
+/// (`fact_bytes`) — the only difference between the two, which is why
+/// [`Sort::order_clause`] and [`Sort::index_terms`] cannot drift.
+///
+/// An unmeasured fact sorts last in either direction, so a nullable field contributes
+/// two terms (`expr IS NULL`, then `expr ASC|DESC`); `expr IS NULL` sorts 0 before 1, so
+/// a measured row always precedes an unmeasured one. A field that cannot be NULL
+/// contributes one, and that is what keeps the grid's own order index-usable.
+fn order_terms(sort: &[Sort], qualified: bool) -> Vec<(String, &'static str)> {
+    let mut terms = Vec::with_capacity(sort.len() * 2 + 1);
+    for key in sort {
+        let expr = if qualified {
+            key.field.expr()
+        } else {
+            key.field.column().to_string()
+        };
+        if key.field.nullable() {
+            terms.push((format!("{expr} IS NULL"), ""));
+        }
+        terms.push((expr, key.dir.sql()));
+    }
+    terms.push((
+        if qualified {
+            "items.id".to_string()
+        } else {
+            "id".to_string()
+        },
+        "",
+    ));
+    terms
+}
+
+/// A term as SQL: the bare expression when it has no direction, `expr ASC` when it does.
+fn spell(expr: &str, dir: &str) -> String {
+    if dir.is_empty() {
+        expr.to_string()
+    } else {
+        format!("{expr} {dir}")
+    }
+}
+
+/// Whether a term is one column name and nothing else — the case that must *not* be
+/// parenthesised in an index column list, because SQLite reads a parenthesised name as a
+/// new expression and builds a different index than the one the order asks for.
+fn is_plain_column(term: &str) -> bool {
+    !term.is_empty() && term.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
 /// The SQL for one fact measured in two places: the vault's own original row, and the
@@ -4886,6 +4968,104 @@ mod tests {
             media("sort:source").sorts[0].field.expr(),
             "items.fact_source"
         );
+    }
+
+    /// The order and the index built for it have to name the same column, and only
+    /// [`SortField::column`] decides how the table is prefixed. A field that later grew a
+    /// computed key (`CAST(…)`, a `COALESCE`) breaks this pin, which is the point: an
+    /// index over a different expression than the `ORDER BY` is write cost with no read
+    /// to show for it, and the scale probe would not notice.
+    #[test]
+    fn every_sort_field_spells_its_column_one_way() {
+        for (field, keyword) in SortField::ALL.iter() {
+            assert_eq!(
+                field.expr(),
+                format!("items.{}", field.column()),
+                "{keyword}: expr and column name different columns"
+            );
+            assert!(
+                is_plain_column(field.column()),
+                "{keyword}: a sort key that is not a bare column cannot be indexed by name"
+            );
+        }
+    }
+
+    /// #97: the shipped indexes come from [`Sort::index_terms`], so this pins what those
+    /// indexes are. The two spellings have to be the **same terms in the same order** —
+    /// an index answers an order only when it is that order — and the two directions of
+    /// one key are two indexes, not one scanned backwards: a backwards scan reverses every
+    /// term, including `expr IS NULL`, which would put the unmeasured group first and
+    /// break the nulls-last rule (invariant 27).
+    #[test]
+    fn the_index_terms_are_the_order_terms_unqualified() {
+        assert_eq!(
+            Sort::index_terms(Sort::GRID),
+            ["updated_at DESC", "id"],
+            "the grid's order cannot be NULL, so it has no nulls-last term to index"
+        );
+        assert_eq!(
+            Sort::index_terms(&[Sort {
+                field: SortField::Size,
+                dir: Dir::Desc
+            }]),
+            ["(fact_bytes IS NULL)", "fact_bytes DESC", "id"],
+            "a nullable key is two index terms, and SQLite reads an expression term only \
+             inside parentheses"
+        );
+        assert_eq!(
+            Sort::index_terms(&[Sort {
+                field: SortField::Size,
+                dir: Dir::Asc
+            }]),
+            ["(fact_bytes IS NULL)", "fact_bytes ASC", "id"],
+            "the other direction is a separate index, not this one run backwards"
+        );
+        for (field, keyword) in SortField::ALL.iter() {
+            for dir in [Dir::Asc, Dir::Desc] {
+                let sort = [Sort { field: *field, dir }];
+                let order: Vec<String> = Sort::order_clause(&sort)
+                    .trim()
+                    .strip_prefix("ORDER BY ")
+                    .expect("an order clause is an ORDER BY")
+                    .split(", ")
+                    .map(str::to_string)
+                    .collect();
+                let index = Sort::index_terms(&sort);
+                assert_eq!(index.len(), order.len(), "{keyword} {dir:?}");
+                // A term is an expression plus, sometimes, a direction keyword. Only the
+                // **expression** is parenthesised for an index: `fact_bytes DESC` stays as
+                // it is, while `fact_bytes IS NULL` becomes `(fact_bytes IS NULL)`, and a
+                // parenthesised direction would be a different index altogether.
+                let split_dir = |term: &str| -> (String, &'static str) {
+                    for word in ["ASC", "DESC"] {
+                        if let Some(rest) = term.strip_suffix(&format!(" {word}")) {
+                            return (rest.to_string(), word);
+                        }
+                    }
+                    (term.to_string(), "")
+                };
+                for (term, from_order) in index.iter().zip(&order) {
+                    let (expr, word) = split_dir(&from_order.replace("items.", ""));
+                    let (head, head_word) = split_dir(term);
+                    assert_eq!(
+                        head_word, word,
+                        "{keyword} {dir:?}: {term:?} vs {from_order:?}"
+                    );
+                    assert_eq!(
+                        head.replace(['(', ')'], ""),
+                        expr,
+                        "{keyword} {dir:?}: index term {term:?} is not the order term {from_order:?}"
+                    );
+                    if !is_plain_column(&expr) {
+                        assert!(
+                            head.starts_with('(') && head.ends_with(')'),
+                            "{keyword} {dir:?}: expression {expr:?} must be parenthesised in \
+                             an index column list, and only the expression: {term:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The trigger's skip-list and the definition's skip-list are one rule spelled two

@@ -2,7 +2,7 @@
 //! DB (whole-vault nuke stays trivial); content-hash keyed for dedup.
 
 use crate::model::{Item, ItemKind, Status};
-use crate::query::{closed_values, keywords, Dir, Plan, Scope, Sort, SuggestCtx, Value};
+use crate::query::{closed_values, keywords, Dir, Plan, Scope, Sort, SortField, SuggestCtx, Value};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -264,6 +264,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if v < 12 {
         migrate_v12(conn)?;
     }
+    if v < 13 {
+        migrate_v13(conn)?;
+    }
     Ok(())
 }
 
@@ -522,6 +525,56 @@ fn migrate_v12(conn: &Connection) -> rusqlite::Result<()> {
         UPDATE meta SET value = '12' WHERE key = 'schema_version';
         COMMIT;",
     )?;
+    Ok(())
+}
+
+/// #97, second half (the operator's ruling of 2026-12-23: **the indexes get built**): an
+/// index for every typed order over a stored fact key, so a fact order is an index scan
+/// that stops at the page size instead of a `USE TEMP B-TREE FOR ORDER BY` over the whole
+/// match set.
+///
+/// Three things here were measured at 100 k items (`filter_scale_probe`,
+/// `GOON_SCALE_FACT_INDEXES_ONLY`) and each one is a choice that could have gone the other
+/// way:
+///
+/// * **both directions of every key, not just the one `sort:size` means.** An index answers
+///   one direction only (the unmeasured-last term `expr IS NULL` reverses with the rest of
+///   the index under a backwards scan), and the wrong-direction index is worse than no
+///   index at all: with only `fact_bytes DESC` present, `sort:size:asc` planned as
+///   `SCAN items USING INDEX items_fact_bytes_desc_idx` plus
+///   `USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY` and paid **186 ms against 37 ms with no
+///   index**, and `sort:source:desc` 152 ms against 38 ms. Shipping four indexes would have
+///   been a regression for the four orders nobody indexed;
+/// * **the whole-table shape, not a partial index on the grid's own view.** The partial
+///   shape was faster while its statistics were absent (2-4 ms: it doubles as a covering
+///   index for the paired total), went back to 15 ms once `ANALYZE` ran, and cost *more* to
+///   keep current (+35 ms a 200-row facts batch against +20 ms for the whole-table set);
+/// * **no `ANALYZE` in this step.** The planner uses these indexes with no `sqlite_stat1`
+///   row at all, so the migration does not pay the 494-506 ms one costs at this size, and a
+///   vault that already has statistics for its older indexes — which is every vault that
+///   has been opened — still gets the index.
+///
+/// What it does not fix, measured rather than assumed: a fact order **under a tag** is
+/// unchanged (209 → 213 ms), because the planner drives from the tag postings and sorts
+/// what it finds; that half of "search should be faster" is not an index on the sort key.
+///
+/// The indexes are derived state like the columns they cover (invariant 47): nothing here
+/// changes which rows an order answers, and a test asserts the same rows in the same order
+/// with them dropped.
+fn migrate_v13(conn: &Connection) -> rusqlite::Result<()> {
+    // One transaction: eight separate autocommit statements mean eight write-lock
+    // round-trips on a vault that is being opened right now, and the DDL is all-or-nothing
+    // work anyway. `IF NOT EXISTS` is in the DDL, so a half-finished run that reached this
+    // step before the version was written comes back through it and costs nothing.
+    let ddls = fact_index_ddls();
+    let body = ddls
+        .iter()
+        .map(|(_, ddl)| format!("{ddl};"))
+        .collect::<Vec<String>>()
+        .join("\n");
+    conn.execute_batch(&format!(
+        "BEGIN;\n{body}\nUPDATE meta SET value = '13' WHERE key = 'schema_version';\nCOMMIT;"
+    ))?;
     Ok(())
 }
 
@@ -1474,15 +1527,97 @@ fn map_item_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
 /// `EXPLAIN QUERY PLAN`: a probe that rebuilt the SQL by hand would be measuring
 /// something other than what ships.
 pub fn planned_where(scope: Scope, plan: &Plan) -> String {
-    let scope_sql = match scope {
-        Scope::Games => "items.kind = 'game'",
-        Scope::Media => "items.kind IN ('gallery','post')",
-    };
+    let scope_sql = scope_sql(scope);
     if plan.sql.is_empty() {
         format!(" WHERE {scope_sql}")
     } else {
         format!(" WHERE {scope_sql} AND ({})", plan.sql)
     }
+}
+
+/// The view the grid is showing, as SQL: the media view is everything that is not a
+/// game, the games view is only games. One definition, because the same words appear in
+/// a statement's `WHERE` and in a partial index's `WHERE`, and the two have to mean the
+/// same set of rows for that index to be usable at all.
+fn scope_sql(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Games => "items.kind = 'game'",
+        Scope::Media => "items.kind IN ('gallery','post')",
+    }
+}
+
+/// #97 (2026-12-23 ruling: **the indexes get built**): the index for one typed order
+/// over a stored fact key, as `(name, ddl)`.
+///
+/// The terms come from [`Sort::index_terms`], which is the same list
+/// [`Sort::order_clause`] joins with `", "` — so the index *is* the order, in the same
+/// term order, with the id tie-break last, and no `TEMP B-TREE` sort. An index written by
+/// hand next to that order is the thing that quietly stops matching it the first time a
+/// direction or a nulls-last rule changes, which is what the shipped shape avoids.
+///
+/// * one index answers one direction. `sort:size` and `sort:size:asc` are two indexes,
+///   because the backwards scan of an index reverses every term and would put the
+///   unmeasured group first;
+/// * `scope: Some(…)` is the **partial** shape — the same terms with that view's own
+///   predicate as the index's `WHERE`. It is here because the grid always carries that
+///   predicate and the partial index is the only shape whose own bounds the planner can
+///   see past; whether it buys anything is measured in `filter_scale_probe`, not assumed;
+/// * the fact columns are the only ones this builds over. The grid's own order already
+///   has `items_updated_idx`, and an order over a column that cannot be NULL needs no
+///   nulls-last term to index (`Sort::index_terms` says so).
+pub fn fact_index_ddl(field: SortField, dir: Dir, scope: Option<Scope>) -> (String, String) {
+    let sort = [Sort { field, dir }];
+    let name = format!(
+        "items_{}_{}_idx{}",
+        field.column(),
+        dir.sql().to_lowercase(),
+        match scope {
+            Some(Scope::Media) => "_media",
+            Some(Scope::Games) => "_games",
+            None => "",
+        }
+    );
+    // A partial index's WHERE is parsed in the indexed table's own context, which has no
+    // table name in it — so the shared spelling loses its qualifier here and nowhere else.
+    let where_clause = scope.map(|s| scope_sql(s).replace("items.", ""));
+    let ddl = format!(
+        "CREATE INDEX IF NOT EXISTS {name} ON items ({}){}",
+        Sort::index_terms(&sort).join(", "),
+        match where_clause {
+            Some(w) => format!(" WHERE {w}"),
+            None => String::new(),
+        }
+    );
+    (name, ddl)
+}
+
+/// The sortable fact keys — the four `sort:` fields whose key is a stored fact column
+/// rather than a column that was always there. An index for any other field is either
+/// already there (`items_updated_idx` for the grid's order) or pointless (a `NOT NULL`
+/// column needs no unmeasured-last term to index).
+const FACT_SORT_KEYS: [SortField; 4] = [
+    SortField::Size,
+    SortField::Length,
+    SortField::Width,
+    SortField::Source,
+];
+
+/// The shipped fact-order indexes as `(name, ddl)`, in the order a migration creates them:
+/// every sortable fact key in **both** directions, whole-table shape.
+///
+/// Public so a test and the scale probe create, drop and explain the strings that ship,
+/// rather than a paraphrase of them — the same reason `planned_where` and `page_statement`
+/// are public.
+pub fn fact_index_ddls() -> Vec<(String, String)> {
+    FACT_SORT_KEYS
+        .iter()
+        .flat_map(|field| {
+            [
+                fact_index_ddl(*field, Dir::Asc, None),
+                fact_index_ddl(*field, Dir::Desc, None),
+            ]
+        })
+        .collect()
 }
 
 /// The two numbers the shape rule needs ([`query::Postings`]), read from a live
@@ -6960,11 +7095,9 @@ mod tests {
         };
         assert_eq!(key("it1", "fact_bytes"), None, "nothing measured yet");
         let src: Option<String> = conn
-            .query_row(
-                "SELECT fact_source FROM items WHERE id = 'it1'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT fact_source FROM items WHERE id = 'it1'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(src, None, "no source yet");
 
@@ -6983,7 +7116,11 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(key("it1", "fact_bytes"), Some(100), "a tile is not media bytes");
+        assert_eq!(
+            key("it1", "fact_bytes"),
+            Some(100),
+            "a tile is not media bytes"
+        );
 
         conn.execute("UPDATE media SET bytes = 300 WHERE hash = 'h1'", [])
             .unwrap();
@@ -7004,11 +7141,9 @@ mod tests {
         )
         .unwrap();
         let src: Option<String> = conn
-            .query_row(
-                "SELECT fact_source FROM items WHERE id = 'it1'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT fact_source FROM items WHERE id = 'it1'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(src.as_deref(), Some("z"), "a source names the item's place");
 
@@ -7019,11 +7154,9 @@ mod tests {
         .unwrap();
         assert_eq!(key("it1", "fact_bytes"), Some(400), "the bigger side wins");
         let src: Option<String> = conn
-            .query_row(
-                "SELECT fact_source FROM items WHERE id = 'it1'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT fact_source FROM items WHERE id = 'it1'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(src.as_deref(), Some("a"), "MIN over the sites");
 
@@ -7035,20 +7168,20 @@ mod tests {
         )
         .unwrap();
         let src1: Option<String> = conn
-            .query_row(
-                "SELECT fact_source FROM items WHERE id = 'it1'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT fact_source FROM items WHERE id = 'it1'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
-        assert_eq!(src1.as_deref(), Some("z"), "the giver keeps its own remaining site");
+        assert_eq!(
+            src1.as_deref(),
+            Some("z"),
+            "the giver keeps its own remaining site"
+        );
         assert_eq!(key("it1", "fact_bytes"), Some(300));
         let src2: Option<String> = conn
-            .query_row(
-                "SELECT fact_source FROM items WHERE id = 'it2'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT fact_source FROM items WHERE id = 'it2'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(src2.as_deref(), Some("a"));
         assert_eq!(key("it2", "fact_bytes"), Some(400));
@@ -7106,10 +7239,20 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!(bytes, Some(700), "the moved source's measurement joins the key");
-        assert_eq!(src.as_deref(), Some("m"), "MIN of the keeper's and the moved sites");
+        assert_eq!(
+            bytes,
+            Some(700),
+            "the moved source's measurement joins the key"
+        );
+        assert_eq!(
+            src.as_deref(),
+            Some("m"),
+            "MIN of the keeper's and the moved sites"
+        );
         let gone: i64 = conn
-            .query_row("SELECT count(*) FROM items WHERE id = 'drop'", [], |r| r.get(0))
+            .query_row("SELECT count(*) FROM items WHERE id = 'drop'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(gone, 0);
     }
@@ -7150,7 +7293,22 @@ mod tests {
         ] {
             conn.execute(&format!("DROP TRIGGER {t}"), []).unwrap();
         }
-        for c in ["fact_bytes", "fact_duration_ms", "fact_width", "fact_source"] {
+        // The v13 indexes come down **before** the columns they cover, which is not a
+        // formality: SQLite refuses the other order, and this test found that out by
+        // failing — `ALTER TABLE items DROP COLUMN fact_bytes` answered
+        // `error in index items_fact_bytes_asc_idx after drop column: no such column:
+        // fact_bytes`. Any migration that removes or rebuilds a fact column has to take
+        // its indexes down first, for the same reason it drops the triggers first.
+        for (name, _) in fact_index_ddls() {
+            conn.execute(&format!("DROP INDEX IF EXISTS {name}"), [])
+                .unwrap();
+        }
+        for c in [
+            "fact_bytes",
+            "fact_duration_ms",
+            "fact_width",
+            "fact_source",
+        ] {
             conn.execute(&format!("ALTER TABLE items DROP COLUMN {c}"), [])
                 .unwrap();
         }
@@ -7176,7 +7334,11 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
-        assert_eq!(bytes, Some(250), "the backfill fills from media and sources as they stand");
+        assert_eq!(
+            bytes,
+            Some(250),
+            "the backfill fills from media and sources as they stand"
+        );
         assert_eq!(src.as_deref(), Some("a"));
 
         // The triggers come back with the columns: a later write is followed again.
@@ -7186,14 +7348,18 @@ mod tests {
         )
         .unwrap();
         let bytes: Option<i64> = conn
-            .query_row("SELECT fact_bytes FROM items WHERE id = 'old'", [], |r| r.get(0))
+            .query_row("SELECT fact_bytes FROM items WHERE id = 'old'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(bytes, Some(4242));
 
         // Idempotent: running the step again re-syncs to the same answers.
         init_schema(&conn).unwrap();
         let bytes: Option<i64> = conn
-            .query_row("SELECT fact_bytes FROM items WHERE id = 'old'", [], |r| r.get(0))
+            .query_row("SELECT fact_bytes FROM items WHERE id = 'old'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(bytes, Some(4242));
         let trigs: i64 = conn
@@ -7220,8 +7386,338 @@ mod tests {
             sql.contains("ORDER BY items.fact_bytes IS NULL, items.fact_bytes DESC, items.id"),
             "{sql}"
         );
-        assert!(!sql.contains("MAX(v"), "the page still re-evaluates the definition: {sql}");
-        assert!(!sql.contains("MIN(s.site)"), "the page still re-evaluates the site key: {sql}");
+        assert!(
+            !sql.contains("MAX(v"),
+            "the page still re-evaluates the definition: {sql}"
+        );
+        assert!(
+            !sql.contains("MIN(s.site)"),
+            "the page still re-evaluates the site key: {sql}"
+        );
+    }
+
+    /// A library big enough that the planner has a choice to make: `n` gallery items whose
+    /// fact keys are a spread — every fourth item unmeasured, the rest with distinct bytes,
+    /// durations, widths and source sites, so every fact order is a real order and the
+    /// nulls-last rule has rows to bite on. The rows arrive as raw `INSERT`s because what
+    /// is being contracted with here is the migration and the triggers, not one item's
+    /// lifecycle.
+    fn measured_library(n: i64) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            let mut item = tx
+                .prepare(
+                    "INSERT INTO items (id,kind,title,created_at,updated_at) \
+                     VALUES (?1,'gallery',?2,'1760000000','1760000000')",
+                )
+                .unwrap();
+            let mut media = tx
+                .prepare(
+                    "INSERT INTO media (item_id,kind,hash,mime,data,bytes,duration_ms,width,height) \
+                     VALUES (?1,'full',?2,'image/png',X'8950',?3,?4,?5,?6)",
+                )
+                .unwrap();
+            let mut source = tx
+                .prepare("INSERT INTO sources (item_id,site,url,bytes) VALUES (?1,?2,?3,NULL)")
+                .unwrap();
+            for i in 0..n {
+                let id = format!("k{i:05}");
+                item.execute(params![&id, format!("title {i}")]).unwrap();
+                if i % 4 != 0 {
+                    media
+                        .execute(params![
+                            &id,
+                            format!("h{i}"),
+                            1_000 + i * 7,
+                            i * 11,
+                            400 + (i % 9) * 120,
+                            800
+                        ])
+                        .unwrap();
+                }
+                source
+                    .execute(params![
+                        &id,
+                        format!("site{}", i % 3),
+                        format!("http://s/{i}")
+                    ])
+                    .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        conn
+    }
+
+    /// `EXPLAIN QUERY PLAN` for a statement the shipping builder produced, as lines. A
+    /// probe or a test that rebuilt the SQL by hand would be reading a plan the app never
+    /// runs, so both go through `page_statement`.
+    fn explain_plan(conn: &Connection, sql: &str, params: &[Value]) -> Vec<String> {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("explain prepares");
+        stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+            r.get::<_, String>(3)
+        })
+        .expect("explain runs")
+        .flatten()
+        .map(|line| line.trim().to_string())
+        .collect()
+    }
+
+    /// #97's ruling, read back out of the schema rather than from the builder that made it:
+    /// eight indexes, both directions of each of the four sortable fact keys, and each one
+    /// holds the order's own term list. A migration that skipped a direction, or a term
+    /// list that drifted from `Sort::order_clause`, fails here — and the direction is the
+    /// one that matters, because the wrong-direction index is slower than no index at all
+    /// (`SCAN items USING INDEX …` plus `USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY`,
+    /// 186 ms against 37 ms in the scale probe).
+    #[test]
+    fn every_fact_order_has_an_index_in_its_own_shape() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let shipped = fact_index_ddls();
+        assert_eq!(shipped.len(), 8, "four sortable facts, two directions each");
+        let names: Vec<&str> = shipped.iter().map(|(n, _)| n.as_str()).collect();
+        for field in FACT_SORT_KEYS {
+            for dir in [Dir::Asc, Dir::Desc] {
+                let want = format!("items_{}_{}_idx", field.column(), dir.sql().to_lowercase());
+                assert!(names.contains(&want.as_str()), "{want} is missing");
+            }
+        }
+        for (name, ddl) in &shipped {
+            assert!(
+                name.starts_with("items_fact_"),
+                "{name} indexes a column that is not a stored fact key"
+            );
+            let stored: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .unwrap_or_else(|e| panic!("{name} is not in the schema: {e}"));
+            // Whitespace-insensitive: SQLite keeps the statement text as it was typed, and
+            // this runs the DDL through `execute_batch`, which joins the steps with newlines.
+            // And SQLite does not keep `IF NOT EXISTS` — the stored text is the bare
+            // `CREATE INDEX`, which this test found by failing against it.
+            let squash = |s: &str| {
+                s.replace("IF NOT EXISTS ", "")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            assert_eq!(
+                squash(&stored),
+                squash(ddl),
+                "{name} is not the DDL the order asks for"
+            );
+        }
+    }
+
+    /// An index that the planner ignores is write cost with no read, so this is the check
+    /// that the shipped ones are not decoration: on a library big enough to choose between
+    /// sorting and walking, a fact order names its own index and has **no** sort step.
+    /// Measured at this size too rather than assumed from the 100 k-item probe.
+    #[test]
+    fn a_fact_order_reads_its_index_and_sorts_nothing() {
+        let conn = measured_library(1_000);
+        for (text, field, dir) in [
+            ("sort:size", SortField::Size, Dir::Desc),
+            ("sort:size:asc", SortField::Size, Dir::Asc),
+            ("sort:length", SortField::Length, Dir::Desc),
+            ("sort:length:asc", SortField::Length, Dir::Asc),
+            ("sort:width", SortField::Width, Dir::Desc),
+            ("sort:source", SortField::Source, Dir::Asc),
+            ("sort:source:desc", SortField::Source, Dir::Desc),
+        ] {
+            let plan = query::parse(text, Scope::Media)
+                .unwrap_or_else(|e| panic!("{text:?} must parse: {}", e.message))
+                .plan();
+            let (sql, params) = page_statement(Scope::Media, &plan, None, 50);
+            let lines = explain_plan(&conn, &sql, &params);
+            let index = fact_index_ddl(field, dir, None).0;
+            assert!(
+                lines.iter().any(|l| l.contains(&index)),
+                "{text}: the plan never names {index}: {lines:?}"
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains("TEMP B-TREE")),
+                "{text} still sorts the match set: {lines:?}"
+            );
+        }
+    }
+
+    /// A library whose fact keys have every shape a reader can meet: two items tied on
+    /// bytes (the id has to break the tie), one with no original row at all (its numeric
+    /// keys are NULL), one measured only on the link side, and a game so a scope mistake
+    /// cannot hide inside "media".
+    fn keyed_library() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES
+                 ('k_big','gallery','big','1760000000','1760000000'),
+                 ('k_tie_a','gallery','tie a','1760000000','1760000000'),
+                 ('k_tie_b','gallery','tie b','1760000000','1760000000'),
+                 ('k_link_only','gallery','from the link','1760000000','1760000000'),
+                 ('k_unprobed','gallery','nobody measured it','1760000000','1760000000'),
+                 ('k_game','game','a game','1760000000','1760000000');
+             INSERT INTO media (item_id,kind,hash,mime,data,bytes,duration_ms,width,height) VALUES
+                 ('k_big','full','hb','image/png',X'8950',9000,60,1200,1800),
+                 ('k_tie_a','full','ha','image/png',X'8950',4000,120,800,600),
+                 ('k_tie_b','full','hab','image/png',X'8950',4000,30,600,900);
+             INSERT INTO sources (item_id,site,url,bytes) VALUES
+                 ('k_big','ehentai','http://e/1',NULL),
+                 ('k_tie_a','gelbooru','http://g/1',NULL),
+                 ('k_tie_b','gelbooru','http://g/2',NULL),
+                 ('k_link_only','khronos','http://k/1',700),
+                 ('k_unprobed','local','file:///C:/Users/example/Videos/clip-one.png',NULL),
+                 ('k_game','f95','http://f/1',NULL);",
+        )
+        .unwrap();
+        conn
+    }
+
+    /// The indexes are derived state (invariant 47), which is a claim about answers, not
+    /// about speed: every fact order answers the same rows in the same order whether the
+    /// planner walks an index or gathers and sorts the rows itself. Written as the orders a
+    /// person types, with the expected id list beside each, so the order SQLite *should*
+    /// produce is stated rather than inferred from whatever it did.
+    #[test]
+    fn the_fact_indexes_change_nothing_a_reader_sees() {
+        let expected: [(&str, &[&str]); 6] = [
+            (
+                "sort:size",
+                &["k_big", "k_tie_a", "k_tie_b", "k_link_only", "k_unprobed"],
+            ),
+            (
+                "sort:size:asc",
+                &["k_link_only", "k_tie_a", "k_tie_b", "k_big", "k_unprobed"],
+            ),
+            (
+                "sort:length",
+                &["k_tie_a", "k_big", "k_tie_b", "k_link_only", "k_unprobed"],
+            ),
+            (
+                "sort:width",
+                &["k_big", "k_tie_a", "k_tie_b", "k_link_only", "k_unprobed"],
+            ),
+            (
+                "sort:source",
+                &["k_big", "k_tie_a", "k_tie_b", "k_link_only", "k_unprobed"],
+            ),
+            (
+                "sort:source:desc",
+                &["k_unprobed", "k_link_only", "k_tie_a", "k_tie_b", "k_big"],
+            ),
+        ];
+        let with = keyed_library();
+        // A second copy of the same library with every shipped index dropped: the same
+        // query on the same rows, with nothing for the planner to walk. A separate
+        // connection rather than dropping them in place, so no cached statement of the
+        // indexed run can be read as the unindexed one.
+        let without = keyed_library();
+        for (name, _) in fact_index_ddls() {
+            without
+                .execute(&format!("DROP INDEX {name}"), [])
+                .unwrap_or_else(|e| panic!("dropping {name}: {e}"));
+        }
+        for (text, want) in expected {
+            let plan = query::parse(text, Scope::Media)
+                .unwrap_or_else(|e| panic!("{text:?} must parse: {}", e.message))
+                .plan();
+            let walked: Vec<String> = page_items(&with, Scope::Media, &plan, 50, None)
+                .expect("the indexed page runs")
+                .into_iter()
+                .map(|item| item.id)
+                .collect();
+            let sorted: Vec<String> = page_items(&without, Scope::Media, &plan, 50, None)
+                .expect("the unindexed page runs")
+                .into_iter()
+                .map(|item| item.id)
+                .collect();
+            assert_eq!(walked, want, "{text} over the indexed library");
+            assert_eq!(sorted, want, "{text} over the same library with no index");
+        }
+    }
+
+    /// A facts pass has to move an item *inside* the indexed order, not merely change a
+    /// column: the chain is fact write → trigger → stored column → index entry, and nothing
+    /// refreshes any link by hand (invariant 47's "never refresh a key at a write site").
+    /// So the only way a stale index is visible is a page that lies about the order, which
+    /// is what this asserts against.
+    #[test]
+    fn a_fact_write_moves_an_item_within_the_indexed_order() {
+        let conn = keyed_library();
+        let plan = query::parse("sort:size", Scope::Media).unwrap().plan();
+        let first = || -> Vec<String> {
+            page_items(&conn, Scope::Media, &plan, 50, None)
+                .expect("a page runs")
+                .into_iter()
+                .map(|item| item.id)
+                .collect()
+        };
+        assert_eq!(first()[0], "k_big");
+        conn.execute(
+            "UPDATE media SET bytes = 40000 WHERE item_id = 'k_tie_b' AND kind = 'full'",
+            [],
+        )
+        .unwrap();
+        let after = first();
+        assert_eq!(
+            after[0], "k_tie_b",
+            "the page still shows the old biggest: {after:?}"
+        );
+        assert_eq!(
+            after,
+            ["k_tie_b", "k_big", "k_tie_a", "k_link_only", "k_unprobed"],
+            "the item moved, but the rows behind it did not stay in order"
+        );
+    }
+
+    /// v13 over a vault that predates it: the indexes are created over rows that were
+    /// already measured, the step comes back idempotently, and no answer moves (#97). The
+    /// rewind is the state a real upgrade arrives in — an older vault, its fact columns
+    /// filled, no index over them.
+    #[test]
+    fn v13_adds_the_indexes_to_a_vault_that_predates_them() {
+        let conn = keyed_library();
+        for (name, _) in fact_index_ddls() {
+            conn.execute(&format!("DROP INDEX {name}"), []).unwrap();
+        }
+        conn.execute(
+            "UPDATE meta SET value = '12' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 12);
+
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        let held: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'items_fact_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 8, "v13 did not bring every fact-order index back");
+
+        // Idempotent, and the answers are the ones the library had before it was indexed.
+        init_schema(&conn).unwrap();
+        let plan = query::parse("sort:size", Scope::Media).unwrap().plan();
+        let ids: Vec<String> = page_items(&conn, Scope::Media, &plan, 50, None)
+            .expect("a page runs")
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(
+            ids,
+            ["k_big", "k_tie_a", "k_tie_b", "k_link_only", "k_unprobed"],
+            "the migration reordered the library"
+        );
     }
 
     /// The guard on a media trigger is the query box's own original-row rule (#97), and

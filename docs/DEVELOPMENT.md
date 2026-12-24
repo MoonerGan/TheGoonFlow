@@ -361,8 +361,19 @@ tools/
   derived state, not a second source of truth: the trigger body *is* the definition (a
   test pins the column against it row by row), a sort reads the column, and a filter
   reads it only for the comparison a maximum can answer — `>` and `>=`, since #104 — with
-  every other comparison still reading the definition. They carry no index, and NULL
-  still means "nobody measured this" (invariant 27).
+  every other comparison still reading the definition. NULL still means "nobody measured
+  this" (invariant 27).
+- **v13 fact-order indexes** (#97) — eight of them: `items_fact_bytes_*`,
+  `fact_duration_ms_*`, `fact_width_*`, `fact_source_*`, one `_asc_idx` and one `_desc_idx`
+  over each. Each index is one typed order's own term list, built by
+  `query::Sort::index_terms` — the same list `Sort::order_clause` joins with `", "` — so an
+  index cannot drift from the order it was made for. Both directions of every key, because
+  an index answers one direction only: with just the default one present, the reversed order
+  plans onto the wrong-direction index and sorts anyway
+  (`USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY`, 186 ms against 37 ms with no index at
+  100 k). Like the columns they cover, they are derived state: dropping all eight answers
+  the same rows in the same order, which is a test rather than a claim, and the migration
+  runs no `ANALYZE` because the planner uses these indexes with no statistics at all.
 - `site_settings` (v2) — per site: `enabled`, `cookie`, `rate_ms`. Read with
   `site_enabled(conn, site, default)` — the default differs per site (repack
   mirrors ship **off**, D8), so never assume `true`.
@@ -619,7 +630,7 @@ tools/
   fields over snake_case wire arguments (invariant 6).
 
 - **Migrations**: `init_schema` seeds at v1 then runs ordered, idempotent
-  `if v < N` steps up to `SCHEMA_VERSION` (v10). v3 renames hosts-labeled sites
+  `if v < N` steps up to `SCHEMA_VERSION` (v13 today). v3 renames hosts-labeled sites
   from early field reports (`i` → `4chan`, `wimg` → `rule34`, `booru` →
   `allthefallen`); v4 adds `items.launch_path`; v5 `match_suggestions`; v6/v7
   the `mods` table and its deploy columns; v8 `pair_dismissals`; v9
@@ -628,7 +639,13 @@ tools/
   container has answered for), seeds the `extension` tag type and creates the
   planner's indexes. v10 deliberately never reads a stored file: the facts that
   need the bytes come from `refine_stored_facts` as a background job (stage S7),
-  so upgrading stays instant whatever the library size. The v10 tag rebuild is
+  so upgrading stays instant whatever the library size. v11 (#78) adds the probe
+  note columns; v12 (#97) stores the four typed sort keys as `items` columns
+  filled from `media` and `sources`, with the triggers that keep them current;
+  v13 (#97) indexes each of those keys in both directions — the one step whose
+  cost scales with the library (661 ms at 100 k items, `docs/TESTING.md` item 72),
+  and it runs no `ANALYZE`, because the planner uses those indexes without
+  statistics. The v10 tag rebuild is
   the one structural migration: it reuses every old tag id so `item_tags` never
   off for exactly the `DROP`/`RENAME` swap (a `DROP TABLE tags` would otherwise
   cascade every tag link away), followed by `PRAGMA foreign_key_check` to prove
@@ -1662,16 +1679,24 @@ tools/
       which is why `the_far_end_of_a_fact_pair_answers_the_rows_the_walk_answers` runs both
       forms over every fact, comparison and bound on real rows instead of trusting this rule —
       and it does fail when one is swapped (`docs/TESTING.md` item 71).
-    - **The columns are derived state, not a second source of truth.** They carry no index, and
-      every reading of one is checked against the definition it came from, so an item's size has
-      one answer however it is read. NULL keeps meaning "nobody measured this" (invariant 27): a
-      stored key is NULL exactly when the subquery is.
+    - **The columns are derived state, not a second source of truth.** Every reading of one is
+      checked against the definition it came from, so an item's size has one answer however it is
+      read. NULL keeps meaning "nobody measured this" (invariant 27): a stored key is NULL exactly
+      when the subquery is.
+    - **An index over a stored key is derived state as well** (#97, v13). `query::Sort::index_terms`
+      is the one spelling of an order, `db::fact_index_ddl` turns that list into DDL, and a test
+      asserts the stored `sqlite_master` text is that DDL and that dropping every shipped index
+      answers the same rows in the same order. Both directions of every key ship, because an index
+      answers one direction only: with just the default one present, the reversed order plans onto
+      it and sorts anyway, which measured **slower than no index at all** (186 ms against 37 ms at
+      100 k items).
     - **Another sortable fact needs its own migration step**, with the same shape — column,
-      backfill before the triggers, guard, and a row-by-row check against the definition — not an
-      edit to v12, because a vault already stamped 12 never runs it again.
+      backfill before the triggers, guard, and a row-by-row check against the definition — plus its
+      two indexes, created from `index_terms` and not from a hand-typed column list. Not an edit to
+      v12 or v13, because a vault already stamped there never runs it again.
 
-    `docs/TESTING.md` item 65 carries the sort half and item 71 the filter half, each with what
-    was not measured.
+    `docs/TESTING.md` item 65 carries the sort half, item 71 the filter half and item 72 the index
+    half, each with what was not measured.
 
 48. **Media that streams is delivered in windows over a session stream, never as a whole body
     in the page** (#79). A stored video row, a file that stays on disk, and a video link all
