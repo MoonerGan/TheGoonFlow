@@ -1940,6 +1940,32 @@ Set-Location apps\desktop
   button, a synthetic `.click()` got the app's "copy failed" answer while a real pointer event got
   its "copied" one. And the toast stack is cleared before that click, because `toast()` re-times an
   identical line instead of stacking it (#88), so a second identical toast is no new node to count.
+- **A press sent through the DevTools pipe is not a press** (#95). `Input.dispatchMouseEvent` is
+  injected *inside* the browser: it never crosses the window manager, the DPI scale or the window on
+  top, and it lands exactly where it is told. `tools\real-pointer-press.ps1` makes the other kind —
+  `SetCursorPos`, then `SendInput` down, hold, up, cursor put back and the put-back verified — and
+  refuses at exit `4` rather than clicking blind: one titled top-level window of that pid, that
+  window foreground, and the window `WindowFromPoint` names at the aimed point hanging off it by
+  `GetAncestor(GA_ROOT)`. That last test is by ancestry, not pid, because the *child* WebView2
+  window's pid is the browser process — measured `pid 8500` for an app at `pid 3440` — so a
+  same-pid test would refuse every press into a Tauri page. It moves the **real cursor**, so it
+  presses only inside the window it started and puts the cursor back where it found it;
+  `-LeaveCursor` is the one case where the caller keeps the cursor there (so the page can be read
+  while the pointer is still on it) and is then expected to put it home with `-RestoreX/-RestoreY`.
+  A **resize** has to be made the same way: `Browser.setWindowBounds` resized the *web contents*
+  without moving the native window, so the page reported a 420 px viewport while this tool still read
+  the old client origin and the press that followed reached nothing — the page logged no pointer
+  event at all (measured 2026-12-24, `%TEMP%\goon-dev\realpress11.log`). `-ResizeClientH …
+  -ResizeOnly` goes through `MoveWindow` instead, prints the size Windows actually allowed rather
+  than the one asked for, and `-RestoreBounds x,y,w,h` puts the window back and verifies it.
+  `tools\suggest-real-press-probe.js` is what that tool was written for: one candidate panel,
+  pressed and hovered fourteen ways, with the page's own event trace and every CSS point inside the
+  list classified by `elementFromPoint`. It found the card: 2 322 of 13 365 points inside the panel
+  — its padding, its row gap, its rounded corners — took no option, and no pointer press put any row
+  on, so the list had a keyboard choice and no pointer one. The same tool found a third thing: under
+  the app's own minimum window height the list kept its fixed `16rem` and drew 9 087 of its own
+  points outside the window, so the panel takes the room the window has under the box. All three are
+  fixed and re-measured; `docs/TESTING.md` item 73 holds the numbers.
 - Generated fixtures pass for arithmetic the engine agrees with, which is not the same
   as the library. `tools\viewer-real-media-probe.js` is the probe for **the material
   users actually keep**: it clips the links in

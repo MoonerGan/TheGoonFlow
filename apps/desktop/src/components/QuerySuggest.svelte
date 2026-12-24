@@ -49,6 +49,25 @@
   const open = $derived(!hidden && rows.length > 0);
   const empty = $derived(!hidden && typing && rows.length === 0 && prefix !== "");
 
+  let inputEl: HTMLInputElement | undefined = $state(undefined);
+  /** The room the window has under the box, in px. A list drawn past the bottom of the window it
+   *  hangs in shows options no hand can reach (measured at a 420px window: 3 of 12 options and
+   *  9 087 points of the list outside the window), so the list takes the room that is there
+   *  instead of a fixed height (#95). Measured from the box rather than from the list, so the
+   *  number does not move when the list itself grows. */
+  let room = $state(0);
+  $effect(() => {
+    const el = inputEl;
+    if (!open) return;
+    const measure = () => {
+      const r = el?.getBoundingClientRect();
+      room = r ? Math.max(0, Math.floor(window.innerHeight - r.bottom - 8)) : 0;
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  });
+
   async function ask() {
     const mine = ++seq;
     const token = partialToken(text);
@@ -137,6 +156,7 @@
   <input
     class="search-box query-box"
     type="text"
+    bind:this={inputEl}
     {placeholder}
     aria-label={label}
     role="combobox"
@@ -155,7 +175,13 @@
     onblur={onBlur}
   />
   {#if open || empty}
-    <div class="query-suggest" id="query-completions" role="listbox" aria-label="completions">
+    <div
+      class="query-suggest"
+      id="query-completions"
+      role="listbox"
+      aria-label="completions"
+      style:max-height={room > 0 ? `min(16rem, ${room}px)` : undefined}
+    >
       {#if empty}
         <p class="suggest-none">nothing starts with <code>{prefix}</code></p>
       {:else}
@@ -167,10 +193,19 @@
             role="option"
             aria-selected={i === active}
             title={hintFor(s)}
+            onpointerenter={(e) => {
+              // The pointer is what says which row a press will take, so a row is on while the
+              // pointer is on it — before the button is released, not after. Measured on the
+              // shipped build: a pointer press reached a row with no row on at all, while the
+              // arrow keys had one, so the list had a keyboard selection and no pointer
+              // selection (#95).
+              if (e.pointerType !== "touch") active = i;
+            }}
             onmousedown={(e) => {
               // The row answers the press, not the click: a click waits for a mouseup that
               // follows a blur, and the blur clears this list.
               e.preventDefault();
+              active = i;
               take(s);
             }}
             onclick={(e) => {

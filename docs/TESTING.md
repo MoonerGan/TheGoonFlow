@@ -4042,4 +4042,168 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         source urls), so the same eight indexes will not be 16.8 MiB there. *Nothing measured what
         eight indexes do at a million items* — the fixture stops at 100 k.
 
+    73. **Does every point inside the candidate list take the option it is drawn on, and is the
+        list on that option before the button is released** (#95, the half the card carried).
+        The card was kicked back on 2026-12-23: *"clicked suggestions still do not complete the
+        search in the real app, despite the probe's synthetic press passing. So the gap is between
+        `Input.dispatchMouseEvent` and how a real pointer press reaches the panel; reproducing that
+        difference is the first step, not re-running the probe that already says OK."* The same
+        message carried the UI half with it: *"the dropdown-style suggestion UI … There is no
+        separate issue — searched open and closed — so the requirement lives here."*
+
+        **The tool the card asked for.** `tools\real-pointer-press.ps1` makes one press the way a
+        hand does: `SetCursorPos`, then `SendInput` down, hold 120 ms, up — through the window
+        manager, into the WebView2 window, cursor put back afterwards and the put-back verified.
+        It refuses rather than clicking blind: exactly one titled top-level window of that pid,
+        that window foreground after `SetForegroundWindow`, and the window `WindowFromPoint` names
+        at the aimed point hanging off it (`GetAncestor(GA_ROOT)` — a WebView2 child window's pid
+        is the browser process, measured `pid 8500` for an app at `pid 3440`, so a same-pid test
+        would refuse every press into a Tauri page). A refusal exits `4`: a machine where the press
+        could not be made is not an app result. What it prints, and the DevTools pipe cannot:
+        `window_dpi=96 scale=1 page_dpr=1`, `input_struct_bytes=40`, `down_inputs=1 up_inputs=1`,
+        `cursor_restored=1311,456 wanted=1311,456`. Its own self-test pressed a Notepad window it
+        started (`%TEMP%\goon-dev\press-selftest.js`): `state=measured`, one down and one up, the
+        cursor back where it was found, and a point outside every window refused at exit `4`. Its
+        resize path (`-ResizeClientH … -ResizeOnly`, then `-RestoreBounds x,y,w,h`) runs through the same
+        self-test: asked for 500×260 CSS px it printed the size Windows actually allowed, a move inside
+        the resized window re-read the client origin, the put-back verified at exit `0`, and a put-back
+        that did not match the window it was handed exited `1` (`%TEMP%\goon-dev\press-selftest2.log`).
+
+        **Shapes 1 to 14, one session** (`tools\suggest-real-press-probe.js`, throwaway vault
+        `%TEMP%\goon-suggest-press`, two items tagged `paizuri`, `paizuri_plus` and `lactation` so
+        one prefix offers two rows — a list of one cannot show a strip between rows or a second row
+        to press — plus twelve more tags on those same items, so another prefix offers a list taller
+        than the panel. Three shapes press through the DevTools pipe: what case 20 does, the same
+        press after a hover, and `Element.click()` as the control. Twelve press through the operating
+        system: row centre, two pixels inside the row's corner, the count beside a row, the strip
+        between two rows, a point the browser's own hit test calls dead, the second row, two presses
+        at one point inside the double-click time, a point inside the list's own top-left corner, the
+        line where the list cuts its last row off, that row again after the list has been scrolled to
+        the end, the scrollbar band, and the lowest option a short window still shows in full, in two
+        windows — the app's own minimum and one under it. Four press nothing and read: 11 samples every
+        CSS point inside the list through `document.elementFromPoint` — the hit test a press uses —
+        12 parks the real cursor on a row and asks which row the list is on, 13 reads the list long
+        enough to scroll, and 14 reads it inside a window made shorter through the window manager.
+
+        **What the build on `main` did** (exe sha `B9D072FE…`, `%TEMP%\goon-dev\realpress4.log`).
+        Every press that reached a row completed — `box "paizuri "`, one chip, one tile — including
+        the real ones, which is why case 20 kept saying OK: it aims at the centre of a row and
+        never misses. Shape 8, aimed at a point the hit test calls not-an-option, blurred the box,
+        closed the list and left `box "pai"`, no chip, **0 tiles**: the card's symptom, reproduced.
+        Shape 11 said where it lives — **2 322 of the 13 365 points inside the list (17%) hit
+        nothing but the panel**: its own `3.2px` padding, the `1px` gap between rows, and the
+        corners its `8px` radius rounds off. The pointer had no choice either: in that trace every
+        pointer press names `BUTTON.suggest`, never `BUTTON.suggest.is-active`, while the arrow-key
+        path that does set `active` is arithmetic covered by 23 cases in
+        `tools\query-suggest-check.js` — a keyboard selection and no pointer one, so a hand could
+        not see which word its click would take before releasing it.
+
+        **What changed.** The rows tile the list: no padding of its own, no gap, square row
+        corners, so the only thing between two options is each row's own 1 px ring, which belongs
+        to the option; `onpointerenter` sets `active`, with touch excluded because a tap
+        answers on the press it is already making; and the panel's height is the room the window has
+        under the box, `min(16rem, …)`, instead of a fixed `16rem` — shape 14. All three are in
+        `apps\desktop\src\app.css` and `apps\desktop\src\components\QuerySuggest.svelte`; the panel's
+        place, surface and content are untouched, which is why `docs\probes\filter-ui-probe.md` still
+        reproduces byte for byte on the fixed build.
+
+        **The same probe on the fixed build** (exe sha `3555A380…`, exit `0`, no `PROBLEM` and no
+        `NOT MEASURED` line — shape 8 reports *nothing to aim at*, because the point it pressed no
+        longer exists):
+
+        | read | before, `main` | after |
+        | --- | --- | --- |
+        | points inside the list that hit no option | **2 322 of 13 365** | **0 of 11 664** |
+        | the class under a pointer press | `BUTTON.suggest`, never `.is-active` | `BUTTON.suggest.is-active` |
+        | where the list is while the real pointer sits on a row | not measured — that shape was written after the run; the class line above is the evidence from it | `paizuri` → `paizuri`, `paizuri_plus` → `paizuri_plus` |
+        | a press on the dead band | `box "pai"`, no chip, 0 tiles, box blurred | nothing to aim at |
+        | a press two pixels inside the row's corner, and on its count | completed | completed |
+        | two presses at one point | completed; the second lands on the chip row the panel left behind | same |
+        | shapes 1, 2, 4 — pipe, pipe after a hover, real OS press | agree | agree |
+
+        **A list long enough to scroll, and a window short enough to cut it** (shapes 13 and 14,
+        `%TEMP%\goon-dev\realpress16.log`, exit `0`: no `PROBLEM` line, one `NOT MEASURED` — shape 8
+        still has no dead point to aim at). Twelve more tags on those same two items give a prefix
+        (`paizuri_`) offering 12 rows in a 254 px box: `scrolls true`, a 10 px scrollbar, 273 px of
+        content, 19 px of travel.
+
+        | shape | what the hand did | what came back |
+        | --- | --- | --- |
+        | 13, read | — | 58 886 points on an option, **0 inside the list on no option**, 2 797 on the scrollbar band, 472 hairline edge, 53 outside the drawn shape, 0 outside the window |
+        | 13a | pressed 4 px inside the list's own top-left corner | `paizuri_plus`, one chip, one tile |
+        | 13b | pressed the line where the list cuts its last row off | the option the hit test names there, `paizuri_long_11` — the probe's own row arithmetic called that point `paizuri_long_10`, so an edge aim carries no expected word, only the hit test's |
+        | 13c | pressed the same place after the list had been scrolled to the end | `paizuri_long_11`, one tile |
+        | 13d | pressed the scrollbar band | nothing taken, nothing closed: `pointerdown DIV.query-suggest`, box still `"paizuri_"`, list still open with its 12 rows. The band is the list's own and is the one part of a dropdown that is not an option |
+        | 14a | pressed the lowest option a 600 px window shows in full | `paizuri_long_10`, one tile |
+        | 14b | pressed the lowest option a 420 px window shows in full | `paizuri_long_08`, one tile |
+
+        **The one defect these two shapes found.** At 420 px of window the list kept its fixed
+        `16rem` and hung past the bottom: `list 203..459` in a 420 px window, 3 options drawn where the
+        window is not, and **9 087** of the sampled points outside the window it hangs in — measured on
+        the build before this increment's clamp (exe sha `3555A380…`, `%TEMP%\goon-dev\realpress14.log`).
+        A hand cannot drag the app that far: `minHeight: 640` in
+        `apps\desktop\src-tauri\tauri.conf.json` is about 601 px of client under this 39 px frame, and
+        the state was reached with `MoveWindow`, which ignores a window's own minimum. A list drawn
+        outside the window is still a list drawn outside the window, so the panel now takes the room the
+        window has under the box — `min(16rem, …)`, measured from the input's own bottom edge in
+        `apps\desktop\src\components\QuerySuggest.svelte`. Measured again at both heights: at 600 px the
+        clamp is not binding and `max-height` still computes to 256 px; at 420 px the list is `203..415`
+        with **0** points outside the window, still 12 rows, still scrolling.
+
+        **Two errors the probe made in this round, and said so rather than hiding them.** An early
+        shape-14 run aimed at "the lowest row wholly inside the window" and pressed `NAV.sidebar`: the
+        row was inside the window but outside the list's own box, clipped by its scroll
+        (`%TEMP%\goon-dev\realpress15.log`, three `PROBLEM` lines). An aim now has to be shown by the
+        list as well as inside the window. That run also counted the three scrolled-out options as
+        "drawn past the bottom of the window, so no hand can reach them", which is wrong of a scrollable
+        list: a row the list hides is revealable, and 13c presses one after scrolling. One number became
+        two — `notShown`, and `outsideWindow` — and only `notShown` with `scrolls false` is a problem.
+
+        | gate | result |
+        | --- | --- |
+        | `node --check tools\suggest-real-press-probe.js` | exit `0` |
+        | `node tools\suggest-real-press-probe.js` | exit `0` — fourteen shapes: twelve real presses through the operating system, three through the DevTools pipe, four reads, no `PROBLEM` line (`%TEMP%\goon-dev\realpress16.log`). The same tool printed four against the build that was on `main` (`realpress4.log`) and three against the build before the height clamp (`realpress14.log`), so every line it now prints green is a line that has printed red |
+        | `node tools\filter-ui-probe.js --tracked` | exit `0`, all cases OK, report reproduces `docs\probes\filter-ui-probe.md` byte for byte (1 500 lines, 56 492 chars) (`%TEMP%\goon-dev\filterui108.log`) — worth naming: the panel now carries an inline `max-height`, and the report does not print it, which is why it still matches |
+        | `node tools\query-suggest-check.js` | exit `0` — **23 arithmetic cases OK** (`%TEMP%\goon-dev\qs108.log`) |
+        | `npm run build` in `apps\desktop` | exit `0`, `built in 1.13s`, `dist` css 17.75 kB, js 174.05 kB |
+        | `cargo build -p goonflow-desktop` | exit `0`, `Finished dev profile … in 10.74s` (`%TEMP%\goon-dev\build108.log`) — the exe embeds the bundle, and the probe's freshness guard refuses an exe older than `apps\desktop\src` or `dist`; that guard is what caught an unfinished edit to `QuerySuggest.svelte` and stopped a probe run (`%TEMP%\goon-dev\realpress13.log`) |
+        | `node tools\char-audit.js` | **CLEAN, 150 files** — the 148 item 72 recorded, plus the two tools this item adds (`tools\real-pointer-press.ps1`, `tools\suggest-real-press-probe.js`), which the audit only sees once they are in the index (`git ls-files`) |
+        | `node tools\plan-refs.js` | exit `1` — **354 citations: 15 definition-in-range, 18 name-in-range, 112 failed, 209 not measured**, identical to the baseline |
+        | `tools\run-test.ps1 -tag m108` | exit `0` — **425 passed, 0 failed, 15 ignored** over 7 suites (`tools\cargo-test-m108.log`), the same counts item 72 recorded, which is what this increment should print: it touches no Rust file |
+        | `node %TEMP%\goon-dev\press-selftest.js` (the press tool against a Notepad window it started) | exit `0` — `state=measured`, one down and one up, cursor back where it found it, a point outside every window refused at exit `4`; and the resize path: asked for 500×260 CSS px it printed what Windows allowed, re-read the client origin after the resize, verified its own put-back, and a put-back that did not match exited `1` (`%TEMP%\goon-dev\press-selftest2.log`) |
+
+        **Shown able to fail.** Run against the build that was on `main` (exe sha `B9D072FE…`), the
+        probe printed four `PROBLEM` lines: the dead-band press, the 2 322-point count, and two that
+        were the probe being wrong rather than the app — a press on the count `span` *inside* a row
+        counted as a press not on a row, and the dead-band press reported a box mismatch on top of
+        the press it had already named. Both of those were fixed the same day, so what the probe
+        reports now is the app's failure and not its own. The two checks that came after that run —
+        the highlight at the press, and the pointer-travel shape — have no before-state of their
+        own: the class named in the same trace, `BUTTON.suggest` and never `.is-active`, is what
+        they are measured against. Then, on the fixed build, an early run left **10 points** of the
+        list's rounded corners still counted inside the padding box: the probe's own analytic corner
+        test disagreed with Chromium's border clip by about half a pixel, and the run said so rather
+        than hiding it (`%TEMP%\goon-dev\realpress5.log`). The corner test now follows the drawn
+        band, and those 10 points are counted as the hairline edge they are.
+
+        **Not measured, and said rather than assumed.** *The operator's own window was never
+        measured*: the probe starts its own throwaway exe, and there is no published release to
+        compare an installed build against (`gh api …releases` returns zero). *The list was scrolled by
+        setting `scrollTop` from the page*, never by a wheel over it or a drag of its band — 13d presses
+        the band and does not move it. *The room the list takes under the box was measured at two
+        heights, not at the edge of it*: a window so short the box sits against its bottom (the room
+        goes to 0) was never measured, and neither was a window resized **while** the list was open,
+        which is what the `resize` listener is there for. *A real vault was never opened*: two items and
+        fifteen tags. *Every event in every trace reported `pointerType: "mouse"`*: a touch tap and a pen
+        were not measured, which is also why `pointerenter` skips `pointerType === "touch"` on read
+        rather than on measurement. *The scale was never anything but 1*: `window_dpi=96 scale=1
+        page_dpr=1` on this box, so the CSS-to-screen mapping is verified at 1:1 and not at 125% or 150%,
+        and the same is true of the resize the window manager made. *`Tab` into a row was not measured*:
+        `Element.click()` was run as the control for the `detail === 0` path, which is not the same as a
+        focus that arrives by keyboard. *A press outside the list still blurs the box and closes the
+        panel* — measured, and left alone: nothing was clicked. *The line the list shows when nothing
+        starts with the prefix was not sampled*: the coverage read needs rows to measure, and that state
+        has none, so whether a press on that line should do something is a question this item does not
+        answer.
+
 ## 4. House rules that prevent whole classes of damage
