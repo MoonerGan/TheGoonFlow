@@ -24,12 +24,28 @@
 //!
 //! The distinction the module hangs on is **listed** versus **readable**: listing
 //! never decompresses, so an unreadable `.zip` still answers with what it is.
+//!
+//! The rar half is a different shape, and the listing says so per entry: the UnRAR
+//! library this build uses has **no partial read** — one call returns one whole
+//! entry — so a rar picture is read on demand inside the inline ceiling, and a rar
+//! **video is refused at the listing** instead of streamed: every seek would cost
+//! the whole entry, so no stream grant is ever minted for one. 7z still answers
+//! "no reader in this build". Nothing on any of these paths writes a file.
 
 use goon_core::db;
 use serde::Serialize;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+
+// The vendored UnRAR C objects call advapi32 directly and `unrar_sys` emits no
+// link directive for it, so a build that *links* this crate fails with 13
+// unresolved externals (`CryptAcquireContextW` and friends, `LNK2019`/`LNK1120`)
+// unless the library is named here. `cargo check` never links, which is why
+// adding the dependency without this block still passed every check until a
+// build was run — the probe that found it is `docs/TESTING.md` item 70.
+#[link(name = "advapi32")]
+extern "C" {}
 
 /// A container the app can be pointed at. The variants say what **this build**
 /// can read, not what the format world contains: `Rar` and `SevenZ` exist so an
@@ -44,7 +60,9 @@ pub enum Container {
 
 impl Container {
     fn reader_here(self) -> bool {
-        matches!(self, Container::Zip)
+        // rar since the operator's 2026-12-21 ruling: `unrar` 0.5.8, reader-only.
+        // 7z is the one container this build still has no reader for.
+        matches!(self, Container::Zip | Container::Rar)
     }
 
     fn word(self) -> &'static str {
@@ -228,6 +246,9 @@ pub fn contents(path: &Path) -> Contents {
             kind.word()
         ));
         return c;
+    }
+    if matches!(kind, Container::Rar) {
+        return rar_contents(c, path);
     }
     let file = match fs::File::open(path) {
         Ok(f) => f,
@@ -415,6 +436,14 @@ fn named(name: &str, e: impl std::fmt::Display) -> String {
 
 /// Read one entry whole, up to `cap` bytes.
 pub fn read_entry(path: &Path, name: &str, cap: u64) -> Result<EntryBytes, String> {
+    // The container decides the reader: a rar entry is read whole by the library
+    // (there is no partial read there), and 7z has no reader in this build at all.
+    match container_of(path) {
+        Some(Container::Rar) => return read_rar_entry(path, name, cap),
+        Some(Container::Zip) => {}
+        Some(Container::SevenZ) => return Err(named(name, "no 7z reader in this build")),
+        None => return Err(named(name, "not an archive format this app knows")),
+    }
     let mut za = open_archive(path, name)?;
     let mut f = za
         .by_name(name)
@@ -462,6 +491,16 @@ pub fn read_entry(path: &Path, name: &str, cap: u64) -> Result<EntryBytes, Strin
 /// walked from its start. Both paths are here, and both are measured; the numbers
 /// go in `docs/TESTING.md` rather than being assumed from the format spec.
 pub fn read_window(path: &Path, name: &str, offset: u64, len: u64) -> Result<EntryWindow, String> {
+    // A rar entry has no partial read, so there is no honest window answer from
+    // one: the listing already refuses rar videos, which is what keeps a grant
+    // from ever pointing a range request here. If one arrives anyway, this is the
+    // sentence it gets — nothing is unpacked whole to answer a range.
+    if matches!(container_of(path), Some(Container::Rar)) {
+        return Err(named(
+            name,
+            "this app does not stream windows out of a rar entry",
+        ));
+    }
     let want = len.min(goon_core::media::RANGE_CHUNK);
     let mut za = open_archive(path, name)?;
     let meta = za
@@ -555,6 +594,230 @@ fn archive_says(e: &zip::result::ZipError) -> String {
         // the archive's own words are still the answer.
         _ => format!("the archive said: {e}"),
     }
+}
+
+// ---------- rar ----------
+//
+// The shape of this branch comes from the library's measured API, not from the
+// zip code next to it: listing reads headers only (the same *listed* rule), the
+// entry header exposes its unpacked size but **not** its packed size, and there
+// is **no partial read** — one call returns one whole entry. A missing volume or
+// an encrypted-header archive answers a named error at open or mid-listing. All
+// of that was measured with the crate before a line of this branch was written;
+// the measurements are recorded under `docs/TESTING.md` item 70.
+
+/// The entry name as the listing spells it, slashes unified to `/` so the viewer
+/// sees one path shape from either container and [`escapes`] inspects the same
+/// string for both.
+fn rar_name(raw: &std::path::Path) -> String {
+    raw.to_string_lossy().replace('\\', "/")
+}
+
+/// Why a rar entry cannot be read, in the same order as the zip sentences and
+/// with the two places the formats disagree. A rar index always **knows** its
+/// size (0 means the file is empty, not "the index has not written it yet"), and
+/// no video in a rar streams at any size, because a seek would cost the whole
+/// entry every time — that refusal is what keeps a stream grant from ever being
+/// minted for a rar video, and it is a sentence, not a ceiling.
+fn rar_entry_problem(name: &str, idx: &Index, media: &str, outside: bool) -> Option<String> {
+    if idx.encrypted {
+        return Some(format!("\"{name}\" is password-protected"));
+    }
+    if outside {
+        return Some(format!("\"{name}\" names a path outside the archive"));
+    }
+    if idx.size == 0 {
+        return Some(format!("\"{name}\" is empty"));
+    }
+    if media == "video" {
+        return Some(format!(
+            "\"{name}\" is a video inside a rar — this build reads a rar entry whole, \
+             so it cannot seek one; extract the archive to play it"
+        ));
+    }
+    if media == "picture" && idx.size > MAX_ENTRY_BYTES {
+        return Some(format!(
+            "\"{name}\" is bigger than the {} MiB this app reads from an archive",
+            MAX_ENTRY_BYTES / (1024 * 1024)
+        ));
+    }
+    None
+}
+
+/// What a rar error says, in this module's words — the same rule as `archive_says`
+/// for zip: keep the archive's own string, add only the sentence around it. The
+/// `{e:?}` shape (`Code@When (message)`) is the one the probe printed, so the
+/// words here are the words that were measured, not a guess at the Display impl.
+fn rar_says(e: &unrar::error::UnrarError) -> String {
+    use unrar::error::Code;
+    match e.code {
+        Code::MissingPassword | Code::BadPassword => {
+            "wants a password this build does not have".into()
+        }
+        Code::EOpen => format!("could not open it or a volume beside it ({e:?})"),
+        Code::BadData | Code::BadArchive => {
+            format!("the archive disagrees with itself ({e:?})")
+        }
+        Code::UnknownFormat => "is not an archive this reader recognises".into(),
+        _ => format!("the archive said: {e:?}"),
+    }
+}
+
+/// The same error at **listing** time: the usual shape is a `.part1.rar` lying on
+/// its own, and the honest sentence is "another volume is missing" rather than
+/// the generic open failure.
+fn rar_listing_says(e: &unrar::error::UnrarError) -> String {
+    use unrar::error::Code;
+    match e.code {
+        Code::EOpen => format!("another volume of this set is not beside it ({e:?})"),
+        _ => rar_says(e),
+    }
+}
+
+/// One rar container's index: headers only, per-entry sentences, and whole-archive
+/// sentences for whatever the library refused to open. A mid-listing error keeps
+/// the entries already read and stops with a named reason — a partial list with
+/// a sentence is closer to the truth than an empty one.
+fn rar_contents(mut c: Contents, path: &Path) -> Contents {
+    if let Err(e) = fs::File::open(path) {
+        // The zip path's own sentence for a file that is gone or locked: "the
+        // file is missing" is a different fact from "the archive is split", and
+        // only the second one belongs to the rar reader.
+        c.notes.push(format!("cannot open: {e}"));
+        return c;
+    }
+    let opened = match unrar::Archive::new(path).open_for_listing() {
+        Ok(o) => o,
+        Err(e) => {
+            c.notes.push(format!("unreadable rar: {}", rar_says(&e)));
+            return c;
+        }
+    };
+    for header in opened {
+        let h = match header {
+            Ok(h) => h,
+            Err(e) => {
+                c.notes
+                    .push(format!("the listing stops here: {}", rar_listing_says(&e)));
+                return c;
+            }
+        };
+        let name = rar_name(&h.filename);
+        let idx = Index {
+            size: h.unpacked_size,
+            // The library exposes the unpacked size only — measured on
+            // `FileHeader` — so packed stays 0, which is what the zip path
+            // already prints when the index does not say.
+            packed: 0,
+            dir: h.is_directory(),
+            encrypted: h.is_encrypted(),
+            unsupported: None,
+            stored: h.method == 0x30,
+            symlink: false,
+        };
+        let (media, mime) = if idx.dir {
+            ("dir", None)
+        } else {
+            match name_mime(&name) {
+                Some((m, mi)) => (m, Some(mi.to_string())),
+                None => ("other", None),
+            }
+        };
+        let problem = if idx.dir {
+            None
+        } else if h.is_split() {
+            Some(format!(
+                "\"{name}\" continues in another volume of this rar"
+            ))
+        } else {
+            rar_entry_problem(&name, &idx, media, escapes(&name))
+        };
+        c.push(Entry {
+            name,
+            bytes: idx.size,
+            packed: 0,
+            media,
+            mime,
+            problem,
+        });
+    }
+    if c.entries.is_empty() {
+        // A fake or truncated rar answers **zero entries and no error** — measured
+        // with `open_for_listing` on `Rar!\x1a\x07\x01\x00` garbage: the listing
+        // loop simply ends. An empty list and an unreadable archive must not read
+        // the same on screen (#94's rule), so a quiet zero gets a sentence.
+        c.notes
+            .push("the rar lists no entries — it may be truncated".into());
+    }
+    c
+}
+
+/// One rar entry, read **whole** into memory. The library has no partial read;
+/// this is the entire read shape, and the reason videos are refused where they
+/// are listed. The header's own size answers the ceiling before any unpacking
+/// starts, and the byte count answers again after, in case the header lied.
+fn read_rar_entry(path: &Path, name: &str, cap: u64) -> Result<EntryBytes, String> {
+    let open = unrar::Archive::new(path)
+        .open_for_processing()
+        .map_err(|e| named(name, rar_says(&e)))?;
+    let mut cur = Some(open);
+    while let Some(a) = cur.take() {
+        let step = match a.read_header() {
+            Ok(Some(o)) => {
+                if rar_name(&o.entry().filename) != name {
+                    o.skip()
+                } else {
+                    let h = o.entry();
+                    if h.is_directory() {
+                        return Err(named(name, "is a folder entry, which has no bytes"));
+                    }
+                    if h.is_encrypted() {
+                        return Err(named(
+                            name,
+                            "is password-protected, and this build holds no rar password",
+                        ));
+                    }
+                    if h.unpacked_size > cap {
+                        return Err(named(
+                            name,
+                            format!(
+                                "is {} B, over the {cap} B this app reads from an archive",
+                                h.unpacked_size
+                            ),
+                        ));
+                    }
+                    return match o.read() {
+                        Ok((bytes, _)) => {
+                            if bytes.len() as u64 > cap {
+                                Err(named(
+                                    name,
+                                    format!("holds more than the {cap} B this app reads"),
+                                ))
+                            } else {
+                                let mime = match goon_core::media::sniff_media(&bytes) {
+                                    goon_core::media::Sniffed::Image(m)
+                                    | goon_core::media::Sniffed::Video(m) => Some(m),
+                                    goon_core::media::Sniffed::Unknown => None,
+                                };
+                                Ok(EntryBytes { mime, bytes })
+                            }
+                        }
+                        Err(e) => Err(named(
+                            name,
+                            format!("the archive could not unpack it ({})", rar_says(&e)),
+                        )),
+                    };
+                }
+            }
+            Ok(None) => return Err(named(name, "the archive has no entry by that name")),
+            Err(e) => return Err(named(name, rar_says(&e))),
+        };
+        match step {
+            Ok(next) => cur = Some(next),
+            Err(e) => return Err(named(name, rar_says(&e))),
+        }
+    }
+    Err(named(name, "the archive has no entry by that name"))
 }
 
 /// The mime of an entry, decided by its **bytes**: read the head window and sniff
@@ -1228,15 +1491,27 @@ mod tests {
         fs::write(&r, b"Rar!\x1a\x07\x01\x00fake header bytes").unwrap();
         let c = contents(&r);
         assert_eq!(c.container, "rar");
-        assert!(!c.readable);
+        // A rar reader exists since the operator's 2026-12-21 ruling, so a fake
+        // rar is no longer answered "no reader" — it is answered with the
+        // archive's own refusal, and the panel can show a note instead of a shrug.
+        assert!(c.readable);
         assert!(c.entries.is_empty());
-        assert_eq!(
-            c.notes,
-            vec!["no rar reader in this build — the contents are not listed".to_string()]
+        assert!(
+            c.notes.iter().any(|n| n.contains("lists no entries")),
+            "notes were: {:?}",
+            c.notes
         );
+        // 7z is the one container still without a reader, and it keeps its old
+        // sentence exactly.
         let z7 = b.join("pack.7z");
         fs::write(&z7, b"7z\xbc\xaf\x27\x1c fake").unwrap();
-        assert_eq!(contents(&z7).container, "7z");
+        let c7 = contents(&z7);
+        assert_eq!(c7.container, "7z");
+        assert!(!c7.readable);
+        assert_eq!(
+            c7.notes,
+            vec!["no 7z reader in this build — the contents are not listed".to_string()]
+        );
         // A file that is not a container at all is a different sentence again.
         let txt = b.join("notes.txt");
         fs::write(&txt, b"prose").unwrap();
@@ -1264,6 +1539,334 @@ mod tests {
         );
         assert_eq!(contents(&b.join("art.cbr")).container, "rar");
         assert_eq!(contents(&b.join("art.cb7")).container, "7z");
+    }
+
+    // ---------- rar ----------
+    //
+    // Two fixture sources, and the split is deliberate. The four real `.rar`
+    // files under `tests/data/rar` (see `PROVENANCE.md` there) carry the RAR5
+    // half — RAR5 headers are BLAKE2sp-checked, and the UnRAR library is
+    // reader-only (its licence forbids re-creating the compressor), so nothing
+    // this repository can synthesise parses as RAR5. The hand-rolled builder
+    // below makes **old-generation** archives, whose headers carry the CRC16
+    // rule the vendored unrar 7.1 reader accepts — proven, not assumed, by
+    // `a_handrolled_old_generation_rar_lists_and_reads` actually listing and
+    // reading them.
+
+    fn rar_fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("data")
+            .join("rar")
+            .join(name)
+    }
+
+    /// An old-generation rar written by hand: `(name, flags, declared-size, data)`
+    /// per entry, all stored (method 0x30). The flags are the old header's own
+    /// bits — 0x10 marks a directory. `declared` overrides the header's unpacked
+    /// size the way `raw_zip_declared` does for zip, so a 100 MiB picture entry
+    /// gets tested without 100 MiB of bytes; the number a refusal prints is the
+    /// number the archive really declared (#49).
+    fn rar4_declared(entries: &[(&str, u16, u64, &[u8])]) -> Vec<u8> {
+        let block_crc = |b: &mut Vec<u8>| {
+            // The vendored reader's old-format CRC is CRC32 over the block with
+            // the two CRC bytes skipped (`arcread.cpp` `GetCRC15`), low 16 bits.
+            // Proven here, not assumed: with the whole-block rule the end block
+            // answers `BadData@Read (File header damaged)`, which is what the
+            // first version of this builder did.
+            let c = crc32(&b[2..]) & 0xffff;
+            b[0..2].copy_from_slice(&(c as u16).to_le_bytes());
+        };
+        let mut out: Vec<u8> = Vec::new();
+        out.extend_from_slice(b"Rar!\x1a\x07\x00");
+
+        let mut marker = vec![0u8; 7];
+        marker[2] = 0x76; // MHD_MARKER
+        marker[5] = 7;
+        block_crc(&mut marker);
+        out.extend_from_slice(&marker);
+
+        let mut arc = vec![0u8; 13];
+        arc[2] = 0x73; // MHD_MAIN
+        arc[5] = 13;
+        block_crc(&mut arc);
+        out.extend_from_slice(&arc);
+
+        for (name, flags, declared, data) in entries {
+            let nb = name.as_bytes();
+            let mut fh = vec![0u8; 32 + nb.len()];
+            fh[2] = 0x74; // MHD_FILE
+            fh[3] = (flags & 0xff) as u8;
+            fh[4] = (flags >> 8) as u8;
+            fh[5..7].copy_from_slice(&((32 + nb.len()) as u16).to_le_bytes());
+            fh[7..11].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            fh[11..15].copy_from_slice(&(*declared as u32).to_le_bytes());
+            fh[15] = 2; // host os: win
+            fh[16..20].copy_from_slice(&crc32(data).to_le_bytes());
+            fh[20..24].copy_from_slice(&12345u32.to_le_bytes()); // mtime
+            fh[24] = 29; // unpack version
+            fh[25] = 0x30; // method: store
+                           // A directory is the **window mask** in the flags field: bits 5-6
+                           // set to 0xe0 (`arcread.cpp:263` — `Dir=(Flags & LHD_WINDOWMASK)==
+                           // LHD_DIRECTORY`). Measured the hard way: neither the 0x10 attribute
+                           // rule (only under unpack version 20) nor a flags bit 0x8000 makes
+                           // the reader call an entry a directory; 0x10 in flags means
+                           // SPLIT_AFTER, and the attr rule never fires at unpack version 29.
+            if flags & 0x8000 != 0 {
+                fh[3] |= 0xe0;
+            }
+            fh[26..28].copy_from_slice(&(nb.len() as u16).to_le_bytes());
+            fh[28..32].copy_from_slice(&0x20u32.to_le_bytes());
+            fh[32..].copy_from_slice(nb);
+            block_crc(&mut fh);
+            out.extend_from_slice(&fh);
+            out.extend_from_slice(data);
+        }
+
+        let mut end = vec![0u8; 9];
+        end[2] = 0x7b; // MHD_ENDARC
+        end[5] = 9;
+        end[7] = 1; // volume number
+        block_crc(&mut end);
+        out.extend_from_slice(&end);
+        out
+    }
+
+    fn rar4(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let v: Vec<(&str, u16, u64, &[u8])> = entries
+            .iter()
+            .map(|(n, d)| (*n, 0u16, d.len() as u64, *d))
+            .collect();
+        rar4_declared(&v)
+    }
+
+    #[test]
+    fn a_handrolled_old_generation_rar_lists_and_reads() {
+        let b = scratch("rar4-hand");
+        let r = b.join("pack.rar");
+        fs::write(
+            &r,
+            rar4_declared(&[
+                ("p.png", 0, PNG_MAGIC.len() as u64, PNG_MAGIC),
+                // The name uses the backslash an old Windows rar writes; the
+                // listing must answer the `/` shape the zip path uses too.
+                ("dir\\page2.jpg", 0, PNG_MAGIC.len() as u64, PNG_MAGIC),
+                ("v.mkv", 0, MKV_MAGIC.len() as u64, MKV_MAGIC),
+                // The directory marker is the flags **window mask** (0xe0 in
+                // bits 5-6); the builder above spells it from a 0x8000 argument
+                // bit. The attribute 0x10 rule the reader also has only applies
+                // below unpack version 20 — measured, the entry first came back
+                // as `other` under both the attr rule and a plain flags bit.
+                ("folder/", 0x8000, 0, &[]),
+                // Declares 100 MiB and holds nothing: over the inline ceiling.
+                ("huge.png", 0, 100 * 1024 * 1024, &[]),
+            ]),
+        )
+        .unwrap();
+        let c = contents(&r);
+        assert_eq!(c.container, "rar");
+        assert!(c.readable);
+        assert!(c.notes.is_empty(), "notes: {:?}", c.notes);
+        assert_eq!(c.entries.len(), 5, "entries: {:?}", c.entries);
+        assert_eq!((c.pictures, c.videos, c.other, c.problems), (3, 1, 0, 2));
+        let page = c
+            .entries
+            .iter()
+            .find(|e| e.name == "dir/page2.jpg")
+            .expect("the backslash name came back slashed");
+        assert_eq!(
+            (page.media, page.bytes, page.packed),
+            ("picture", PNG_MAGIC.len() as u64, 0),
+            "the header's declared size, whatever it is: {page:?}"
+        );
+        assert!(page.problem.is_none());
+        let vid = c.entries.iter().find(|e| e.name == "v.mkv").unwrap();
+        let vp = vid.problem.as_deref().unwrap_or("");
+        assert!(vp.contains("cannot seek one"), "problem was: {vp}");
+        assert!(vp.contains("extract"), "problem was: {vp}");
+        let huge = c.entries.iter().find(|e| e.name == "huge.png").unwrap();
+        let hp = huge.problem.as_deref().unwrap_or("");
+        assert!(hp.contains("96 MiB"), "problem was: {hp}");
+        let dir = c.entries.iter().find(|e| e.name == "folder/").unwrap();
+        assert_eq!((dir.media, dir.problem.is_none()), ("dir", true));
+        // And the whole-entry read the listing promised: same bytes, in memory.
+        let got = read_entry(&r, "p.png", MAX_ENTRY_BYTES).unwrap();
+        assert_eq!(got.bytes, PNG_MAGIC);
+        assert_eq!(got.mime, Some("image/png"));
+        // A declared size is answered before any unpacking: the refusal names
+        // the ceiling, and the entry's bytes never get walked to find out.
+        let over = read_entry(&r, "huge.png", 1024).unwrap_err();
+        assert!(over.contains("over the 1024 B"), "refusal was: {over}");
+        assert!(read_entry(&r, "no-there.png", 1024)
+            .unwrap_err()
+            .contains("no entry by that name"));
+    }
+
+    #[test]
+    fn a_real_rar5_lists_and_reads_one_entry() {
+        // The four real fixtures carry what a hand-rolled file cannot: RAR5
+        // headers, a password entry, a Unicode name, and a split volume set.
+        let c = contents(&rar_fixture("comment.rar"));
+        assert!(c.notes.is_empty(), "notes: {:?}", c.notes);
+        assert_eq!(c.entries.len(), 1);
+        let e = &c.entries[0];
+        assert_eq!(
+            (e.name.as_str(), e.bytes, e.media),
+            (".gitignore", 18, "other")
+        );
+        let got = read_entry(&rar_fixture("comment.rar"), ".gitignore", MAX_ENTRY_BYTES).unwrap();
+        assert_eq!(got.bytes, b"target\nCargo.lock\n");
+        assert_eq!(got.mime, None, "plain text is no media mime");
+    }
+
+    #[test]
+    fn a_rar_entry_name_crosses_the_crate_whole() {
+        let c = contents(&rar_fixture("unicode-entry.rar"));
+        let e = &c.entries[0];
+        assert!(
+            e.name.contains('\u{2764}'),
+            "name lost the heart: {:?}",
+            e.name
+        );
+        let got = read_entry(&rar_fixture("unicode-entry.rar"), &e.name, MAX_ENTRY_BYTES).unwrap();
+        assert_eq!(got.bytes, b"foobar\n");
+    }
+
+    #[test]
+    fn a_password_rar_entry_is_named_at_listing_and_at_read() {
+        let c = contents(&rar_fixture("crypted.rar"));
+        assert_eq!(c.entries.len(), 1, "the encrypted entry is still listed");
+        assert_eq!(
+            c.entries[0].problem.as_deref(),
+            Some("\".gitignore\" is password-protected")
+        );
+        let e = read_entry(&rar_fixture("crypted.rar"), ".gitignore", MAX_ENTRY_BYTES).unwrap_err();
+        assert!(e.contains("password"), "read said: {e}");
+    }
+
+    #[test]
+    fn a_missing_rar_volume_answers_a_note_not_an_empty_list() {
+        let c = contents(&rar_fixture("archive.part1.rar"));
+        assert_eq!(c.container, "rar");
+        assert!(
+            c.readable,
+            "this build has a rar reader; the archive is what is short"
+        );
+        assert!(
+            !c.notes.is_empty(),
+            "a split archive must say so, not answer a quiet list"
+        );
+        // Whatever the library managed before it stopped, it stopped with a word.
+        assert!(
+            c.notes
+                .iter()
+                .any(|n| n.contains("volume") || n.contains("listing stops")),
+            "notes were: {:?}",
+            c.notes
+        );
+        // Measured shape of this fixture: the listing answers **part-1 entries**
+        // and stops at the first entry whose bytes are on the missing volume —
+        // a partial list with a named reason, not an empty one.
+        assert!(
+            c.entries.iter().any(|e| e.name == "build.rs"),
+            "part-1 entries should still be listed: {:?}",
+            c.entries
+        );
+        // And those part-1 entries are **compressed** (method 51): reading one
+        // is the only test here that runs the real unpacker rather than the
+        // stored path.
+        let got = read_entry(
+            &rar_fixture("archive.part1.rar"),
+            "build.rs",
+            MAX_ENTRY_BYTES,
+        )
+        .expect("a part-1 entry is readable from part 1 alone");
+        assert_eq!(got.bytes.len(), 2_396);
+        assert!(got.mime.is_none(), "rust source is no media mime");
+        // An entry that crosses the volume boundary answers the library's own
+        // named error — the read never pretends to have the bytes.
+        let over = read_entry(
+            &rar_fixture("archive.part1.rar"),
+            "vendor/unrar/archive.cpp",
+            MAX_ENTRY_BYTES,
+        )
+        .unwrap_err();
+        assert!(over.contains("volume"), "read said: {over}");
+    }
+
+    #[test]
+    fn no_rar_video_gets_a_window_or_a_mime_at_any_size() {
+        let b = scratch("rar4-video");
+        let r = b.join("v.rar");
+        fs::write(
+            &r,
+            rar4_declared(&[
+                ("v.mkv", 0, MKV_MAGIC.len() as u64, MKV_MAGIC),
+                // 4 GiB, the largest size the old header can declare: the refusal
+                // is the rar sentence, not a zip ceiling number.
+                ("big.mkv", 0, 4_294_967_295, &[]),
+            ]),
+        )
+        .unwrap();
+        let c = contents(&r);
+        for e in &c.entries {
+            let p = e.problem.as_deref().unwrap_or("");
+            assert!(p.contains("cannot seek one"), "{:?}: {:?}", e.name, p);
+        }
+        // The stream shapes all answer the refusal, so a grant pointed at a rar
+        // entry has no way to produce bytes: window says no, head sniff says no,
+        // and `archive_entry` mints no url for a nameless mime.
+        let w = read_window(&r, "v.mkv", 0, 4096).unwrap_err();
+        assert!(w.contains("does not stream windows"), "window said: {w}");
+        assert!(head_mime(&r, "v.mkv").is_none());
+        assert!(head_mime(&r, "big.mkv").is_none());
+    }
+
+    #[test]
+    fn a_whole_rar_entry_is_read_whole_and_the_cost_is_printed() {
+        // 32 MiB of incompressible body, stored: the whole-entry read is the
+        // only read shape the library has, so its cost is the number the
+        // ceilings should be set by — printed, not asserted (#52's rule).
+        let b = scratch("rar4-cost");
+        let body = lcg(32 * 1024 * 1024);
+        let r = b.join("big.rar");
+        fs::write(&r, rar4(&[("big.bin.bin", &body)])).unwrap();
+        let t = std::time::Instant::now();
+        let got = read_entry(&r, "big.bin.bin", MAX_ENTRY_BYTES).unwrap();
+        let ms = t.elapsed().as_millis();
+        println!(
+            "MEASURED rar whole-entry read of {} B stored: {ms} ms",
+            body.len()
+        );
+        assert_eq!(got.bytes.len(), body.len());
+        assert_eq!(got.bytes[0], body[0]);
+        assert_eq!(got.bytes[body.len() - 1], body[body.len() - 1]);
+        // The ceiling answers before the walk: same entry, smaller cap.
+        let e = read_entry(&r, "big.bin.bin", 1024).unwrap_err();
+        assert!(e.contains("over the 1024 B"), "refusal was: {e}");
+    }
+
+    #[test]
+    fn listing_and_reading_a_rar_write_no_file_anywhere() {
+        // Invariant 52 again, for the branch that links against a C library
+        // whose parent program is famous for writing files: the rar path in
+        // this module has no write call in it at all, and the census says so.
+        let b = scratch("rar4-nowrite");
+        let r = b.join("pack.rar");
+        fs::write(
+            &r,
+            rar4(&[("p.png", PNG_MAGIC), ("slip\\..\\evil.png", PNG_MAGIC)]),
+        )
+        .unwrap();
+        let before = census(&b);
+        let c = contents(&r);
+        assert_eq!(c.problems, 1, "the slip entry is named: {:?}", c.entries);
+        let got = read_entry(&r, "slip/../evil.png", MAX_ENTRY_BYTES).unwrap();
+        assert_eq!(got.bytes, PNG_MAGIC);
+        let real = contents(&rar_fixture("comment.rar"));
+        read_entry(&rar_fixture("comment.rar"), ".gitignore", MAX_ENTRY_BYTES).unwrap();
+        assert!(real.pictures + real.videos + real.other == 1);
+        assert_eq!(census(&b), before, "the rar reader wrote something");
     }
 
     #[test]

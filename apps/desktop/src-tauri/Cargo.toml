@@ -45,6 +45,9 @@ base64 = "0.22"
 # Same crate goon-core already uses for content dedup, so no new dependency enters.
 sha2 = "0.10"
 zip = { version = "4", default-features = false, features = ["deflate"] }
+# #94 rar half, operator ruling 2026-12-21: wraps the unRAR C source (MIT/Apache bindings,
+# UnRAR-licensed C; that licence forbids re-creating the compressor, and we only ever read).
+unrar = "0.5.8"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [

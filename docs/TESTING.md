@@ -3601,7 +3601,8 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         | `"page.png" is password-protected` | general-purpose bit 0 set; the entry is still listed as a picture and a read repeats the reason | `an_encrypted_entry_is_refused_by_name_not_by_empty_list` |
         | `"../escape.png" names a path outside the archive` | a traversal name, flagged on the listing | `a_zip_slip_entry_is_listed_flagged_and_never_written` |
         | `"empty.png" has no size in the archive's own index` | a streamed zip that recorded no size, where the read ceiling is the only number there is | `a_zero_sized_entry_is_named_and_the_read_cap_is_named` |
-        | `no rar reader in this build — the contents are not listed` | `.rar` / `.cbr`, `.7z` / `.cb7`: the container is named, the note says what is missing, no entry is invented. `container_of` maps the extension, and the comic-book spellings are the same containers under another name, so answering "not an archive" for a `.cbz` would be a lie | `a_rar_or_7z_says_what_it_is_instead_of_an_empty_list`, `a_cbz_is_a_zip_and_a_cb7_is_not` |
+        | `no 7z reader in this build — the contents are not listed` | `.7z` / `.cb7`: the container is named, the note says what is missing, no entry is invented. `container_of` maps the extension, and the comic-book spellings are the same containers under another name, so answering "not an archive" for a `.cbz` would be a lie | `a_rar_or_7z_says_what_it_is_instead_of_an_empty_list`, `a_cbz_is_a_zip_and_a_cb7_is_not` |
+        | `the rar lists no entries — it may be truncated` | a fake or truncated `.rar`: `open_for_listing` on header garbage answers **zero entries and no error** (measured with the crate before the sentence was written), and an empty list must not read the same as an answer | `a_rar_or_7z_says_what_it_is_instead_of_an_empty_list` |
         | `unreadable zip: …` / `cannot open: …` / `this file is not an archive format this app knows` | an index that will not parse, an archive deleted after the item was added, and a file that is no container at all — three different facts, three sentences | `an_unreadable_index_and_a_missing_file_both_say_so` |
         | `"link.png" is a symlink entry — never followed` | a symlink entry in the index: listed, named, and never followed | **no test** — no archive with a symlink entry was built here (see below) |
         | an entry called `lies.jpg` reads back as `image/png` | a name is a claim and the bytes decide (#46). The listing's mime is labelled as the name's claim; `read_entry` and `head_mime` re-sniff magic | `a_picture_is_named_by_its_bytes_not_its_name` |
@@ -3651,6 +3652,52 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         exceeds the addressing wall) is pinned with `const _: () = assert!(…)`, the form
         `media::the_addressing_wall_is_behind_every_ceiling_we_set` already uses: a guard the compiler
         answers cannot be skipped by a test that never ran.
+
+        **The rar half** (operator ruling 2026-12-21: a rar should be readable, so `unrar` 0.5.8 was
+        added; the reader is read-only and the licence forbids re-creating the compressor, which this
+        module never does). The library is a different shape from `zip`, and every difference below was
+        measured against the crate before the branch was written:
+
+        | the measured fact | what it does to the branch | test |
+        | --- | --- | --- |
+        | **there is no partial read** — one call returns one whole entry | a rar picture is read whole inside the inline ceiling; a rar **video is refused at the listing** with `… cannot seek one; extract the archive to play it`, at any size, because every seek would cost the whole entry. No stream grant is ever minted for a rar video, and `read_window` answers `does not stream windows out of a rar entry` rather than unpacking a body to serve a range | `no_rar_video_gets_a_window_or_a_mime_at_any_size` (a 4 GiB declared entry gets the same sentence as a 17-byte one) |
+        | the header exposes its **unpacked size** and no packed size | `packed` stays 0, which is what the zip path already prints when the index does not say; the ceiling is answered from the declared size **before** any unpacking starts, and the byte count answers again after, in case the header lied | `a_handrolled_old_generation_rar_lists_and_reads` refuses a declared-100 MiB entry with `over the 1024 B` while the file holds nothing |
+        | listing reads **headers only**, and a mid-listing error is an item of its own | a split archive keeps the part-1 entries it managed and stops with `another volume of this set is not beside it`; an entry that crosses the boundary is named by `… continues in another volume of this rar` | `a_missing_rar_volume_answers_a_note_not_an_empty_list` |
+        | a truncated rar answers **zero entries and no error** | the quiet zero gets the `lists no entries — it may be truncated` sentence, so an empty list and an unreadable archive stay different facts | `a_rar_or_7z_says_what_it_is_instead_of_an_empty_list` |
+        | an encrypted entry is listed, and reading it answers `MissingPassword` | the refusal is on the listing (`"…" is password-protected`) and repeated at the read, since this build holds no rar password | `a_password_rar_entry_is_named_at_listing_and_at_read` |
+
+        The cost of the only read shape there is, is printed rather than asserted, same rule as the zip
+        numbers: `a_whole_rar_entry_is_read_whole_and_the_cost_is_printed` reads a **32 MiB** stored entry
+        and printed **27 ms** on this box (debug test binary, one run). That is a whole entry in one
+        allocation, so it prices the 96 MiB inline ceiling at roughly the same multiple — about 80 ms for
+        a body at the cap — which is why the picture ceiling could stay `media::MAX_MEDIA_BYTES` unchanged
+        rather than needing a rar-specific number.
+
+        **Fixtures, and why half of them are vendored.** RAR5 headers are checked with BLAKE2sp and the
+        library is read-only, so nothing this repository can synthesise parses as RAR5; the four real
+        archives under `apps\desktop\src-tauri\tests\data\rar` (from the `unrar` crate's own published
+        `data/`, byte-for-byte, provenance and licence in `PROVENANCE.md` beside them) carry the RAR5
+        listing, a Unicode name, a password entry and a missing second volume. Everything else is a
+        hand-rolled **old-generation** archive, which the vendored reader does accept — proven by
+        `a_handrolled_old_generation_rar_lists_and_reads` listing *and* reading one, not assumed. Building
+        those by hand cost three findings, each recorded where the code reads it:
+
+        | finding | the rule |
+        | --- | --- |
+        | the old-format block CRC is `CRC32` over the block **with the two CRC bytes skipped**, low 16 bits (`rawread.cpp` `GetCRC15`) | with a whole-block rule the entries still list and only the end block answers `BadData@Read (File header damaged)` — which is what the first version of the test builder did |
+        | a directory is the **window mask** in the entry's flags (`(Flags & 0x00e0) == 0x00e0`, `arcread.cpp:263`) | neither the 0x10 attribute (which only counts below unpack version 20) nor a flags bit makes the reader call an entry a directory; the first two attempts came back as `other` |
+        | `cargo check` **never links**, so a dependency whose C objects need a library the bindings do not name passes every check until something links | `unrar_sys` emits no directive for `advapi32`, and a build of the app failed with 13 unresolved externals (`CryptAcquireContextW` and friends). `#[link(name = "advapi32")] extern "C" {}` at the top of `archive.rs` names it; the finding is in the comment there and the probe is this row |
+
+        | gate | result |
+        | --- | --- |
+        | `cargo test -p goonflow-desktop --lib archive::` | exit `0` — **30 passed, 0 failed**, 195 filtered out, the 8 new ones being the rar rows above plus the rewritten container-sentence test (`%TEMP%\goon-dev\rartest8.log`) |
+        | `tools\run-test.ps1 -tag m94e` (`cargo test --workspace`) | exit `0` — **414 passed, 0 failed, 15 ignored** over 7 suites (`tools\cargo-test-m94e.log`), against the 406 baseline before the branch, so **+8 tests** |
+        | `cargo build -p goonflow-desktop` | exit `0`, `Finished` — this is the check that caught the `advapi32` finding, which `cargo check` could not see. The only linker output is the pre-existing openssl PDB noise |
+        | `tools\run-clippy.ps1 -tag c94e` | exit `0` — **4 warnings, the same four already on `main`** (`companion.rs:58`, `video.rs:463`, `videothumb.rs:231`/`245`). Nothing new from the rar branch |
+        | `npx svelte-check` | **0 errors, 0 warnings** — the webview is untouched: `archive_entry` routes a rar video to the listing's sentence, so no grant is minted there, and the picture path is the same inline-bytes shape zip already used |
+        | `node tools\char-audit.js` | **CLEAN, 147 files** — the fixtures are binary, and the audit answers for `PROVENANCE.md` on its own too: **CLEAN, 1 file** |
+        | the new rar checks, **shown able to fail** — not injections, the failures this branch really produced while the fixture builder was being written | `a_handrolled_old_generation_rar_lists_and_reads` failed with `notes: ["the listing stops here: the archive disagrees with itself (BadData@Read (File header damaged))"]` until the block-CRC rule was fixed (`%TEMP%\goon-dev\rartest1.log`); the same test failed with `left: (3, 1, 1, 3)` while the directory entry was being spelled wrong (`rartest3.log`, `rartest4.log`); and it failed on `left: ("picture", 16, 0)` against a hand-written `17` (`rartest5.log`) — the third one is the shape of every size claim here, the archive's declared number, not the one a test remembered |
+
 
         **The gap that comes with the window, written down.** A whole-entry read checks the index's CRC;
         a positioned window does not, because checking it would mean re-reading the whole entry on every
@@ -3715,10 +3762,17 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         **Not measured, and said rather than assumed.** *The panel was never opened in a window.*
         `archive_contents` and `archive_entry` are measured at the command and at the stream route; what
         the section looks like on screen is not, because there is no display here and no run of the app's
-        own window. *RAR and 7z stay unread*: this build has no reader for either, and which decoder to
-        adopt is an operator ruling (`unrar` wraps the unRAR C source; `unrar-rs` has a non-standard
-        licence and a 2026-08 creation date; `rar-codec` is Apache-2.0 from 2026-10 with 4 008 downloads;
-        `sevenz-rust` covers 7z), not something this increment decided. *A container whose extension
+        own window. *7z stays unread*: this build still has no reader for it, and adopting
+        `sevenz-rust` is a separate ruling. *The rar measurements are all on small, known archives*: the
+        vendored fixtures are the crate's own few-kilobyte files and the hand-rolled ones are stored
+        entries this repository wrote — **no archive from a real library was read here**, so nothing has
+        measured a 2 GB multi-volume RAR5 set from a download, or a rar whose **headers** are encrypted
+        (the library refuses the whole archive at open, and the sentence it gets has only been run
+        against `MissingPassword` and `EOpen`). *A rar with every volume present* is not measured either:
+        the fixture set is part 1 alone, so the listing's stop-with-a-note is proven and the full list is
+        not. *RAR videos were never tried*: they are refused at the listing, so no run ever asked the
+        library whether a seekable read was possible — the refusal follows from the library's shape (no
+        partial read), it is not a measurement of what a player would do. *A container whose extension
         disagrees with its bytes* is not exercised: `container_of` answers from the extension, so a zip
         renamed `.rar` is refused as a rar rather than tried as a zip, and nothing here measures which
         answer a person would rather have. *The symlink entry* is a sentence in the code with no archive

@@ -417,8 +417,10 @@ proxy if you set one).
   a still is decoded in memory, a clip plays from the app's own local stream, and pressing the
   entry again closes it. An entry this build cannot read is still listed and says why in one line
   (password-protected, a packer with no decoder here, a name that points outside the archive,
-  bigger than it will stream). `.rar` and `.7z` have no reader in this build and say that
-  instead of an empty list. **Extract zip…** stays the way to make a game launchable; this
+  bigger than it will stream). A `.rar` lists its entries and opens a picture out of it; a video
+  inside one answers *extract it to play it*, because a rar is read whole and cannot be seeked.
+  `.7z` has no reader in this build and says that instead of an empty list.
+  **Extract zip…** stays the way to make a game launchable; this
   section writes no file anywhere.
 - **Query** (sidebar, both views): one box, one grammar. A bare word is one tag
   (`renpy`); `tag:"…"` is an exact name with its namespace; a quoted phrase

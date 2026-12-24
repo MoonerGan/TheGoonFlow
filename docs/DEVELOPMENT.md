@@ -1761,7 +1761,12 @@ tools/
     a path outside the archive, no size in the index, bigger than the size this app will walk per
     seek. Those ceilings are measured, not assumed: a stored entry's window is a positioned read
     and a deflated entry's window is a walk from the start of its stream, so the two are not allowed
-    the same size. `docs/TESTING.md` item 70 carries the measurements and the numbers they set.
+    the same size. **The shape belongs to the container, not to the rule**: a zip entry can be
+    windowed and a rar entry cannot be read partially at all, so a rar video is refused where it is
+    listed rather than streamed at a ceiling, and a rar picture is read whole inside the inline
+    ceiling. Both still mean the module writes nothing: the rar branch has no write call in it either,
+    and a census over a folder holding a rar stays unchanged after listing and reading.
+    `docs/TESTING.md` item 70 carries the measurements and the numbers they set.
 ## 5. Testing
 
 ```powershell
