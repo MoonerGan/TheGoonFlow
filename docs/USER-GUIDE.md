@@ -40,7 +40,7 @@ has to use that machine's `%LOCALAPPDATA%\dev.goonflow.desktop`, and it **says s
 one line on the screen you are on — creating a vault, reconnecting one, or the lock
 screen — the same line in the top bar, and the folder named under
 *Settings → Where the app writes*. Nothing of yours is stored as readable art in either
-place, and **Scrub now** clears the browser's browsing data wherever it ended up.
+place, and **Scrub now** clears the browsing data of whichever profile the app is using.
 
 ## 2. Lock, unlock, and the nuke
 
@@ -86,10 +86,10 @@ place, and **Scrub now** clears the browser's browsing data wherever it ended up
   at a moved/deleted folder and you just want the app working again.
 - **Scrubber** (Settings tab): the vault is encrypted, but *outside* it there are traces.
   **Scrub now** clears two things: the app's web session (its own browsing data, in `app-data`
-  beside the exe - note
-  that every picture the app downloads is fetched in Rust, never through that web view,
-  so fetched art is not what sits there) and **Windows Explorer's thumbnail caches**,
-  which *do* hold previews of game and video files on any drive. Files Explorer is
+  beside the exe — or in that machine's folder, if the app's own folder was refused; *Settings →
+  Where the app writes* names which. Every picture the app downloads is fetched in Rust, never
+  through that web view, so fetched art is not what sits there) and **Windows Explorer's thumbnail
+  caches**, which *do* hold previews of game and video files on any drive. Files Explorer is
   actively holding are reported, not forced. Tick *scrub on every lock* and the same
   cleanup runs whenever you Lock or hit the panic key - so "locked" really means cleared.
   Sweep of Jump Lists, Recent and Prefetch is designed but **not built**.
