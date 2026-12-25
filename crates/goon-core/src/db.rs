@@ -273,6 +273,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if v < 15 {
         migrate_v15(conn)?;
     }
+    if v < 16 {
+        migrate_v16(conn)?;
+    }
     Ok(())
 }
 
@@ -555,6 +558,73 @@ fn fact_key_trigger_ddls() -> Vec<String> {
     .collect()
 }
 
+/// #109: the `SET` clause that fills the kept tag count from the one definition
+/// ([`crate::query::tag_count_key`]), and the triggers below that run it.
+///
+/// Kept apart from [`fact_key_set_clause`] because it watches a **different table**:
+/// `item_tags`, not `media` / `sources`. Folding the count into that clause would make every
+/// thumbnail write and every source row pay for a tag count it has nothing to do with, and
+/// the fact triggers' watched lists would have to name `item_tags`, which they cannot —
+/// `AFTER UPDATE OF … ON media` has no `item_tags` column in it.
+fn tag_count_set_clause() -> String {
+    format!("fact_tags = {}", crate::query::tag_count_key())
+}
+
+/// One pass over the vault, refilling the kept count from the links that exist. It runs
+/// while no trigger exists, so a migration is one statement rather than one firing per link
+/// — the ordering [`recompute_fact_keys`] uses for the same reason.
+fn recompute_tag_counts(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(&format!("UPDATE items SET {}", tag_count_set_clause()), [])
+        .map(|_| ())
+}
+
+/// The three `fact_tags_item_tags_*` triggers as DDL, built from
+/// [`tag_count_set_clause`] so a body cannot hold an older definition than the column.
+///
+/// Three triggers on one table cover every count in the vault: `item_tags` is the only
+/// writer of a tag link — the app's *Tag* editor, an ingest that arrives with tags, a
+/// duplicate merge and a tag delete all go through this table, and a tag delete reaches it as
+/// an `ON DELETE CASCADE` (`PRAGMA foreign_keys = ON`, `crates/vault/src/lib.rs`).
+///
+/// The update trigger watches `item_id` only. That is not an oversight: a count is *how many*
+/// links an item has, so moving a link to another item changes two counts and renaming or
+/// merging a tag (an update of `tag_id`) changes none. Watching `tag_id` as well would make
+/// every merge pay two recomputes to find out nothing moved.
+///
+/// Public so the scale probe can take the triggers **down**, time a tag import without them,
+/// and put back exactly the strings that ship — a paraphrase in a probe measures a schema the
+/// app does not have, which is the reason [`fact_index_ddls`] is public too.
+pub fn tag_count_trigger_ddls() -> Vec<String> {
+    let set_clause = tag_count_set_clause();
+    let recompute = |item: &str| format!("UPDATE items SET {set_clause} WHERE items.id = {item};");
+    // The giver's count only moves when the link really changed hands; a same-item update is
+    // one recompute, not two (the fact triggers read the same rule).
+    let recompute_giver = format!(
+        "UPDATE items SET {set_clause} WHERE items.id = OLD.item_id AND \
+         OLD.item_id <> NEW.item_id;"
+    );
+    [
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_tags_item_tags_ai AFTER INSERT ON item_tags \
+             BEGIN {} END",
+            recompute("NEW.item_id")
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_tags_item_tags_au AFTER UPDATE OF item_id \
+             ON item_tags BEGIN {mine} {giver} END",
+            mine = recompute("NEW.item_id"),
+            giver = recompute_giver
+        ),
+        format!(
+            "CREATE TRIGGER IF NOT EXISTS fact_tags_item_tags_ad AFTER DELETE ON item_tags \
+             BEGIN {} END",
+            recompute("OLD.item_id")
+        ),
+    ]
+    .into_iter()
+    .collect()
+}
+
 /// #107: `sort:source` stopped ordering by site slug and started ordering by the item's first
 /// non-empty source URL. The definition lives in one place (`crate::query::source_key`), but two
 /// things in the vault were built from the old words and only a step can change them:
@@ -602,6 +672,54 @@ fn migrate_v15(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// #109: `sort:tags` — how many tags an item carries — kept as a column, so the order reads
+/// a column instead of counting the links of every row it walks (#97's rule, applied to a
+/// fact nobody had kept before). Three steps, in the order that makes them cheap:
+///
+/// | step | why in this order |
+/// | --- | --- |
+/// | `items.fact_tags INTEGER NOT NULL DEFAULT 0` | `NOT NULL` is the card's rule in one word: `COUNT` answers `0` for an item carrying nothing, and `0` is a measurement, so a thin item sorts to the top of `sort:tags:asc` rather than hiding in the group nobody measured. The `DEFAULT` is what gives an item that exists before its first tag an answer |
+/// | one recompute pass, **before** the triggers exist | every row in one statement instead of a trigger firing per link — the ordering [`recompute_fact_keys`] uses |
+/// | the three `fact_tags_item_tags_*` triggers, then the two indexes | the triggers keep the column from here on; the indexes go up over values that are already right, so they are built once |
+///
+/// The count has **one** definition ([`crate::query::tag_count_key`]) and a trigger body *is*
+/// that text, so the number an order reads and the number `has:tags` and the tag rail count
+/// cannot come apart — the same construction #97 and #107 used for the fact keys, and pinned
+/// the same way (`the_tag_count_triggers_hold_the_one_definition`).
+///
+/// What it costs is measured, not assumed: one indexed count of one item's own links per link
+/// written, so a 10-tag item costs 10 counts (1 + 2 + … + 10 index steps, not 10 table scans —
+/// `item_tags`' own `PRIMARY KEY (item_id, tag_id)` is what the count walks). The numbers at
+/// 100 k items are in `docs/TESTING.md` and come from `filter_scale_probe`'s
+/// `GOON_SCALE_TAG_SORT_ONLY` section.
+///
+/// Idempotent, like every other step: the `ALTER` is guarded on `pragma_table_info`, the
+/// recompute is a full re-derive, and the triggers and indexes are `IF NOT EXISTS`.
+fn migrate_v16(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_column(conn, "items", "fact_tags") {
+        conn.execute_batch(
+            "BEGIN;
+            ALTER TABLE items ADD COLUMN fact_tags INTEGER NOT NULL DEFAULT 0;
+            COMMIT;",
+        )?;
+    }
+    recompute_tag_counts(conn)?;
+    for ddl in tag_count_trigger_ddls() {
+        conn.execute(&ddl, [])?;
+    }
+    // One transaction, like v13: the DDL and the version stamp are all-or-nothing work, and
+    // three write-lock round-trips on a vault being opened right now is the same mistake twice.
+    let body = fact_index_ddls_for(&[SortField::Tags])
+        .iter()
+        .map(|(_, ddl)| format!("{ddl};"))
+        .collect::<Vec<String>>()
+        .join("\n");
+    conn.execute_batch(&format!(
+        "BEGIN;\n{body}\nUPDATE meta SET value = '16' WHERE key = 'schema_version';\nCOMMIT;"
+    ))?;
+    Ok(())
+}
+
 /// #97, second half (the operator's ruling of 2026-12-23: **the indexes get built**): an
 /// index for every typed order over a stored fact key, so a fact order is an index scan
 /// that stops at the page size instead of a `USE TEMP B-TREE FOR ORDER BY` over the whole
@@ -632,6 +750,10 @@ fn migrate_v15(conn: &Connection) -> rusqlite::Result<()> {
 /// unchanged (209 → 213 ms), because the planner drives from the tag postings and sorts
 /// what it finds; that half of "search should be faster" is not an index on the sort key.
 ///
+/// The four keys this step indexes are frozen in [`FACT_SORT_KEYS_V13`] instead of read from
+/// [`FACT_SORT_KEYS`]: #109 added a fifth (`fact_tags`), and that column does not exist until
+/// v16, so a vault coming up through this step cannot be asked to index it.
+///
 /// The indexes are derived state like the columns they cover (invariant 47): nothing here
 /// changes which rows an order answers, and a test asserts the same rows in the same order
 /// with them dropped.
@@ -640,7 +762,7 @@ fn migrate_v13(conn: &Connection) -> rusqlite::Result<()> {
     // round-trips on a vault that is being opened right now, and the DDL is all-or-nothing
     // work anyway. `IF NOT EXISTS` is in the DDL, so a half-finished run that reached this
     // step before the version was written comes back through it and costs nothing.
-    let ddls = fact_index_ddls();
+    let ddls = fact_index_ddls_for(&FACT_SORT_KEYS_V13);
     let body = ddls
         .iter()
         .map(|(_, ddl)| format!("{ddl};"))
@@ -1773,11 +1895,26 @@ pub fn fact_index_ddl(field: SortField, dir: Dir, scope: Option<Scope>) -> (Stri
     (name, ddl)
 }
 
-/// The sortable fact keys — the four `sort:` fields whose key is a stored fact column
-/// rather than a column that was always there. An index for any other field is either
-/// already there (`items_updated_idx` for the grid's order) or pointless (a `NOT NULL`
-/// column needs no unmeasured-last term to index).
-const FACT_SORT_KEYS: [SortField; 4] = [
+/// The sortable fact keys — the five `sort:` fields whose key is a stored fact column rather
+/// than a column that was always there (#109 adds the tag count). An index for any other
+/// field is either already there (`items_updated_idx` for the grid's order) or pointless (a
+/// `NOT NULL` column needs no unmeasured-last term to index).
+const FACT_SORT_KEYS: [SortField; 5] = [
+    SortField::Size,
+    SortField::Length,
+    SortField::Width,
+    SortField::Source,
+    SortField::Tags,
+];
+
+/// The four keys v13 (#97) built indexes for, **frozen**. This is not the same list as
+/// [`FACT_SORT_KEYS`] and cannot become it: a vault coming up from v12 runs v13 before v16
+/// has added `items.fact_tags`, and `CREATE INDEX … ON items (fact_tags …)` answers
+/// `no such column: fact_tags`. So each step builds the indexes for the columns it owns —
+/// v13 its frozen four, v16 the two for the key it adds — and the pair is what a vault ends
+/// up holding. `a_vault_that_predates_the_tag_count_ends_up_fully_indexed` is the check that
+/// the split leaves nothing unindexed.
+const FACT_SORT_KEYS_V13: [SortField; 4] = [
     SortField::Size,
     SortField::Length,
     SortField::Width,
@@ -1791,7 +1928,15 @@ const FACT_SORT_KEYS: [SortField; 4] = [
 /// rather than a paraphrase of them — the same reason `planned_where` and `page_statement`
 /// are public.
 pub fn fact_index_ddls() -> Vec<(String, String)> {
-    FACT_SORT_KEYS
+    fact_index_ddls_for(&FACT_SORT_KEYS)
+}
+
+/// The same two-directions-each list for a caller-chosen set of keys: [`FACT_SORT_KEYS_V13`]
+/// for the step that predates the tag count, and the one new key for the step that adds it.
+/// Public for the same reason as [`fact_index_ddls`], so the probe can build and drop the
+/// tags pair on its own without touching the four that are already there.
+pub fn fact_index_ddls_for(fields: &[SortField]) -> Vec<(String, String)> {
+    fields
         .iter()
         .flat_map(|field| {
             [
@@ -7523,6 +7668,10 @@ mod tests {
             ("fact_duration_ms", crate::query::fact_key("duration_ms")),
             ("fact_width", crate::query::fact_key("width")),
             ("fact_source", crate::query::source_key()),
+            // #109: the tag count is a kept key on the same terms — the trigger stores the
+            // one definition, so this row-by-row walk over a fixture written through the
+            // ordinary helpers is what says the two never come apart.
+            ("fact_tags", crate::query::tag_count_key()),
         ];
         for (col, expr) in defs {
             let mismatch: i64 = conn
@@ -7556,6 +7705,38 @@ mod tests {
             )
             .unwrap();
         assert!(sited > 0, "no fixture row has a source URL");
+        // #109: the count is never NULL, and the fixture has both ends of it — some rows
+        // carry tags, some carry none. An identity that held because every row answered 0
+        // would be worth nothing, so both halves are said out loud.
+        let null_tags: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM items WHERE fact_tags IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            null_tags, 0,
+            "an item with no tags has a counted answer of zero, not a missing one"
+        );
+        let tagged: i64 = conn
+            .query_row("SELECT count(*) FROM items WHERE fact_tags > 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            tagged > 0,
+            "no fixture row carries a tag, so the count identity above is vacuous"
+        );
+        let untagged: i64 = conn
+            .query_row("SELECT count(*) FROM items WHERE fact_tags = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            untagged > 0,
+            "every fixture row carries a tag, so a counted zero goes untested here"
+        );
     }
 
     /// The columns follow **every** fact write, and only those: a stored row added,
@@ -7823,7 +8004,7 @@ mod tests {
         );
 
         init_schema(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 15);
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
         assert_eq!(
             conn.query_row::<String, _, _>(
                 "SELECT fact_source FROM items WHERE id = 'stale'",
@@ -8256,8 +8437,9 @@ mod tests {
     }
 
     /// #97's ruling, read back out of the schema rather than from the builder that made it:
-    /// eight indexes, both directions of each of the four sortable fact keys, and each one
-    /// holds the order's own term list. A migration that skipped a direction, or a term
+    /// ten indexes, both directions of each of the five sortable fact keys (#109 added the
+    /// tag count to #97's four), and each one holds the order's own term list. A migration
+    /// that skipped a direction, or a term
     /// list that drifted from `Sort::order_clause`, fails here — and the direction is the
     /// one that matters, because the wrong-direction index is slower than no index at all
     /// (`SCAN items USING INDEX …` plus `USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY`,
@@ -8267,7 +8449,11 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
         let shipped = fact_index_ddls();
-        assert_eq!(shipped.len(), 8, "four sortable facts, two directions each");
+        assert_eq!(
+            shipped.len(),
+            10,
+            "five sortable facts, two directions each"
+        );
         let names: Vec<&str> = shipped.iter().map(|(n, _)| n.as_str()).collect();
         for field in FACT_SORT_KEYS {
             for dir in [Dir::Asc, Dir::Desc] {
@@ -8336,6 +8522,546 @@ mod tests {
                 "{text} still sorts the match set: {lines:?}"
             );
         }
+    }
+
+    /// A library with a spread of tag counts: item `g{i:05}` carries `i % 25` links from a
+    /// pool of 250 tags, so one row in 25 answers **0**, the order has 25 distinct keys to
+    /// walk, and nothing is tied except inside a count. The links arrive as raw inserts
+    /// because these three tests are about what the planner and the pager see; the writers
+    /// have their own test below.
+    fn tagged_library(n: i64) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            for t in 1..=250 {
+                tx.execute(
+                    "INSERT INTO tags (name, type_id, site, ns, fold) VALUES (?1, 3, 'fixture', ?2, ?3)",
+                    params![format!("t{t}"), format!("t{t}"), format!("t{t}")],
+                )
+                .unwrap();
+            }
+            let mut item = tx
+                .prepare(
+                    "INSERT INTO items (id,kind,title,created_at,updated_at) \
+                     VALUES (?1,'gallery',?1,'1760000000','1760000000')",
+                )
+                .unwrap();
+            let mut link = tx
+                .prepare("INSERT INTO item_tags (item_id, tag_id) VALUES (?1, ?2)")
+                .unwrap();
+            for i in 0..n {
+                let id = format!("g{i:05}");
+                item.execute(params![&id]).unwrap();
+                for t in 1..=(i % 25) {
+                    link.execute(params![&id, t]).unwrap();
+                }
+            }
+        }
+        tx.commit().unwrap();
+        conn
+    }
+
+    /// Every item's count **as the links answer it right now**, keyed by id. A `BTreeMap`
+    /// because iterating it is id order, which is also the tie-break the order has to use
+    /// inside a block of ties — so the expected page is what the map reads, not a second
+    /// guess at it.
+    fn live_tag_counts(conn: &Connection) -> BTreeMap<String, i64> {
+        let mut rows = conn
+            .prepare(
+                "SELECT id, (SELECT COUNT(*) FROM item_tags AS it WHERE it.item_id = items.id) \
+                 FROM items WHERE kind <> 'game'",
+            )
+            .unwrap();
+        let counts: BTreeMap<String, i64> = rows
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap()
+            .flatten()
+            .collect();
+        counts
+    }
+
+    /// The kept count next to the links, over the whole vault: the number of rows whose
+    /// `fact_tags` is not what `COUNT` answers for them. Zero is the only answer that means
+    /// the triggers are doing their job.
+    fn tag_count_mismatches(conn: &Connection) -> i64 {
+        conn.query_row(
+            &format!(
+                "SELECT count(*) FROM items WHERE fact_tags <> {}",
+                crate::query::tag_count_key()
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn kept_tag_count(conn: &Connection, id: &str) -> i64 {
+        conn.query_row(
+            "SELECT fact_tags FROM items WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// #109's pair for #97's plan check above: the tag order names its own index in **both**
+    /// directions and has no sort step. A fixture whose counts were all 0 could pass this and
+    /// mean nothing, which is why it runs on [`tagged_library`].
+    #[test]
+    fn a_tag_count_order_reads_its_index_and_sorts_nothing() {
+        let conn = tagged_library(600);
+        for (text, dir) in [("sort:tags", Dir::Desc), ("sort:tags:asc", Dir::Asc)] {
+            let plan = query::parse(text, Scope::Media)
+                .unwrap_or_else(|e| panic!("{text:?} must parse: {}", e.message))
+                .plan();
+            let (sql, params) = page_statement(Scope::Media, &plan, None, 50);
+            let lines = explain_plan(&conn, &sql, &params);
+            let index = fact_index_ddl(SortField::Tags, dir, None).0;
+            assert!(
+                lines.iter().any(|l| l.contains(&index)),
+                "{text}: the plan never names {index}: {lines:?}"
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains("TEMP B-TREE")),
+                "{text} still sorts the match set: {lines:?}"
+            );
+        }
+    }
+
+    /// The card's claim in one test: `sort:tags:asc` puts the **untagged** items first,
+    /// because 0 is a counted answer and not a missing one, and the page order is monotone in
+    /// the live counts either way. A block of hundreds of tied 0s is also where a broken
+    /// cursor shows up, so the walk is checked at three page sizes.
+    #[test]
+    fn the_thin_end_of_the_library_comes_first() {
+        let conn = tagged_library(600);
+        let live = live_tag_counts(&conn);
+        let thin: Vec<String> = live
+            .iter()
+            .filter(|(_, count)| **count == 0)
+            .map(|(id, _)| id.clone())
+            .collect();
+        assert!(
+            thin.len() >= 20 && thin.len() * 4 < live.len(),
+            "the fixture needs a thin end that is neither empty nor most of the library: \
+             {} of {} rows at 0",
+            thin.len(),
+            live.len()
+        );
+
+        let asc = query::parse("sort:tags:asc", Scope::Media).unwrap().plan();
+        let ids = search_item_ids(&conn, Scope::Media, &asc).unwrap();
+        assert_eq!(
+            ids.len(),
+            live.len(),
+            "the count order lost or gained rows: {} against {}",
+            ids.len(),
+            live.len()
+        );
+        let mut prev = -1_i64;
+        for id in &ids {
+            let count = *live
+                .get(id)
+                .unwrap_or_else(|| panic!("{id} is not in the library"));
+            assert!(
+                count >= prev,
+                "{id} breaks the ascending order after a row of {prev}"
+            );
+            prev = count;
+        }
+        assert_eq!(
+            &ids[..thin.len()],
+            &thin,
+            "the untagged items are not the first block of `sort:tags:asc`"
+        );
+        for limit in [13_i64, 25, 50] {
+            assert_eq!(walk(&conn, &asc, limit), ids, "pages of {limit}");
+        }
+
+        // The bare spelling is biggest-first, so the thin end is what a person has to ask
+        // for by name — the card's sentence, measured.
+        let desc = query::parse("sort:tags", Scope::Media).unwrap().plan();
+        let fat = search_item_ids(&conn, Scope::Media, &desc).unwrap();
+        let mut prev = i64::MAX;
+        for id in &fat {
+            let count = *live.get(id).unwrap();
+            assert!(
+                count <= prev,
+                "{id} breaks the descending order after a row of {prev}"
+            );
+            prev = count;
+        }
+        assert_eq!(
+            fat.last().and_then(|id| live.get(id)).copied(),
+            Some(0),
+            "`sort:tags` does not end at the thin end, so `:asc` is the spelling that finds it"
+        );
+    }
+
+    /// Every way a tag link moves, the count follows — through the app's own writers
+    /// (`add_item_tag`, `remove_item_tag`, `merge_items`) rather than hand-written SQL, plus
+    /// the two shapes a writer cannot reach on its own: a link handed to another item, and a
+    /// tag deleted out of `tags`, which reaches the links as an `ON DELETE CASCADE` the way a
+    /// real vault has them (`PRAGMA foreign_keys = ON`, `crates/vault/src/lib.rs`).
+    #[test]
+    fn the_kept_tag_count_follows_every_way_a_link_moves() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        // The way a real vault holds its links: `crates/vault/src/lib.rs` opens every
+        // connection with `PRAGMA foreign_keys = ON`, and that is what makes a tag delete
+        // reach `item_tags` as a cascade.
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for id in ["thin", "wide", "other"] {
+            conn.execute(
+                "INSERT INTO items (id,kind,title,created_at,updated_at) \
+                 VALUES (?1,'gallery',?1,'0','0')",
+                params![id],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            kept_tag_count(&conn, "thin"),
+            0,
+            "an item that has never been tagged answers 0, not NULL"
+        );
+
+        for name in ["alpha", "beta", "gamma"] {
+            add_item_tag(&conn, "wide", name, TYPE_CONTENT).unwrap();
+        }
+        assert_eq!(kept_tag_count(&conn, "wide"), 3);
+        assert_eq!(
+            kept_tag_count(&conn, "thin"),
+            0,
+            "tagging one item moved another item's count"
+        );
+
+        // One tag on two items, then the app's own remove.
+        let beta = add_item_tag(&conn, "thin", "beta", TYPE_CONTENT).unwrap();
+        assert_eq!(
+            (kept_tag_count(&conn, "thin"), kept_tag_count(&conn, "wide")),
+            (1, 3)
+        );
+        remove_item_tag(&conn, "wide", beta).unwrap();
+        assert_eq!(
+            kept_tag_count(&conn, "wide"),
+            2,
+            "remove_item_tag left the count behind"
+        );
+
+        // A link handed to another item: both counts move. This is the shape a duplicate
+        // merge's links take, and the shape `item_tags.item_id` is the key of.
+        conn.execute(
+            "UPDATE item_tags SET item_id = 'other' WHERE item_id = 'thin'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                kept_tag_count(&conn, "thin"),
+                kept_tag_count(&conn, "other")
+            ),
+            (0, 1),
+            "the giver or the taker kept the old count"
+        );
+
+        // Renaming / merging the **tag** moves no count: which tag a link points at is not how
+        // many links an item has, and the update trigger does not watch that column.
+        let gamma = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM tags WHERE name = 'gamma'")
+                .unwrap();
+            stmt.query_row([], |r| r.get::<_, i64>(0)).unwrap()
+        };
+        conn.execute(
+            "UPDATE tags SET name = 'gamma-renamed' WHERE id = ?1",
+            params![gamma],
+        )
+        .unwrap();
+        assert_eq!(
+            kept_tag_count(&conn, "wide"),
+            2,
+            "a tag rename moved a count"
+        );
+
+        // A tag deleted out of `tags`: its links go by cascade, and every item that held one
+        // loses exactly that one.
+        conn.execute("DELETE FROM tags WHERE id = ?1", params![gamma])
+            .unwrap();
+        assert_eq!(
+            kept_tag_count(&conn, "wide"),
+            1,
+            "a cascade delete left a count behind"
+        );
+
+        // The app's duplicate merge, through the real function: the keeper ends up with the
+        // union of the links (`INSERT OR IGNORE` over the dropped half), and the dropped item
+        // is gone with its rows.
+        add_item_tag(&conn, "other", "delta", TYPE_CONTENT).unwrap();
+        merge_items(&conn, "wide", "other").unwrap();
+        assert_eq!(
+            kept_tag_count(&conn, "wide"),
+            3,
+            "the merge kept both halves of the links and a count from one of them"
+        );
+        assert_eq!(
+            tag_count_mismatches(&conn),
+            0,
+            "some row's kept count is not its links"
+        );
+    }
+
+    /// The trigger body **is** the one definition, and it watches only the column a count
+    /// moves on (#109). This is pinned as text rather than as a value on purpose: a body that
+    /// drifted from [`crate::query::tag_count_key`] does not show up as a wrong answer on the
+    /// write that fired it — it shows up as a stale count weeks later, which no write-time
+    /// assertion would catch. Watching `tag_id` as well is the other half: it would make every
+    /// tag merge pay two recomputes to discover that nothing moved.
+    #[test]
+    fn the_tag_count_triggers_hold_the_one_definition() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let definition = crate::query::tag_count_key();
+        let stored = |name: &str| -> String {
+            conn.query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|e| panic!("{name} is not in the schema: {e}"))
+        };
+        for name in [
+            "fact_tags_item_tags_ai",
+            "fact_tags_item_tags_au",
+            "fact_tags_item_tags_ad",
+        ] {
+            let sql = stored(name);
+            assert!(
+                sql.contains(&definition),
+                "{name} keeps a count that is not the one definition: {sql}"
+            );
+        }
+        let au = stored("fact_tags_item_tags_au");
+        assert!(
+            au.contains("UPDATE OF item_id"),
+            "the update trigger does not watch the one column a count moves on: {au}"
+        );
+        assert!(
+            !au.contains("UPDATE OF tag_id"),
+            "a tag rename or merge changes no count, so its trigger must not fire for it: {au}"
+        );
+
+        // What is in `sqlite_master` is the DDL the migration builder ships, not a paraphrase
+        // of it (the same comparison #97's index test makes).
+        let squash = |s: &str| {
+            s.replace("IF NOT EXISTS ", "")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let built = tag_count_trigger_ddls();
+        assert_eq!(
+            built.len(),
+            3,
+            "the count is kept by three triggers, one per way a link changes"
+        );
+        for (name, ddl) in [
+            "fact_tags_item_tags_ai",
+            "fact_tags_item_tags_au",
+            "fact_tags_item_tags_ad",
+        ]
+        .iter()
+        .zip(built)
+        {
+            assert_eq!(
+                squash(&stored(name)),
+                squash(&ddl),
+                "{name} is not the DDL the builder writes"
+            );
+        }
+    }
+
+    /// v16 over a vault that predates it: the column, the counts for links that were written
+    /// long ago, the triggers, and **both** indexes — with a link written while the vault sat
+    /// in that state, because the backfill reads the links that exist and not a journal. The
+    /// rewind drops the triggers and the pair before the column, which is not a formality:
+    /// SQLite refuses the other order (`v12_backfills_a_library_measured_before_the_columns_existed`
+    /// found that out by failing).
+    #[test]
+    fn a_vault_that_predates_the_tag_count_ends_up_fully_indexed() {
+        let conn = tagged_library(400);
+        for t in [
+            "fact_tags_item_tags_ai",
+            "fact_tags_item_tags_au",
+            "fact_tags_item_tags_ad",
+        ] {
+            conn.execute(&format!("DROP TRIGGER {t}"), []).unwrap();
+        }
+        for (name, _) in fact_index_ddls_for(&[SortField::Tags]) {
+            conn.execute(&format!("DROP INDEX {name}"), []).unwrap();
+        }
+        conn.execute("ALTER TABLE items DROP COLUMN fact_tags", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '15' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 15);
+        assert!(
+            !tag_count_column(&conn),
+            "the rewind did not really take the column out"
+        );
+
+        // A write the vault makes while nothing keeps its count. `g00000` is one of the rows
+        // that answers 0, so this is a thin item becoming a one-tag item on the way up.
+        conn.execute(
+            "INSERT INTO item_tags (item_id, tag_id) VALUES ('g00000', 7)",
+            [],
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        assert_eq!(
+            kept_tag_count(&conn, "g00000"),
+            1,
+            "v16 counted the rows it found, including the one written after the rewind"
+        );
+        assert_eq!(
+            tag_count_mismatches(&conn),
+            0,
+            "v16 left a row whose kept count is not its links"
+        );
+
+        let indexes: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'items_fact_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            indexes, 10,
+            "a vault that predates the tag count did not end up with every fact-order index"
+        );
+        let triggers: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'fact_tags_%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(triggers, 3, "v16 left the count unkept");
+
+        // Idempotent, and the order it answers is the order the vault had.
+        let plan = query::parse("sort:tags", Scope::Media).unwrap().plan();
+        let before = search_item_ids(&conn, Scope::Media, &plan).unwrap();
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        assert_eq!(
+            search_item_ids(&conn, Scope::Media, &plan).unwrap(),
+            before,
+            "running v16 a second time moved the library"
+        );
+        assert_eq!(tag_count_mismatches(&conn), 0);
+
+        // The triggers came back with the column: a link after the upgrade is followed.
+        conn.execute(
+            "INSERT INTO item_tags (item_id, tag_id) VALUES ('g00000', 8)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            kept_tag_count(&conn, "g00000"),
+            2,
+            "v16 rebuilt the column but not the triggers that keep it"
+        );
+
+        // And on a migrated vault the order still reads the index v16 built.
+        let asc = query::parse("sort:tags:asc", Scope::Media).unwrap().plan();
+        let (sql, params) = page_statement(Scope::Media, &asc, None, 50);
+        let index = fact_index_ddl(SortField::Tags, Dir::Asc, None).0;
+        let lines = explain_plan(&conn, &sql, &params);
+        assert!(
+            lines.iter().any(|l| l.contains(&index)),
+            "a migrated vault does not use {index}: {lines:?}"
+        );
+    }
+
+    /// The card's rule in the schema rather than in a builder: the column **cannot** answer
+    /// missing, and an item written raw — through no writer and no trigger — still answers 0
+    /// because the `DEFAULT` gives it one. Without the `NOT NULL` the thin items would sit in
+    /// the "nobody measured this" group at the end of `sort:tags:asc`, which is the exact
+    /// mistake the card says it is fixing.
+    #[test]
+    fn the_tag_count_column_cannot_answer_missing() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let (not_null, default, type_name): (i64, Option<String>, String) = conn
+            .query_row(
+                "SELECT \"notnull\", dflt_value, type FROM pragma_table_info('items') \
+                 WHERE name = 'fact_tags'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(not_null, 1, "the tag count column accepts a missing answer");
+        assert_eq!(
+            default.as_deref(),
+            Some("0"),
+            "the column has no counted default"
+        );
+        assert_eq!(
+            type_name, "INTEGER",
+            "a count is not stored as a {}",
+            type_name
+        );
+
+        // Written with no tag and no writer involved: the `DEFAULT` is what answers, and it
+        // answers a number.
+        conn.execute(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) \
+             VALUES ('raw','gallery','raw','0','0')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(kept_tag_count(&conn, "raw"), 0);
+        conn.execute("UPDATE items SET fact_tags = NULL WHERE id = 'raw'", [])
+            .expect_err("a NOT NULL column refuses a missing count");
+    }
+
+    /// Whether `items.fact_tags` is there at all — so the rewind above cannot pass by having
+    /// quietly kept the column.
+    fn tag_count_column(conn: &Connection) -> bool {
+        conn.prepare("SELECT 1 FROM pragma_table_info('items') WHERE name = 'fact_tags'")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    }
+
+    /// The count and its two indexes are **derived** state (invariant 47): nothing about
+    /// which rows the grid holds, or what order it holds them in, depends on them being
+    /// there. Dropping the pair is the check — the answers and the order have to be the same
+    /// ones, which is also the guarantee that a vault mid-upgrade answers correctly.
+    #[test]
+    fn dropping_the_tag_pair_moves_no_answer() {
+        let conn = tagged_library(600);
+        let plan = query::parse("sort:tags:asc", Scope::Media).unwrap().plan();
+        let with = search_item_ids(&conn, Scope::Media, &plan).unwrap();
+        for (name, _) in fact_index_ddls_for(&[SortField::Tags]) {
+            conn.execute(&format!("DROP INDEX {name}"), []).unwrap();
+        }
+        let without = search_item_ids(&conn, Scope::Media, &plan).unwrap();
+        assert_eq!(
+            with, without,
+            "the index changed the answer, not just the speed"
+        );
+        assert_eq!(
+            without.len(),
+            600,
+            "an order over a counted column should answer every item"
+        );
     }
 
     /// A library whose fact keys have every shape a reader can meet: two items tied on
@@ -8494,7 +9220,10 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(held, 8, "v13 did not bring every fact-order index back");
+        assert_eq!(
+            held, 10,
+            "the run up from v12 did not bring every fact-order index back"
+        );
 
         // Idempotent, and the answers are the ones the library had before it was indexed.
         init_schema(&conn).unwrap();
@@ -8778,13 +9507,13 @@ mod tests {
             !media_rows.iter().any(|r| r.0 == "sort:status"),
             "the media view refuses this term: {media_rows:?}"
         );
-        assert_eq!(media_rows.len(), 8, "{media_rows:?}");
+        assert_eq!(media_rows.len(), 9, "{media_rows:?}");
         let games_rows = suggestions(&conn, "sort:", Scope::Games);
         assert!(
             games_rows.iter().any(|r| r.0 == "sort:status"),
             "the games view does have a pipeline: {games_rows:?}"
         );
-        assert_eq!(games_rows.len(), 9, "{games_rows:?}");
+        assert_eq!(games_rows.len(), 10, "{games_rows:?}");
         for (token, kind, count) in &media_rows {
             assert_eq!(*kind, "value", "{token}");
             assert_eq!(

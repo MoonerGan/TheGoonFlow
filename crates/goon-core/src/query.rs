@@ -248,6 +248,12 @@ pub enum SortField {
     /// for a reader to check. Note the *filter* `source:dlsite` still means a site: a site
     /// answers "where is this from", a URL answers "where does it sit".
     Source,
+    /// How many tags the item carries (#109). The card's use is the thin end of the
+    /// library: `sort:tags:asc` puts the least-tagged items first, which is where the
+    /// tagging work is still to do. Kept in `items.fact_tags` by the `fact_tags_*`
+    /// triggers, from the one definition [`tag_count_key`], so the order reads a column
+    /// (#97's rule) instead of counting per row.
+    Tags,
 }
 
 impl SortField {
@@ -262,6 +268,7 @@ impl SortField {
         (SortField::Length, "length"),
         (SortField::Width, "width"),
         (SortField::Source, "source"),
+        (SortField::Tags, "tags"),
     ];
 
     fn parse(value: &str) -> Option<Self> {
@@ -274,10 +281,10 @@ impl SortField {
     /// The same list as words, built from [`SortField::ALL`] at compile time so the
     /// vocabulary the parser reads and the vocabulary the autocomplete offers cannot
     /// drift apart - and a length mismatch fails the build rather than a test.
-    const NAMES: [&'static str; 9] = {
-        let mut out = [""; 9];
+    const NAMES: [&'static str; 10] = {
+        let mut out = [""; 10];
         let mut i = 0;
-        while i < 9 {
+        while i < 10 {
             out[i] = Self::ALL[i].1;
             i += 1;
         }
@@ -323,6 +330,7 @@ impl SortField {
             SortField::Length => "fact_duration_ms",
             SortField::Width => "fact_width",
             SortField::Source => "fact_source",
+            SortField::Tags => "fact_tags",
         }
     }
 
@@ -331,10 +339,20 @@ impl SortField {
     /// can. This is what decides whether the `ORDER BY` needs a nulls-last arm: a
     /// column that cannot be NULL does not need one, and leaving it out is what keeps
     /// the grid's own order index-usable ([`Sort::order_clause`]).
+    ///
+    /// The tag count is the one fact key that cannot be NULL, and that is the card's
+    /// point (#109): `COUNT` answers `0` for an item carrying nothing, and `0` is a
+    /// measurement, so a zero-tag item sits at the top of `sort:tags:asc` rather than in
+    /// the "nobody measured this" group at the end. An item with no tags has a counted
+    /// answer of zero tags.
     pub fn nullable(self) -> bool {
         !matches!(
             self,
-            SortField::Title | SortField::Status | SortField::Added | SortField::Updated
+            SortField::Title
+                | SortField::Status
+                | SortField::Added
+                | SortField::Updated
+                | SortField::Tags
         )
     }
 
@@ -349,7 +367,8 @@ impl SortField {
             | SortField::Updated
             | SortField::Size
             | SortField::Length
-            | SortField::Width => Dir::Desc,
+            | SortField::Width
+            | SortField::Tags => Dir::Desc,
             SortField::Title | SortField::Circle | SortField::Status | SortField::Source => {
                 Dir::Asc
             }
@@ -526,6 +545,22 @@ pub fn source_key() -> String {
     "(SELECT s.url FROM sources AS s WHERE s.item_id = items.id AND s.url IS NOT NULL AND \
      s.url <> '' ORDER BY s.id LIMIT 1)"
         .to_string()
+}
+
+/// The `sort:tags` key (#109): how many `item_tags` rows the item carries. This is the
+/// **one** definition of the count — `db.rs`'s `fact_tags_*` triggers store exactly this
+/// string, in the same way the fact orders lean on [`fact_key`] — so the number an order
+/// reads is the number the tag rail and `has:tags` count, not a copy that can fall behind.
+///
+/// `COUNT(*)` over the links, not over distinct tags: `item_tags` has
+/// `PRIMARY KEY (item_id, tag_id)`, so an item cannot hold the same tag twice and there is
+/// nothing to collapse. It answers `0` for an item carrying nothing rather than NULL, which
+/// is why `SortField::Tags` is not nullable and why a zero-tag item sorts as itself.
+///
+/// Not a `MAX` over two tables like the byte facts: a tag is never measured in two places,
+/// so there is no second side to take the larger of.
+pub fn tag_count_key() -> String {
+    "(SELECT COUNT(*) FROM item_tags AS it WHERE it.item_id = items.id)".to_string()
 }
 
 /// One term's meaning. The AST is deliberately flat: space is AND, and there is
@@ -705,6 +740,11 @@ impl Query {
                 SortField::Size => Some(FactKey::CachedBytes),
                 SortField::Length => Some(FactKey::Duration),
                 SortField::Width => Some(FactKey::Pixels),
+                // Everything else orders by something that is not a two-sided measurement.
+                // The tag count belongs in that group on purpose (#109): the count is
+                // derived from the links that exist, so an item with no tags has a measured
+                // answer of zero, and naming a fact key here would tell the caller some of
+                // the library is unmeasured when nothing is missing a measurement.
                 _ => None,
             };
             if let Some(key) = key {
@@ -4762,7 +4802,7 @@ mod tests {
     /// biggest first, a stamp reads newest first.
     #[test]
     fn a_sort_without_a_direction_means_the_fields_own() {
-        for (text, field, dir) in [
+        let table = [
             ("sort:title", SortField::Title, Dir::Asc),
             ("sort:circle", SortField::Circle, Dir::Asc),
             ("sort:source", SortField::Source, Dir::Asc),
@@ -4771,12 +4811,31 @@ mod tests {
             ("sort:size", SortField::Size, Dir::Desc),
             ("sort:length", SortField::Length, Dir::Desc),
             ("sort:width", SortField::Width, Dir::Desc),
-        ] {
+            // A count is a magnitude, so the bare spelling is biggest first — and the card's
+            // use is the other end, typed (`sort:tags:asc`), which is what the line after this
+            // table pins (#109).
+            ("sort:tags", SortField::Tags, Dir::Desc),
+        ];
+        for (text, field, dir) in table {
             let q = media(text);
             assert_eq!(
                 q.sorts,
                 [Sort { field, dir }],
                 "{text} got the wrong default"
+            );
+        }
+        // Every word **this view** takes has a row above, so a field added to
+        // [`SortField::ALL`] cannot ship without saying what its bare spelling means.
+        // `status` is the one exception and it is not an accident: a media item has no
+        // pipeline stage, so `media()` refuses the term, and its default is pinned in
+        // `sort_terms_are_precedence_left_to_right`, which reads a games query.
+        for (field, word) in SortField::ALL {
+            if *field == SortField::Status {
+                continue;
+            }
+            assert!(
+                table.iter().any(|(_, f, _)| f == field),
+                "`sort:{word}` has no default-direction row"
             );
         }
         // The spelling wins over the default, both ways.
@@ -5000,6 +5059,103 @@ mod tests {
                 "{keyword}: a sort key that is not a bare column cannot be indexed by name"
             );
         }
+    }
+
+    /// #109: a counted tag list is never "nobody measured this", so the tag order is **one
+    /// term** — the column, then the id — in the `ORDER BY` and in the index built for it.
+    /// The second half of the check is what keeps this from passing by absence: the nullable
+    /// facts still carry their `IS NULL` arm, so an order that grew one would be a shape
+    /// change, not a rule. The shape is also what the index answers: an `IS NULL` term in
+    /// the list makes the tag order a scan plus `USE TEMP B-TREE`, the same failure #97
+    /// measured at 186 ms against 37 ms.
+    #[test]
+    fn a_tag_count_order_carries_no_unmeasured_term() {
+        for dir in [Dir::Asc, Dir::Desc] {
+            let sort = [Sort {
+                field: SortField::Tags,
+                dir,
+            }];
+            let clause = Sort::order_clause(&sort);
+            assert_eq!(
+                clause,
+                format!(" ORDER BY items.fact_tags {}, items.id", dir.sql()),
+                "the tag order grew terms of its own"
+            );
+            assert_eq!(
+                Sort::index_terms(&sort),
+                [format!("fact_tags {}", dir.sql()), "id".to_string()],
+                "the index for the tag order is not that order"
+            );
+            assert!(
+                !clause.contains("IS NULL"),
+                "a zero-tag item is a measurement, so it has no unmeasured group: {clause}"
+            );
+        }
+        // The arm is still there where a NULL is really possible, so the checks above
+        // hold because of the rule and not because the rule went missing everywhere.
+        let size = [Sort {
+            field: SortField::Size,
+            dir: Dir::Desc,
+        }];
+        assert!(
+            Sort::order_clause(&size).contains("IS NULL"),
+            "an unmeasured size lost its nulls-last arm: {}",
+            Sort::order_clause(&size)
+        );
+        assert!(
+            Sort::index_terms(&size)
+                .iter()
+                .any(|term| term.contains("IS NULL")),
+            "the size index lost its nulls-last term: {:?}",
+            Sort::index_terms(&size)
+        );
+    }
+
+    /// The word the card asked for is a word the box takes, in both views, and the hint for
+    /// a near-miss offers it (#109). A tag *count* is not a tag name: `sort:tags` orders,
+    /// while a bare `tags` still matches a tag called "tags".
+    #[test]
+    fn the_box_takes_sort_tags_in_both_views() {
+        for (scope, view) in [(Scope::Media, "media"), (Scope::Games, "games")] {
+            let q = parse("sort:tags:asc", scope)
+                .unwrap_or_else(|e| panic!("sort:tags:asc must parse in {view}: {}", e.message));
+            assert_eq!(
+                q.sorts,
+                [Sort {
+                    field: SortField::Tags,
+                    dir: Dir::Asc
+                }]
+            );
+            assert!(
+                SORT_FIELDS.contains(&"tags"),
+                "the autocomplete does not offer the field it parses"
+            );
+        }
+        let e = parse("sort:tag", Scope::Media).unwrap_err();
+        assert!(
+            e.message.contains("sort:tags"),
+            "the near-miss hint does not offer the count order: {}",
+            e.message
+        );
+        // A count orders and selects nothing: the same rows as the same query without it,
+        // and the same thing to report as unmeasured. `type:video` is in the pair because it
+        // brings a duration fact with it — the tag count must not join that group.
+        let plain = media("big_breasts").plan();
+        let counted = media("big_breasts sort:tags").plan();
+        assert_eq!(counted.sql, plain.sql);
+        assert_eq!(
+            counted.unmeasured, plain.unmeasured,
+            "a tag count joined the unmeasured group"
+        );
+        assert!(
+            media("type:video sort:tags").plan().unmeasured
+                == media("type:video").plan().unmeasured,
+            "a tag count joined the unmeasured group a duration fact brings"
+        );
+        assert!(
+            media("sort:tags").plan().unmeasured.is_empty(),
+            "an order over counted rows claimed something was never measured"
+        );
     }
 
     /// #97: the shipped indexes come from [`Sort::index_terms`], so this pins what those

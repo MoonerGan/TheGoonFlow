@@ -73,6 +73,12 @@ const QUERIES: &[&str] = &[
     "sort:circle sort:title",
     "big_breasts sort:size:asc",
     "sort:updated:asc",
+    // #109: a count kept as a column, so the same two spellings the other facts have. This
+    // fixture has both ends of it: ten tags on most items, and nothing at all on one item in
+    // twelve, so `:asc` walks a block of ~6 600 tied 0s before it finds anything — which is
+    // the case a tie-heavy order and its cursor have to survive.
+    "sort:tags",
+    "sort:tags:asc",
 ];
 
 fn main() -> Result<(), String> {
@@ -148,6 +154,22 @@ fn main() -> Result<(), String> {
         println!("descending pair, the tag predicate shape, the typed orders, the typed prefix");
         println!("read, paging and the delete shift — GOON_SCALE_FACT_INDEXES_ONLY asked for the");
         println!("index study only. Same fixture, same machine, same shipping statements.");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
+
+    // #109: the tag count as a sortable fact. Its own gate because the study takes the
+    // shipping triggers down and puts them back, and the rest of the file is minutes of
+    // machine time that is not this card's question. It names what it never ran.
+    if std::env::var("GOON_SCALE_TAG_SORT_ONLY").is_ok() {
+        tag_count_ship_costs(&conn).map_err(|e| format!("the tag count order: {e}"))?;
+        println!("\nNOT MEASURED in this run: the worked-example table, the fact-key columns,");
+        println!("the #104 column-vs-walk read, #97's fact-order index study, the index and");
+        println!("cursor forms, the descending pair, the tag predicate shape, the typed orders,");
+        println!("the typed prefix read, paging, the cardinality crossover and the delete shift");
+        println!("— GOON_SCALE_TAG_SORT_ONLY asked for the #109 count study only. Same fixture,");
+        println!("same machine, same shipping statements and triggers as a full run.");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(());
@@ -1356,6 +1378,310 @@ fn sort_costs(conn: &Connection) -> rusqlite::Result<()> {
             seen.len()
         );
     }
+    Ok(())
+}
+
+/// #109: the tag count as a sortable fact. The card makes three claims, and each section here
+/// answers one of them on the same 100 k-item fixture:
+///
+/// * the grid can order by how many tags an item has **without counting per row**, so the read
+///   is measured twice — kept column, and the same order spelled as the live count;
+/// * an old vault ends up **indexed**, so the one statement v16 runs over a full vault is
+///   timed instead of assumed cheap;
+/// * the column is worth **what three triggers charge every link**, so a tag batch runs with
+///   the shipping triggers down and up again, and the restore is checked rather than assumed.
+///
+/// Everything is the shipping statement or the shipping DDL: [`db::page_statement`],
+/// [`db::fact_index_ddl`] and [`db::tag_count_trigger_ddls`]. The one hand-built statement is
+/// named as hand-built where it appears, because it is the spelling #109 replaced.
+fn tag_count_ship_costs(conn: &Connection) -> rusqlite::Result<()> {
+    let definition = query::tag_count_key();
+
+    // The fixture's own shape, before any timing. An order over a column that answers the same
+    // number on every row measures nothing, and the thin end the card is about has to be
+    // visible in the log or `sort:tags:asc` stays an unmeasured sentence.
+    let shape: Vec<(i64, i64)> = conn
+        .prepare(
+            "SELECT fact_tags, COUNT(*) FROM items WHERE items.kind IN ('gallery','post') \
+             GROUP BY fact_tags ORDER BY fact_tags",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let media: i64 = shape.iter().map(|(_, held)| held).sum();
+    println!("the fixture's tag counts, over {media} media items:");
+    for (count, held) in shape.iter().take(14) {
+        println!("    {count:>3} tags on {held} items");
+    }
+    println!("    {} distinct counts in all", shape.len());
+    let zero = shape
+        .iter()
+        .find(|(count, _)| *count == 0)
+        .map(|(_, held)| *held)
+        .unwrap_or(0);
+    println!(
+        "    {zero} items answer 0 and none is NULL: that block is what `sort:tags:asc` puts first"
+    );
+
+    // The kept column against the one definition over the whole vault — #109's suite check at
+    // 600 rows, here at 100 k rows and ~1 M links. Timed as well as checked, because this scan
+    // is also the number the card is about: what counting every row costs when nothing keeps
+    // the answer.
+    let drift_sql = format!("SELECT count(*) FROM items WHERE fact_tags <> {definition}");
+    let drift: i64 = conn.query_row(&drift_sql, [], |r| r.get(0))?;
+    if drift != 0 {
+        panic!("the kept count is out of step with the links on {drift} rows");
+    }
+    let drift_ms = timed_n(3, || {
+        conn.query_row(&drift_sql, [], |r| r.get::<_, i64>(0))
+            .expect("the one definition runs over the vault")
+    });
+    println!(
+        "    every kept count answers its links; that whole-vault check is p50 {} ms \
+              (p95 {}) over 3 reps",
+        drift_ms.0, drift_ms.1
+    );
+
+    println!("\nthe order the card asks for, page and paired total:");
+    for text in ["sort:tags", "sort:tags:asc", "big_breasts sort:tags"] {
+        let plan = query::parse(text, Scope::Media)
+            .unwrap_or_else(|e| panic!("{text:?} must parse for the probe: {}", e.message))
+            .plan();
+        let dir = plan.order()[0].dir;
+        let (index, _) = db::fact_index_ddl(SortField::Tags, dir, None);
+        let (sql, params) = db::page_statement(Scope::Media, &plan, None, PAGE);
+        explain_shape(conn, "page 1", &sql, &params);
+        // Where page 1 actually sits in the count: a page of ties at 0 and a page of the
+        // library's fattest items cost different things, and the log has to say which one it
+        // just timed.
+        let mut edge_params: Vec<query::Value> = plan.params.clone();
+        edge_params.push(query::Value::Int(PAGE));
+        let edge = conn.query_row(
+            &format!(
+                "SELECT MIN(fact_tags), MAX(fact_tags) FROM (SELECT items.fact_tags FROM items{}\
+                 {} LIMIT ?)",
+                db::planned_where(Scope::Media, &plan),
+                query::Sort::order_clause(plan.order())
+            ),
+            rusqlite::params_from_iter(edge_params.iter()),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )?;
+        let page = timed(|| {
+            db::search_items(conn, Scope::Media, &plan, PAGE, None, true).expect("page + total")
+        });
+        let total = timed(|| db::count_matches(conn, Scope::Media, &plan).expect("paired total"));
+        println!(
+            "  {text} -> {index}: paired total p50 {} ms (p95 {}), page 1 with its paired total \
+             p50 {} ms (p95 {}), counts on that page {}..{}",
+            total.0, total.1, page.0, page.1, edge.0, edge.1
+        );
+
+        let first = db::search_items(conn, Scope::Media, &plan, PAGE, None, false)?;
+        let Some(cursor) = first.next_cursor.clone() else {
+            println!("    no cursor: page 1 came back empty, so there is nothing to walk");
+            continue;
+        };
+        let (csql, cparams) = db::page_statement(Scope::Media, &plan, Some(&cursor), PAGE);
+        explain_shape(conn, "page 2", &csql, &cparams);
+        let mut seen: std::collections::HashSet<String> =
+            first.items.iter().map(|it| it.id.clone()).collect();
+        if seen.len() != first.items.len() {
+            panic!("{text:?} page 1 showed one item twice");
+        }
+        let mut cur = Some(cursor);
+        let mut walked = 1_i64;
+        // Depth 25 is 7 500 rows in: past the block of items that answer 0, so the page that
+        // leaves the ties behind is the one this walk is here to time.
+        for depth in [2_i64, 5, 25] {
+            while walked < depth - 1 {
+                let step = db::search_items(conn, Scope::Media, &plan, PAGE, cur.as_ref(), false)?;
+                for it in &step.items {
+                    if !seen.insert(it.id.clone()) {
+                        panic!(
+                            "{text:?} page {}: item {} showed twice in the walk",
+                            walked + 1,
+                            it.id
+                        );
+                    }
+                }
+                cur = step.next_cursor;
+                walked += 1;
+            }
+            let t = timed(|| {
+                db::search_items(conn, Scope::Media, &plan, PAGE, cur.as_ref(), false)
+                    .expect("a deep page runs")
+            });
+            println!(
+                "    page {depth:>2} (page alone): p50 {} ms, p95 {} ms",
+                t.0, t.1
+            );
+        }
+        println!(
+            "    the walk held {} distinct items over {walked} pages",
+            seen.len()
+        );
+    }
+
+    // What the same order costs when nothing keeps the count: the definition spelled where the
+    // order reads, so every row is counted before `LIMIT` can stop anything. Hand-built, and
+    // built from the order's own clause with **only** the key swapped, so the two statements
+    // differ by nothing else. Both with `LIMIT ? OFFSET ?` — the one shape they share, since a
+    // cursor needs a stored key to key on and this spelling has none.
+    let plan = query::parse("sort:tags", Scope::Media)
+        .unwrap_or_else(|e| panic!("sort:tags must parse for the probe: {}", e.message))
+        .plan();
+    let where_sql = db::planned_where(Scope::Media, &plan);
+    let kept_order = query::Sort::order_clause(plan.order());
+    let per_row = kept_order.replace(&SortField::Tags.expr(), &format!("({definition})"));
+    if per_row == kept_order {
+        panic!("the counted spelling did not replace the key: {kept_order}");
+    }
+    let kept_sql = format!("SELECT items.id FROM items{where_sql}{kept_order} LIMIT ? OFFSET ?");
+    let row_sql = format!("SELECT items.id FROM items{where_sql}{per_row} LIMIT ? OFFSET ?");
+    let binds = |offset: i64| vec![query::Value::Int(PAGE), query::Value::Int(offset)];
+    explain_shape(conn, "kept column", &kept_sql, &binds(0));
+    explain_shape(conn, "counted row", &row_sql, &binds(0));
+    let run = |sql: &str, offset: i64| -> usize {
+        let mut stmt = conn.prepare(sql).expect("the page prepares");
+        stmt.query_map(rusqlite::params_from_iter(binds(offset).iter()), |r| {
+            r.get::<_, String>(0)
+        })
+        .expect("the page runs")
+        .count()
+    };
+    // Past the block of 0s, so the deep line is a page into the counted half rather than a page
+    // of ties.
+    const DEEP: i64 = 6_000;
+    let kept_one = timed(|| run(&kept_sql, 0));
+    let kept_deep = timed(|| run(&kept_sql, DEEP));
+    let row_one = timed_n(3, || run(&row_sql, 0));
+    let row_deep = timed_n(3, || run(&row_sql, DEEP));
+    println!("\nthe same order spelled as the live count, with nothing kept:");
+    println!(
+        "    page 1        kept column p50 {} ms (p95 {})   counted per row p50 {} ms \
+         (p95 {}), 3 reps",
+        kept_one.0, kept_one.1, row_one.0, row_one.1
+    );
+    println!(
+        "    page at {DEEP}  kept column p50 {} ms (p95 {})   counted per row p50 {} ms \
+         (p95 {}), 3 reps",
+        kept_deep.0, kept_deep.1, row_deep.0, row_deep.1
+    );
+
+    // The one statement v16 runs over a vault that predates it (`recompute_tag_counts` in
+    // `db.rs`), timed rather than assumed cheap: it is the whole-library cost of the column,
+    // paid once per upgrade. `items` carries no other trigger, so this is the pass and nothing
+    // beside it.
+    let upgrade_sql = format!("UPDATE items SET fact_tags = {definition}");
+    let rows_written = conn.execute(&upgrade_sql, [])?;
+    let upgrade_ms = timed_n(3, || {
+        conn.execute(&upgrade_sql, [])
+            .expect("the recompute pass runs")
+    });
+    println!(
+        "\nthe v16 recompute pass over this vault: {rows_written} rows, p50 {} ms (p95 {}) over \
+         3 reps",
+        upgrade_ms.0, upgrade_ms.1
+    );
+
+    // And what keeping the count charges the write side: one recompute per link, on the three
+    // ways a link moves. A batch is 500 links added and 500 removed — the shapes the *Tag*
+    // editor and an ingest make — inside a savepoint rolled back after every rep, so the
+    // fixture keeps its shape and the counts stay honest. The triggers come back from
+    // [`db::tag_count_trigger_ddls`], which is the strings that ship, and the run checks they
+    // really are what `sqlite_master` holds afterwards.
+    const LINK_BATCH: usize = 500;
+    const WRITE_REPS: usize = 7;
+    let ids: Vec<String> = conn
+        .prepare("SELECT id FROM items WHERE items.kind IN ('gallery','post') ORDER BY id LIMIT ?")?
+        .query_map(rusqlite::params![LINK_BATCH as i64], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let (probe_ns, probe_fold) = db::tag_ns_fold("fixture_count_probe");
+    let batch = |c: &Connection| -> rusqlite::Result<()> {
+        c.execute("SAVEPOINT link_batch", [])?;
+        c.execute(
+            "INSERT INTO tags (id, name, type_id, site, ns, fold) \
+             VALUES (999999, 'fixture_count_probe', 3, 'fixture', ?1, ?2)",
+            rusqlite::params![probe_ns, probe_fold],
+        )?;
+        for id in &ids {
+            c.execute(
+                "INSERT INTO item_tags (item_id, tag_id) VALUES (?1, 999999)",
+                rusqlite::params![id],
+            )?;
+        }
+        for id in &ids {
+            c.execute(
+                "DELETE FROM item_tags WHERE item_id = ?1 AND tag_id = 999999",
+                rusqlite::params![id],
+            )?;
+        }
+        c.execute("ROLLBACK TO SAVEPOINT link_batch", [])?;
+        c.execute("RELEASE SAVEPOINT link_batch", [])?;
+        Ok(())
+    };
+    println!(
+        "\nwhat keeping the count costs a tag write, {} reps of {} links added and the same \
+         {} removed:",
+        WRITE_REPS,
+        ids.len(),
+        ids.len()
+    );
+    let with_ms = timed_n(WRITE_REPS, || batch(conn).expect("the link batch runs"));
+    println!(
+        "    triggers up     p50 {} ms, p95 {} ms",
+        with_ms.0, with_ms.1
+    );
+    for name in [
+        "fact_tags_item_tags_ai",
+        "fact_tags_item_tags_au",
+        "fact_tags_item_tags_ad",
+    ] {
+        conn.execute(&format!("DROP TRIGGER {name}"), [])?;
+    }
+    let without_ms = timed_n(WRITE_REPS, || batch(conn).expect("the link batch runs"));
+    println!(
+        "    triggers down   p50 {} ms, p95 {} ms — the difference is what the vault pays to \
+         be able to sort by it",
+        without_ms.0, without_ms.1
+    );
+
+    // Back up with the shipping DDL, and a check that this is that DDL rather than a
+    // paraphrase of it: the same comparison #109's suite test makes, at the size where a
+    // paraphrase would have shown up as drift.
+    let shipped = db::tag_count_trigger_ddls();
+    for ddl in &shipped {
+        conn.execute(ddl, [])?;
+    }
+    let squash = |s: &str| {
+        s.replace("IF NOT EXISTS ", "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for (name, ddl) in [
+        "fact_tags_item_tags_ai",
+        "fact_tags_item_tags_au",
+        "fact_tags_item_tags_ad",
+    ]
+    .iter()
+    .zip(&shipped)
+    {
+        let stored: String = conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+            rusqlite::params![name],
+            |r| r.get(0),
+        )?;
+        if squash(&stored) != squash(ddl) {
+            panic!("{name} did not come back as the DDL that ships: {stored}");
+        }
+    }
+    let after: i64 = conn.query_row(&drift_sql, [], |r| r.get(0))?;
+    println!(
+        "    the three triggers are back byte for byte and the vault still answers its links \
+         on every row (drift: {after})"
+    );
     Ok(())
 }
 

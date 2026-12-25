@@ -1706,9 +1706,18 @@ tools/
       backfill before the triggers, guard, and a row-by-row check against the definition — plus its
       two indexes, created from `index_terms` and not from a hand-typed column list. Not an edit to
       v12 or v13, because a vault already stamped there never runs it again.
+    - **A counted key is kept the same way, from a different table** (#109, v16).
+      `items.fact_tags` is `sort:tags`'s key and `query::tag_count_key` is its only definition; the
+      `fact_tags_item_tags_*` triggers hold that text, on `item_tags` rather than on
+      `media` / `sources`, because that is where a tag link lives — folded into the fact-key clause
+      it would make every thumbnail and source row pay for a count it has nothing to do with. The
+      update trigger watches `item_id` **only**: handing a link to another item moves two counts,
+      renaming or merging a tag moves none. `COUNT` answers `0` for an item carrying nothing, so
+      the column is `NOT NULL DEFAULT 0` and a thin item sorts as itself instead of joining the
+      unmeasured group.
 
-    `docs/TESTING.md` item 65 carries the sort half, item 71 the filter half and item 72 the index
-    half, each with what was not measured.
+    `docs/TESTING.md` item 65 carries the sort half, item 71 the filter half, item 72 the index
+    half and item 78 the counted half, each with what was not measured.
 
 48. **Media that streams is delivered in windows over a session stream, never as a whole body
     in the page** (#79). A stored video row, a file that stays on disk, and a video link all

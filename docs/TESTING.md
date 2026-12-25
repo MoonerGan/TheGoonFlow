@@ -4683,4 +4683,103 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | whether a swallowed write failure should be visible | `savePlayback` catches on purpose — a locked vault is no reason to move the picture off screen — so a refused write leaves the switch as clicked and the next read corrects it. Whether a person should be *told* is a rule nobody has asked for yet |
           | a locked-screen or headless session | the page was checked for visibility, not for what a person saw |
 
+78. **Does the grid order a library by how many tags it carries, and does the thin end come
+          first** (#109: *"sort:tags — order the grid by how many tags an item has …
+          `sort:tags:asc` puts the least-tagged items first"*).
+
+          **What shipped.** A fifth sortable fact, kept the way the other four are kept, and no
+          frontend change at all.
+
+          | piece | where | what |
+          | --- | --- | --- |
+          | the definition | `query::tag_count_key()` | `(SELECT COUNT(*) FROM item_tags AS it WHERE it.item_id = items.id)` — one owner. The trigger bodies *are* that text, and the tests and the scale probe read the function instead of paraphrasing it, which is the #97 / #107 construction applied to a fact nobody had kept |
+          | the column | `items.fact_tags INTEGER NOT NULL DEFAULT 0` (schema v16) | `NOT NULL` is the card's rule written once: `COUNT` answers `0` for an item carrying nothing, and `0` is a measurement, so a thin item sorts as itself rather than joining the "nobody measured this" group at the end |
+          | the keepers | `fact_tags_item_tags_ai` / `_au` / `_ad`, on `item_tags` | deliberately **not** folded into `fact_key_set_clause()`: those triggers watch `media` / `sources`, and a thumbnail or a source row has nothing to do with a tag count. `_au` watches `item_id` **only** — handing a link to another item moves two counts, renaming or merging a tag moves none |
+          | the order | `sort:tags` (biggest first, like every other magnitude) and `sort:tags:asc` (the card's use, typed) | `SortField::NAMES` is 10 words now, so the parser, the completion and the cursor all take it. No frontend file changed: there is no sort menu in the app, and the cursor rides `PageCursor.sort` |
+          | the indexes | `items_fact_tags_desc_idx`, `items_fact_tags_asc_idx` | built from `Sort::index_terms` like #97's four, and counted in the ten shipped fact-order indexes |
+          | the migration | `migrate_v16` | guarded `ALTER` → one recompute pass **before** the triggers exist → the three triggers → the two indexes and the stamp, in one transaction at the end. v13 keeps a **frozen** four-key list (`FACT_SORT_KEYS_V13`): a vault coming up from v12 runs v13 before v16 adds the column, so asking v13 to index `fact_tags` answers `no such column` — seen happening in the injection table below |
+
+          **The claim, measured rather than assumed** — `filter_scale_probe`'s
+          `GOON_SCALE_TAG_SORT_ONLY` section: 100 000 items, ~1 000 000 `item_tags` rows,
+          20 000 tags, fixture built in 37 398 ms, db 144 MiB, plaintext SQLite
+          (`t109-probe2.log`, exit `0`). The fixture's own counts are printed before any timing,
+          because an order over a column that answers the same number on every row measures
+          nothing: 80 000 media items, 6 distinct counts — **6 666 items at 0**, 4 at 7, 743 at 8,
+          10 709 at 9, 38 967 at 10, 22 911 at 11, and none NULL.
+
+          | what was measured | what it answered |
+          | --- | --- |
+          | the kept column against the one definition, over the whole vault | **0 rows disagree** — and that whole-vault check itself costs p50 **155 ms**, which is what counting every row costs when nothing keeps the answer |
+          | `sort:tags`, page 1 | plan `SCAN items USING INDEX items_fact_tags_desc_idx`, **no `USE TEMP B-TREE`**; paired total p50 **15 ms**, page with its total p50 **16 ms**; page 1 holds counts 11..11 |
+          | `sort:tags:asc`, page 1 | the same shape on `items_fact_tags_asc_idx`; paired total p50 **15 ms**, page with its total p50 **16 ms**; page 1 holds counts **0..0** — the thin end really is the first block, which is the card's sentence |
+          | the walk in both directions | pages 2 / 5 / 25 alone: p50 0 / 0 / **1 ms**; **7 200 distinct items over 24 pages**, no id seen twice, so the tie block of 6 666 zeros does not break the cursor |
+          | the same order with nothing kept — the definition spelled where the order reads, `LIMIT ? OFFSET ?`, key swapped and nothing else changed | page 1: **0 ms** with the column against **106 ms** counted per row; page at offset 6 000: **4 ms** against **115 ms** (3 reps). The counted form's plan is `SCAN items` + `CORRELATED SCALAR SUBQUERY` + `USE TEMP B-TREE FOR ORDER BY` |
+          | a count order **under a tag** (`big_breasts sort:tags`) | still sorts: the plan drives the tag postings (`MULTI-INDEX OR`) and ends `USE TEMP B-TREE FOR ORDER BY`; paired total p50 **89 ms**, page with its total **185 ms**, page alone **97 ms** at pages 2, 5 and 25. The index does not fix that half, exactly as #97 found for the other facts — said here so nobody reads this card as "search got faster" |
+          | the one statement v16 runs over an existing vault | `UPDATE items SET fact_tags = <one definition>` over **100 000 rows: p50 376 ms**, once per upgrade |
+          | what keeping the count costs the write side | a batch of **500 links added and the same 500 removed**, 7 reps: p50 **23 ms** with the three triggers up, p50 **4 ms** with them down — about **+19 ms per 1 000 link writes** |
+          | the restore after that experiment | the three triggers came back **byte for byte** identical to `tag_count_trigger_ddls()`, and the vault still answered its links on every row (drift 0) |
+
+          **One probe fault this card found, recorded rather than deleted.** The first
+          `GOON_SCALE_TAG_SORT_ONLY` run exited `1` on its own line
+          `Wrong number of parameters passed to query. Got 1, needed 3`: the "where does this page
+          sit in the count" statement takes the plan's binds for its tag term *and* its own
+          `LIMIT`, and the probe passed one value. Nothing in the shipped code was wrong; the
+          second run (`t109-probe2.log`) is the one above. Both runs removed the scratch folder
+          they made. The gated section also prints the sections it never ran, so a one-section run
+          cannot be read as a full-probe pass.
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | `cargo test -p goon-core --lib` | **passed** — exit `0`, **229 passed / 0 failed / 3 ignored** (`t109-lib3.log`), and the same after the formatting pass (`t109-lib4.log`). The tree went 220 → 229 with this card's nine new checks (`count-new109.js` out of the diff), all nine named in the table below |
+          | `tools\run-test.ps1 -tag m109` (workspace) | **passed** — exit `0`, **452 passed / 0 failed / 16 ignored** (`tools\cargo-test-m109.log`), and **452 / 0 / 16** again after the formatting pass (`t109-suite2.log`). 443 on #108's tree, so **+9**, all nine in `goon-core` |
+          | `cargo clippy --workspace --all-targets` | **passed** — exit `0`, **4 warnings**, all four the pre-existing lines in `companion.rs:58`, `video.rs:463`, `videothumb.rs:231` and `:245` (`t109-clippy.log`, `t109-clippy3.log`). No new warning |
+          | `rustfmt --edition 2021` over the four files this card touched | first pass: **18 hunks sat on lines this card added** (`t109-fmt.log`) — 13 in `db.rs`, 5 in the probe. The same four files taken from HEAD print **0 hunks** (`t109-fmt-head.log`), so those 18 were this card's and not the crate's shape. Applied with `--config newline_style=Unix` so the LF files stayed LF (CRLF 0 → 0), and rustfmt now prints **0 hunks** for all four (`t109-fmt2.log`), then both suites were run again against that tree |
+          | `node tools\char-audit.js` | **passed** — exit `0`, 159 file(s), CLEAN, before and after the formatting pass |
+          | `node tools\plan-refs.js` | exit `1`, as it is at HEAD by design: **354** citations — 15 definition-in-range, 17 name-in-range, 113 failed, 209 not measured. Nothing here was repaired |
+          | `npm run build`, then `npx svelte-check` | **not measured** — `git diff --name-only` for this card names no file under `apps\`, so the bundle a clip plays is still the one #108 measured. Nothing was rebuilt for this card, and this row says that rather than calling it green |
+
+          **Every new check, shown able to fail.** Each line changes one shipped rule on purpose,
+          runs `cargo test -p goon-core --lib`, and puts the file back; the harness compared a
+          SHA-256 of each file before and after and every restore is **byte for byte**
+          (`t109-inj-*.log`, table in `t109-injections.txt`). Cargo's own
+          `error: test failed, to rerun pass -p goon-core --lib` line is in each log, so a failure
+          is cargo's and not the harness's. The tree after the run is the tree before it.
+
+          | the rule broken on purpose | what the suite answered |
+          | --- | --- |
+          | `nullable()` says a tag count can be missing | **1 failed** (228 passed) — `query::a_tag_count_order_carries_no_unmeasured_term`, which pins the order at exactly two terms and keeps the `IS NULL` arm where it belongs |
+          | `default_dir()` flips the bare spelling to smallest-first | **9 failed** (220 passed) — `a_sort_spec_spells_keys_and_directions_in_order`, `a_sort_without_a_direction_means_the_fields_own`, `a_tag_count_order_reads_its_index_and_sorts_nothing`, `the_thin_end_of_the_library_comes_first`, and five of #97's fact-order checks, which read the same default |
+          | v13 indexes v16's column (live five-key list instead of the frozen four) | **110 failed** (119 passed) — every test that opens a vault, on `no such column: fact_tags` inside the v13 statement batch. This is the failure the frozen `FACT_SORT_KEYS_V13` exists to prevent, seen happening |
+          | the trigger stops holding the one definition (`SET fact_tags = 0`) | **5 failed** (224 passed) — `the_tag_count_triggers_hold_the_one_definition`, `the_kept_tag_count_follows_every_way_a_link_moves`, `the_fact_key_columns_answer_the_definitions_row_by_row`, `the_thin_end_of_the_library_comes_first`, `a_vault_that_predates_the_tag_count_ends_up_fully_indexed` |
+          | the two count indexes are never created (`fact_index_ddls()` reads v13's four) | **1 failed** (228 passed) — `every_fact_order_has_an_index_in_its_own_shape`, which counts the ten shipped indexes |
+          | v16 keeps the column but skips **its own** pair (`fact_index_ddls_for(&[])`) | **6 failed** (223 passed) — `a_tag_count_order_reads_its_index_and_sorts_nothing`, `a_vault_that_predates_the_tag_count_ends_up_fully_indexed`, `dropping_the_tag_pair_moves_no_answer`, `every_fact_order_has_an_index_in_its_own_shape`, `the_fact_indexes_change_nothing_a_reader_sees`, `v13_adds_the_indexes_to_a_vault_that_predates_them` |
+          | the update trigger watches `tag_id` instead of `item_id` | **2 failed** (227 passed) — `the_kept_tag_count_follows_every_way_a_link_moves` (a link handed to another item keeps a stale count on both items) and `the_tag_count_triggers_hold_the_one_definition` |
+
+          The nine new checks themselves, in one line each: the order is two terms and reads its
+          index (`a_tag_count_order_reads_its_index_and_sorts_nothing`,
+          `a_tag_count_order_carries_no_unmeasured_term`); the thin end is the first block and the
+          walk is monotone at three page limits (`the_thin_end_of_the_library_comes_first`); every
+          way a link moves is followed, with foreign keys on (`the_kept_tag_count_follows_every_way_a_link_moves`);
+          the trigger bodies *are* the one definition (`the_tag_count_triggers_hold_the_one_definition`);
+          a vault rewound to before the column ends up with all ten indexes, idempotently, and uses
+          its own new one (`a_vault_that_predates_the_tag_count_ends_up_fully_indexed`); a raw row
+          with no writer still answers 0 and refuses NULL
+          (`the_tag_count_column_cannot_answer_missing`); dropping the pair moves no answer
+          (`dropping_the_tag_pair_moves_no_answer`); and the box takes the word in both views
+          (`the_box_takes_sort_tags_in_both_views`).
+
+          **Not measured, said out loud.**
+
+          | not measured | why it stays open |
+          | --- | --- |
+          | that a person finds the thin items faster | there is no sort menu; the word exists in the box and the order works, and nobody measured a hand reaching for it |
+          | a real vault's count distribution | the numbers above are the fixture's. A scraped library has a longer tail of 1-tag and 2-tag items, and a bigger tie block is where a cursor is most likely to be wrong |
+          | SQLCipher | the probe is plaintext SQLite; every number here is a floor |
+          | a dedupe that re-homes thousands of links at once | the write study moves 500 links in and back out. A merge of 20 000 links pays the same per-link cost 20 000 times, and nobody timed that shape |
+          | the tag rail and `has:tags` against the new column | both still count the links themselves. They agree with the column at 100 k rows (drift 0) and do not read it, so a drift would show up in the count check, not in the rail |
+          | `sort:tags` under a tag on a live site | the order still sorts there (table above), and #97's live-page note stands: rule34 and e621 answers were not measurable from this box |
+          | whether the order should be offered as a chip next to the tag rail | a rule nobody has asked for |
+
 ## 4. House rules that prevent whole classes of damage
