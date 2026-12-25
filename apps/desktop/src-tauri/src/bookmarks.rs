@@ -11,7 +11,7 @@
 
 use crate::ingest::{self, Mode, SiteRef};
 use crate::jobs::JobHandle;
-use crate::{new_id, now_epoch, Core};
+use crate::{new_id, Core};
 use goon_core::db;
 use goon_core::media;
 use goon_core::model::{Item, Status};
@@ -164,6 +164,9 @@ pub async fn import_bookmarks(
     // Phase 1 — store items + sources. No network except local files, and the
     // vault lock is taken per bookmark so the UI can keep working.
     let mut pending = Vec::new();
+    // #106: one batch of stamps. The clock alone would give a fast import the same time for every
+    // bookmark, and then `sort:added` has nothing to order them by.
+    let mut stamps = crate::stamp_batch();
     for (idx, bm) in bookmarks.iter().enumerate() {
         if job.cancelled() {
             report.stopped = true;
@@ -196,7 +199,7 @@ pub async fn import_bookmarks(
                     } else if db::source_item_id(conn, &cls.site, &bm.url).is_some() {
                         Stored::Duplicate
                     } else {
-                        store_one(conn, bm, &cls, local.as_ref())
+                        store_one(conn, bm, &cls, local.as_ref(), &mut stamps)
                     }
                 }
             }
@@ -374,6 +377,7 @@ fn store_one(
     bm: &Bookmark,
     cls: &SiteRef,
     local: Option<&ingest::Meta>,
+    stamps: &mut goon_core::db::StampBatch,
 ) -> Stored {
     let title = pick_title(&bm.title, local.and_then(|m| m.title.as_deref()), cls);
     let id = new_id("b");
@@ -388,8 +392,8 @@ fn store_one(
         rating: None,
         notes: String::new(),
         version: local.and_then(|m| m.version.clone()),
-        created_at: now_epoch(),
-        updated_at: now_epoch(),
+        created_at: stamps.next_stamp(),
+        updated_at: stamps.next_stamp(),
     };
     if let Err(e) = db::insert_item(conn, &item) {
         return Stored::Failed(format!("could not store item: {e}"));

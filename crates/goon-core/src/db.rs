@@ -267,6 +267,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if v < 13 {
         migrate_v13(conn)?;
     }
+    if v < 14 {
+        migrate_v14(conn)?;
+    }
     Ok(())
 }
 
@@ -578,14 +581,122 @@ fn migrate_v13(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Timestamps in this schema are epoch **seconds as text** — the shape every
-/// command writes through `now_epoch()` in the desktop app, and the shape the
-/// `added:` / `updated:` query predicates compare against.
-pub fn now_epoch_text() -> String {
+/// #106: every stamp becomes `seconds.microseconds`, and the stamps a vault already holds are
+/// padded into the same shape rather than left as they are.
+///
+/// The padding is what keeps the stamp **one width**, which is the rule the grid's order leans on:
+/// `sort:added` and the grid read `created_at` / `updated_at` **as text**, and a uniform width is
+/// what makes text order and time order the same thing — that is what keeps the order on an index
+/// instead of a sort of the whole table (`filter_scale_probe` prints what a `CAST` costs).
+///
+/// Mixed widths, measured rather than assumed (`%TEMP%\goon-dev\mixed-width3.log`, SQLite's own
+/// order against the numeric order of the same seven stamps): a padded row and an unpadded row of
+/// the same ten-digit seconds **do** come out in time order, because `.` sorts before every digit.
+/// What breaks the identity is a stamp with a different number of *seconds* digits — a nine-digit
+/// legacy stamp lands out of order, and did before this step existed. That is pinned by
+/// `the_stamp_is_one_width_so_the_text_order_and_the_numeric_order_agree`. Padding happens anyway:
+/// one shape in the vault means the width rule is one test instead of a range of them, and a padded
+/// row is `x.000000` — the honest way to say a whole second.
+///
+/// Idempotent: `NOT LIKE '%.%'` matches only the old shape, so a vault that came through once
+/// changes nothing the second time. It also means only that shape is rewritten — no other fraction
+/// is touched. That is read out of the source, not measured against somebody's vault: every build
+/// of this app has written whole seconds (`as_secs`) or this shape, and nothing in `apps/desktop`
+/// or `crates/goon-core` writes a stamp by another route.
+fn migrate_v14(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "BEGIN;
+        UPDATE items SET created_at = printf('%s.000000', created_at) WHERE created_at NOT LIKE '%.%';
+        UPDATE items SET updated_at = printf('%s.000000', updated_at) WHERE updated_at NOT LIKE '%.%';
+        UPDATE meta SET value = '14' WHERE key = 'schema_version';
+        COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// Wall-clock microseconds since the epoch (#106).
+fn clock_us() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs().to_string())
+        .map(|d| d.as_micros() as u64)
         .unwrap_or_default()
+}
+
+/// Every stamp this process writes is at least one microsecond after the last one. Without the
+/// floor, a bulk action that writes faster than the clock ticks stamps a hundred items with the
+/// same time and `sort:added` has nothing left to order them by — it falls back to the item id,
+/// which is a hash and holds no time at all (#106).
+///
+/// The cost is a stamp ahead of the wall clock, and it is measured, not assumed: one unit of the
+/// stamp per write. At **millisecond** width that cost was measured at 100 000 writes — 99 965 ms,
+/// almost 100 seconds ahead — which is why the unit is the microsecond: the same 100 000-write run
+/// ends at most 100 ms ahead (`stamp_drift_at_import_scale` prints it, and
+/// `a_stamp_run_drifts_by_at_most_one_unit_a_write` holds the rate). A stamp ahead of the clock is a
+/// stamp that can name the wrong day under `added:` near midnight, so the width of the unit is not
+/// cosmetic. The alternative — letting two writes share a stamp — is a batch whose order cannot be
+/// recovered at all.
+fn stamp_us() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    use std::sync::atomic::Ordering;
+    let clock = clock_us();
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let take = clock.max(last + 1);
+        match LAST.compare_exchange_weak(last, take, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return take,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
+/// Timestamps in this schema are epoch **seconds with six decimal places of microseconds, as
+/// text** — `1766700000.250123`. The seconds part is still what `added:` / `updated:` compare
+/// against (`CAST(... AS INTEGER)` answers the whole second, pinned by
+/// `a_microsecond_stamp_keeps_its_day`), and the whole string stays one fixed width, which is what
+/// lets the grid order the TEXT column directly without a `CAST` and without losing its index
+/// (`a_millisecond_stamp_still_walks_the_updated_index` reads the plan back).
+///
+/// The fraction exists for one reason (#106): a bulk action writes faster than the clock ticks, so
+/// whole-second stamps gave a 102-bookmark import one shared time and left `sort:added` breaking
+/// ties on the item id — a hash, with no time in it. The operator asked for a millisecond; the
+/// microsecond is that, plus the room for the floor to cost microseconds instead of nearly two
+/// minutes (see [`stamp_us`]).
+pub fn now_epoch_text() -> String {
+    format_epoch_us(stamp_us())
+}
+
+fn format_epoch_us(us: u64) -> String {
+    format!("{}.{:06}", us / 1_000_000, us % 1_000_000)
+}
+
+/// The stamps for one bulk action: strictly increasing, whatever the clock does.
+///
+/// [`now_epoch_text`] already keeps a process-wide floor, so this is not the only thing standing
+/// between a batch and a tie — the batch's own guard is what survives a **clock adjustment**
+/// (sleep/wake, a sync moving the time backwards) in the middle of an import, when the floor's
+/// `max(clock, last+1)` would otherwise hand two items the same stamp again.
+pub struct StampBatch {
+    last_us: u64,
+}
+
+impl Default for StampBatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StampBatch {
+    pub fn new() -> Self {
+        StampBatch { last_us: 0 }
+    }
+
+    /// The next stamp in the batch: the process's next microsecond, or one after this batch's
+    /// previous item — whichever is later.
+    pub fn next_stamp(&mut self) -> String {
+        let us = stamp_us().max(self.last_us + 1);
+        self.last_us = us;
+        format_epoch_us(us)
+    }
 }
 
 /// #76 (stages S1 and S7) / #78: measure the facts that can only come from the
@@ -5161,6 +5272,298 @@ mod tests {
             "deleting the item takes its candidates with it"
         );
     }
+    // ---------- #106: stamps carry microseconds -------------------------------
+
+    /// The shape every new stamp is written in: ten digits of seconds, a dot, six of
+    /// microseconds. The fixed width is what lets `sort:added` order a TEXT column and still
+    /// mean time order; a variable width would put `.` (which sorts before every digit) in the
+    /// middle of a comparison.
+    #[test]
+    fn now_epoch_text_is_seconds_dot_microseconds() {
+        let s = now_epoch_text();
+        let (secs, us) = s
+            .split_once('.')
+            .expect("a stamp is seconds-dot-microseconds");
+        assert_eq!(secs.len(), 10, "seconds part of {s}");
+        assert_eq!(us.len(), 6, "microsecond part of {s}");
+        assert!(
+            secs.bytes().all(|c| c.is_ascii_digit()) && us.bytes().all(|c| c.is_ascii_digit()),
+            "{s} is not all digits"
+        );
+    }
+
+    /// The process-wide floor, checked where it is the only thing standing between two writes and
+    /// the same stamp: callers that stamp one item at a time (`now_epoch_text` in a loop, which is
+    /// what `+ zip`, `+Images` and the clip path do) never get a tie. Without the floor this fails,
+    /// because 500 calls fit inside a few microseconds of the clock.
+    #[test]
+    fn fast_single_stamps_never_tie() {
+        let stamps: Vec<String> = (0..500).map(|_| now_epoch_text()).collect();
+        let unique: std::collections::HashSet<&String> = stamps.iter().collect();
+        assert_eq!(
+            unique.len(),
+            stamps.len(),
+            "{} stamps, {} distinct — two writes got the same time, so a date order has nothing to sort on",
+            stamps.len(),
+            unique.len()
+        );
+        for w in stamps.windows(2) {
+            assert!(
+                w[0] < w[1],
+                "{} then {}: the stamps went backwards",
+                w[0],
+                w[1]
+            );
+        }
+    }
+
+    /// The cost of the floor in [`stamp_us`], measured rather than assumed: a run of fast
+    /// stamps never runs more than one microsecond a stamp ahead of the wall clock.
+    #[test]
+    fn a_stamp_run_drifts_by_at_most_one_unit_a_write() {
+        let before = clock_us();
+        let stamps: Vec<String> = (0..200).map(|_| now_epoch_text()).collect();
+        let after = clock_us();
+        let last_us = stamps
+            .last()
+            .and_then(|s| s.replace('.', "").parse::<u64>().ok())
+            .unwrap();
+        assert!(
+            last_us <= after + stamps.len() as u64,
+            "200 stamps ended at {last_us} us, clock was {after} — the floor drifted more than 1 us a write"
+        );
+        assert!(last_us >= before, "a stamp went backwards in time");
+    }
+
+    /// The two costs of #106 at import scale, printed rather than extrapolated. Ignored because it
+    /// measures: `cargo test -p goon-core stamp_drift_at_import_scale -- --ignored --nocapture`.
+    ///
+    /// Both numbers matter because they pull in opposite directions:
+    ///
+    /// | number | why it is a problem |
+    /// | --- | --- |
+    /// | ties in the run | two items with one stamp means `sort:added` orders them by the id hash, which is the complaint #106 was raised about |
+    /// | drift ahead of the clock | a stamp ahead of the clock can name the wrong day under `added:` near midnight |
+    #[test]
+    #[ignore]
+    fn stamp_drift_at_import_scale() {
+        const N: usize = 100_000;
+        let as_us = |s: &str| s.replace('.', "").parse::<u64>().unwrap();
+
+        let before = clock_us();
+        let singles: Vec<String> = (0..N).map(|_| now_epoch_text()).collect();
+        let after_singles = clock_us();
+        let distinct_singles = singles
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+
+        let mut batch = StampBatch::new();
+        let batched: Vec<String> = (0..N).map(|_| batch.next_stamp()).collect();
+        let after = clock_us();
+        let distinct_batched = batched
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+
+        println!("writes                 {N}");
+        println!("clock before           {before}");
+        println!("clock after singles    {after_singles}");
+        println!("clock after batched    {after}");
+        println!(
+            "one stamp per call     {} distinct, last stamp {} us ahead of the clock",
+            distinct_singles,
+            as_us(singles.last().unwrap()).saturating_sub(after_singles)
+        );
+        println!(
+            "one batch              {} distinct, last stamp {} us ahead of the clock",
+            distinct_batched,
+            as_us(batched.last().unwrap()).saturating_sub(after)
+        );
+    }
+
+    /// The whole point of #106: a bulk action writing 300 items faster than the clock ticks still
+    /// gives each one its own place in a date order — and the order is the order it was written.
+    #[test]
+    fn a_bulk_batch_never_gives_two_items_the_same_stamp() {
+        let mut batch = StampBatch::new();
+        let stamps: Vec<String> = (0..300).map(|_| batch.next_stamp()).collect();
+        assert_eq!(stamps.len(), 300);
+        assert_eq!(
+            stamps
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            300,
+            "a batch stamped two items alike"
+        );
+        for w in stamps.windows(2) {
+            assert!(w[0] < w[1], "{} must sort before {} as text", w[0], w[1]);
+        }
+        for s in &stamps {
+            assert_eq!(s.len(), 17, "{s} is not the fixed width");
+        }
+    }
+
+    /// A vault written by an older build has 10-character stamps. Padding them gives the vault one
+    /// shape instead of two, so the width rule stays one test rather than a set of cases about how a
+    /// short stamp and a long one compare (`migrate_v14` records what was measured about the mix).
+    #[test]
+    fn an_old_vaults_stamps_are_padded_into_the_new_shape() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '13' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES
+                 ('old_first','post','a','1760000000','1760000000'),
+                 ('old_last','post','b','1760000001','1760000001'),
+                 ('new_row','post','c','1760000000.500000','1760000000.500000');",
+        )
+        .unwrap();
+
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 14);
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT id, created_at FROM items ORDER BY created_at, id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            vec!["old_first", "new_row", "old_last"],
+            "text order is not time order: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .all(|(_, stamp)| stamp.len() == 17 && stamp.contains('.')),
+            "every stamp is one width after the step: {rows:?}"
+        );
+    }
+
+    /// `added:` still compares whole seconds. A stamp of `.999999` belongs to its own second, and the
+    /// day filter must not read it into the next day.
+    #[test]
+    fn a_microsecond_stamp_keeps_its_day() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        // 2026-12-25T00:00:00Z = 1798156800.
+        conn.execute_batch(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES
+                 ('last_microsecond_of_the_24th','post','a','1798156799.999999','1798156799.999999'),
+                 ('first_instant_of_the_25th','post','b','1798156800.000000','1798156800.000000');",
+        )
+        .unwrap();
+
+        for (day, want) in [
+            ("added:2026-12-24", "last_microsecond_of_the_24th"),
+            ("added:2026-12-25", "first_instant_of_the_25th"),
+        ] {
+            let plan = query::parse(day, Scope::Media).unwrap().plan();
+            let ids = page_items(&conn, Scope::Media, &plan, 10, None)
+                .unwrap()
+                .iter()
+                .map(|i| i.id.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, vec![want], "{day} answered {ids:?}");
+        }
+    }
+
+    /// The claim the operator made: bookmark 12 of 102 and bookmark 13 of 102 must sort apart.
+    /// Forty items stamped by one batch, then read back through the grid's own order.
+    #[test]
+    fn a_batch_of_items_keeps_its_import_order_under_sort_added() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let mut batch = StampBatch::new();
+        let written: Vec<String> = (0..40)
+            .map(|i| {
+                let item = crate::model::Item {
+                    id: format!("bulk-{i:02}"),
+                    kind: crate::model::ItemKind::Post,
+                    title: format!("imported {i}"),
+                    original_title: None,
+                    circle: None,
+                    status: crate::model::Status::Seen,
+                    dnf: false,
+                    rating: None,
+                    notes: String::new(),
+                    version: None,
+                    created_at: batch.next_stamp(),
+                    updated_at: batch.next_stamp(),
+                };
+                insert_item(&conn, &item).unwrap();
+                item.id
+            })
+            .collect();
+
+        let asc = query::parse("sort:added:asc", Scope::Media).unwrap().plan();
+        let page = page_items(&conn, Scope::Media, &asc, 100, None).unwrap();
+        assert_eq!(
+            page.iter().map(|i| i.id.clone()).collect::<Vec<_>>(),
+            written,
+            "sort:added:asc did not read the batch in the order it was written"
+        );
+
+        let desc = query::parse("sort:added:desc", Scope::Media)
+            .unwrap()
+            .plan();
+        let page = page_items(&conn, Scope::Media, &desc, 100, None).unwrap();
+        let mut expected = written.clone();
+        expected.reverse();
+        assert_eq!(
+            page.iter().map(|i| i.id.clone()).collect::<Vec<_>>(),
+            expected,
+            "sort:added:desc did not read the batch newest first"
+        );
+    }
+
+    /// #106's promise about cost, measured rather than argued: the grid's own date order still
+    /// walks `items_updated_idx` when the stamps it sorts are `seconds.milliseconds`. The plan is
+    /// printed, and what it prints is not the clean version of the claim:
+    ///
+    /// | line | meaning |
+    /// | --- | --- |
+    /// | `SCAN items USING INDEX items_updated_idx` | the stamp term is read in index order, not sorted |
+    /// | `USE TEMP B-TREE FOR LAST TERM OF ORDER BY` | the `items.id` tie-break is sorted — true of `GRID_ORDER` before the millisecond existed, and the reason a page cannot be read without it |
+    ///
+    /// So the check is in two halves: the index must be there, and the temp B-tree must be for the
+    /// **last term only**. A stamp shape that cannot be ordered as text moves that line to the whole
+    /// order (`USE TEMP B-TREE FOR ORDER BY`), which is the cost this card must not add.
+    #[test]
+    fn a_fractional_stamp_still_walks_the_updated_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let mut batch = StampBatch::new();
+        for i in 0..200 {
+            conn.execute(
+                "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES (?1,'post',?2,?3,?4)",
+                params![format!("s{i:03}"), i.to_string(), batch.next_stamp(), batch.next_stamp()],
+            )
+            .unwrap();
+        }
+        let plan = explain_plan(
+            &conn,
+            &format!("SELECT items.id FROM items{GRID_ORDER} LIMIT 25"),
+            &[],
+        );
+        assert!(
+            plan.iter().any(|l| l.contains("items_updated_idx")),
+            "the grid's date order does not use its index: {plan:?}"
+        );
+        let sorts: Vec<&String> = plan.iter().filter(|l| l.contains("TEMP B-TREE")).collect();
+        assert_eq!(
+            sorts,
+            vec![&"USE TEMP B-TREE FOR LAST TERM OF ORDER BY".to_string()],
+            "the stamp term must be read in index order; only the id tie-break may be sorted: {plan:?}"
+        );
+    }
+
     // ---------- #76 stage S3: the planned predicate, run -----------------------
 
     use crate::query::{self, Plan, Scope};
@@ -5169,10 +5572,11 @@ mod tests {
     /// written with this module's own helpers where they reach, so a fixture bug
     /// cannot hide a planner bug. Every id and title here is invented.
     ///
-    /// The stamps are ten digits wide on purpose: `updated_at` is TEXT and the
+    /// The stamps here are all one width on purpose: `updated_at` is TEXT and the
     /// grid orders by it without a `CAST`, which is only the same thing as a
     /// numeric order while every stamp has the same width. That is the contract
-    /// `now_epoch_text()` keeps, and `items_updated_idx` is the index the page
+    /// `now_epoch_text()` keeps — ten digits of seconds plus `.mmm` since #106 — and
+    /// `items_updated_idx` is the index the page
     /// walks — a `CAST` there would trade that index for a sort of the whole table,
     /// which is exactly the cost `filter_scale_probe` prints for `added:`.
     ///
@@ -5531,20 +5935,30 @@ mod tests {
     /// check instead of as a comment. `GRID_ORDER` sorts `updated_at` **as stored**
     /// (TEXT), `added:`/`updated:` compare `CAST(updated_at AS INTEGER)`, and the
     /// cursor compares the same TEXT the order sorts. Those are one order only while
-    /// every stamp has one width. The width is what epoch seconds give from
-    /// 2001-09-09 to 2286-11-20; a stamp-format change would break the `ORDER BY`,
-    /// the cursor and the date predicates together, and this is the test that notices.
+    /// every stamp has one width. Since #106 that width is seventeen — ten digits of
+    /// seconds, a dot, six of microseconds — and it is held uniform by the v14 padding
+    /// step (`an_old_vaults_stamps_are_padded_into_the_new_shape`), not by the clock. A
+    /// stamp-format change would break the `ORDER BY`, the cursor and the date predicates
+    /// together, and this is the test that notices.
     #[test]
     fn the_stamp_is_one_width_so_the_text_order_and_the_numeric_order_agree() {
         let stamp = now_epoch_text();
         assert_eq!(
             stamp.len(),
-            10,
-            "the app writes epoch seconds as TEXT: {stamp}"
+            17,
+            "the app writes epoch seconds and microseconds as one fixed-width TEXT: {stamp}"
         );
+        let (secs, us) = stamp.split_once('.').expect("seconds dot microseconds");
+        assert_eq!(secs.len(), 10, "ten digits of seconds: {stamp}");
+        assert_eq!(us.len(), 6, "six digits of microseconds: {stamp}");
         assert!(
-            stamp.chars().all(|c| c.is_ascii_digit()),
+            secs.bytes().all(|c| c.is_ascii_digit()) && us.bytes().all(|c| c.is_ascii_digit()),
             "and nothing else: {stamp}"
+        );
+        assert_eq!(
+            stamp.replace('.', "").parse::<u64>().unwrap() / 1_000_000,
+            secs.parse::<u64>().unwrap(),
+            "the microseconds must not shift the second the stamp names"
         );
 
         let conn = Connection::open_in_memory().unwrap();

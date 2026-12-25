@@ -4332,4 +4332,120 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         | the browser profile that was on the machine first | `%LOCALAPPDATA%\dev.goonflow.desktop` is still there — 516 files / 92 500 779 bytes at the start of the measured run. The app stopped writing it, and `Scrub now` clears the browsing data of the profile the app is using now — not that leftover folder; deleting a browser profile nobody asked to delete is #101's call, not this card's |
         | tauri refusing a bad override at runtime | the override is validated while the config is parsed (`tauri-utils-2.10.2 src/config.rs:3233-3237`), which is why a wrong value is loud instead of the silent default `data_directory` takes; no run here hands it a wrong value to watch |
 
+75. **Does a bulk import leave every item its own place in a date order** (#106, the operator's
+         P0: *"102 bookmarks, one timestamp, `sort:added` reads them back in hash order"*).
+
+         **The cause, and the size of it.** `now_epoch_text()` read `as_secs()` — whole seconds — and
+         a bulk action writes faster than the clock ticks: `store_one` stamps per bookmark
+         (`bookmarks.rs:372`), the folder scan stamps one per game (`importer.rs:342`), the video
+         batch one per file (`importer.rs:533`). Ties then fall to `order_terms`' last term, the item
+         id, which is ten random bytes in hex (`lib.rs::new_id`) and holds no time. Measured on the
+         code path that shipped: **500 calls to the clock-only stamp gave 1 distinct stamp**
+         (`%TEMP%\goon-dev\stamp-inject2.log`, exit `101`) — 500 items, one time, order by hash.
+
+         **The shape now: `seconds.microseconds`, seventeen characters, `1766700000.250123`.** Two
+         guards keep it strictly increasing, and they are independent layers:
+
+         | guard | what it covers | what it costs |
+         | --- | --- | --- |
+         | a process-wide floor in `stamp_us` — every stamp is at least one unit after the last | callers that stamp one item at a time in a loop (`+ zip`, `+Images`, the clip path), which is where the tie actually came from | a stamp ahead of the wall clock, one unit per write |
+         | `StampBatch`, held by the three bulk writers | a **clock adjustment** mid-import: the floor's `max(clock, last+1)` hands two items the same stamp again if the clock jumps backwards, the batch's own counter does not | the same, per batch |
+
+         **The unit is the microsecond because the cost was measured, not because it was asked for.**
+         The operator asked for a millisecond, and at millisecond width the floor costs a
+         millisecond a write: a tight 100 000-write run ended **99 965 ms ahead of the clock** — nearly
+         two minutes in the future (`%TEMP%\goon-dev\stamp-drift.log`). A stamp ahead of the clock is a
+         stamp that can name the wrong day under `added:` near midnight, so the unit was widened to
+         the microsecond before shipping. The same run at microsecond width, on the tree that
+         shipped (`%TEMP%\goon-dev\stamp-us-final.log`):
+
+         | run | distinct out of 100 000 | last stamp ahead of the clock |
+         | --- | --- | --- |
+         | one stamp per call (the floor) | **100 000** | 70 046 microseconds |
+         | one batch (the batch guard) | **100 000** | 108 630 microseconds |
+         | floor removed — what an app that trusts the clock does (`%TEMP%\goon-dev\stamp-us-inject2.log`) | **28 473** | 0 microseconds |
+
+         So the floor buys 71 527 items their own place in the order, and pays 70 ms of clock. Both
+         halves are printed by one ignored measurement, `stamp_drift_at_import_scale`
+         (`cargo test -p goon-core stamp_drift_at_import_scale -- --ignored --nocapture`); a skipped
+         test is not reported as green, which is why its numbers come from the named run.
+
+         **The migration is schema v14** (`SCHEMA_VERSION` 13 → 14): `UPDATE … printf('%s.000000', …)
+         WHERE created_at NOT LIKE '%.%'` on both stamps, so an existing vault gets one shape. It
+         rewrites only the whole-second shape, because every build of this app has written whole
+         seconds or this shape — read out of the source, not measured against somebody's vault.
+         Padding is not as load-bearing as it first looks, and that was measured: a scratch run
+         against SQLite's own order (`%TEMP%\goon-dev\mixed-width3.log`) found a 14-character
+         `.999999` row and a 10-character whole-second row **do** stay in time order, because `.`
+         sorts before every digit and the seconds part is the same length. What breaks text order is
+         a stamp with a different number of *seconds* digits — the nine-digit legacy row landed last
+         of seven, out of time order — and that was true before this card. Padding is done anyway, so
+         the vault answers one shape and the width rule stays one test.
+
+         **The order's cost, read out of the plan rather than argued.** `a_fractional_stamp_still_walks_the_updated_index`
+         prints the grid's own statement over 200 app-shaped stamps:
+
+         | plan line | meaning |
+         | --- | --- |
+         | `SCAN items USING INDEX items_updated_idx` | the stamp term is read in index order |
+         | `USE TEMP B-TREE FOR LAST TERM OF ORDER BY` | the `items.id` tie-break is sorted — the shape `GRID_ORDER` has always had |
+
+         The check is in two halves on purpose: an order that stops being text-sortable moves that
+         second line to `USE TEMP B-TREE FOR ORDER BY`, which is the cost this card must not add. The
+         same two lines come back for the old ten-character shape (`%TEMP%\goon-dev\plan-shape.js`,
+         `plan-shape.log`), so the width changed and the plan did not.
+
+         **Ten checks, nine of them new.**
+
+         | check | what it pins |
+         | --- | --- |
+         | `now_epoch_text_is_seconds_dot_microseconds` | ten digits of seconds, a dot, six of microseconds, nothing else |
+         | `fast_single_stamps_never_tie` | 500 one-at-a-time stamps, 500 distinct, none out of order — **the check that fires on the inject** |
+         | `a_bulk_batch_never_gives_two_items_the_same_stamp` | 300 stamps from one batch: 300 distinct, strictly increasing text order, all seventeen wide |
+         | `a_batch_of_items_keeps_its_import_order_under_sort_added` | 40 items inserted by one batch read back through `page_items` in import order under `sort:added:asc`, reversed under `sort:added:desc` — the operator's 102-bookmark complaint, in 40 rows |
+         | `a_microsecond_stamp_keeps_its_day` | `added:2026-12-24` still answers the row stamped `1798156799.999999`, and `added:2026-12-25` answers `1798156800.000000` — the fraction must not cross the second `CAST(… AS INTEGER)` names |
+         | `an_old_vaults_stamps_are_padded_into_the_new_shape` | a version-13 vault with two ten-character stamps and one fractional row: after `init_schema` the version is 14, every stamp is seventeen wide, and the row order is the time order |
+         | `a_stamp_run_drifts_by_at_most_one_unit_a_write` | the floor's drift, bounded: 200 stamps end no more than 200 microseconds ahead of the clock, and no stamp goes backwards |
+         | `stamp_drift_at_import_scale` | prints the table above. Ignored — it measures, so the suite neither counts it as green nor pays 100 000 stamps on every run |
+         | `a_fractional_stamp_still_walks_the_updated_index` | the plan table above |
+         | `the_stamp_is_one_width_so_the_text_order_and_the_numeric_order_agree` | amended, not new: it asked for a 10-character stamp and would have failed the moment the fraction existed. It now asks for seventeen, and keeps its nine-digit counter-example |
+
+         **Shown able to fail.** Two injections, both against the tree that shipped, both restored
+         afterwards with `git diff` as the proof rather than a rebuilt exe hash:
+
+         | injected | what fired |
+         | --- | --- |
+         | the floor removed, **millisecond** width (the old code path) | exit `101`: `fast_single_stamps_never_tie` — *500 stamps, 1 distinct — two writes got the same time, so a date order has nothing to sort on* (`%TEMP%\goon-dev\stamp-inject2.log`) |
+         | the floor removed, **microsecond** width | exit `101`: the same test, *500 stamps, **201** distinct* (`%TEMP%\goon-dev\stamp-us-inject.log`), and the 100 000-write run answered **28 473** distinct (`stamp-us-inject2.log`). This is the record of why the microsecond alone is not the fix and the floor is still needed |
+
+         One of the card's own claims was wrong and the check caught it: the first version of the plan
+         test asserted no temp B-tree at all. It failed on the tree that shipped
+         (`%TEMP%\goon-dev\stamp-core-test4.log`) with `USE TEMP B-TREE FOR LAST TERM OF ORDER BY` —
+         the `items.id` tie-break, which was always sorted and never was the thing at stake. The
+         assertion now pins which term is sorted instead of the claim that none is.
+
+         **Gates on the tree that shipped.**
+
+         | check | result |
+         | --- | --- |
+         | `cargo test -p goon-core --lib` | exit `0` — 215 passed, 0 failed, 3 ignored (`%TEMP%\goon-dev\stamp-us-test2.log`). 207 passed before the eight new checks |
+         | `tools\run-test.ps1 -tag m106b` | exit `0` — **435 passed, 0 failed, 16 ignored** (`%TEMP%\goon-dev\stamp-m106b.log`); the same suite read 427 / 0 / 15 at `0051c0c` |
+         | `cargo clippy --workspace --all-targets` | exit `0`, 4 warnings, all of them the pre-existing lines in `companion.rs`, `video.rs`, `videothumb.rs` (`%TEMP%\goon-dev\stamp-us-clippy.log`). One new warning did fire — `StampBatch::next` "can be confused for `Iterator::next`" — and the method is `next_stamp` now (`%TEMP%\goon-dev\stamp-clippy.log` is that run) |
+         | `rustfmt --edition 2021 --check` on `db.rs`, `goon-core/src/lib.rs`, `importer.rs`, `bookmarks.rs` | exit `0`, no hunks |
+         | the same on `apps/desktop/src-tauri/src/lib.rs` | 7 hunks — 450, 457, 515, 522, 529, 1970, 2103 — the seven item 74 already recorded, moved +4 by this card's insert; none of them is a line written here |
+         | `npm run build` in `apps\desktop`, then `npx svelte-check` | exit `0` both, **0 errors, 0 warnings**. This card touches no frontend file; the run is the untouched-state check, not a claim about a change (`%TEMP%\goon-dev\stamp-svelte.log`) |
+         | `node tools\char-audit.js` | exit `0` — 155 file(s) audited, **CLEAN** |
+         | `node tools\plan-refs.js` | exit `1`, as it was at `0051c0c`: **15 definition-in-range, 16 name-in-range, 114 failed, 209 not measured** against **15 / 18 / 112 / 209** at `0051c0c` (`%TEMP%\goon-dev\planrefs-final106.log`). Two of the plan documents' citations moved out of range because this card added 414 lines to the file they point into; a shift-search over every failed citation found none of them correct at the shifted line either, so they were already wrong for another reason and `docs/plan/*` is a historical record — left alone, not repaired here |
+
+         **Not measured, said out loud.**
+
+         | not measured | why it stays open |
+         | --- | --- |
+         | how many rows in the operator's own vault share a stamp | their library, on their machine. The claim that the tie is common is theirs, and the code path that makes it certain is measured here |
+         | a window showing a date from a fractional stamp | the three readers of a stamp in the frontend (`GamesView.svelte:593`, `ItemEditor.svelte:706`, `SettingsPanel.svelte:217`) all go through `Number(stamp) * 1000`, which takes a decimal — read out of the source. No window was opened to watch one render |
+         | an app **downgrade** writing 10-character stamps into a migrated vault | the mixed-width scratch run says the order holds; no run actually installed an older build over a v14 vault |
+         | the drift inside a real import | the 70 ms figure is a tight loop of `now_epoch_text()` calls. A real import does disk work per item, which is slower than the floor needs, so the real drift is expected to be smaller — expected, not measured |
+         | `added:` crossing midnight under drift | the bound is measured (1 unit a write), the consequence at the day boundary is arithmetic, not a run |
+         | the nine-digit legacy stamp | it is out of order as text and was before this card. `the_stamp_is_one_width_…` pins that it *stays* pinned; nothing here fixes stamps from before 2001-09-09 |
+
 ## 4. House rules that prevent whole classes of damage

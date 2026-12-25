@@ -36,10 +36,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(crate) fn now_epoch() -> String {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs().to_string())
-        .unwrap_or_default()
+    goon_core::db::now_epoch_text()
+}
+
+/// The stamps for one bulk action, so a batch of imports gets one place each in a date order
+/// (#106). `now_epoch` alone cannot promise that: a bookmark import inserts faster than the clock
+/// ticks, and whole-second stamps gave 102 bookmarks the same time.
+pub(crate) fn stamp_batch() -> goon_core::db::StampBatch {
+    goon_core::db::StampBatch::new()
 }
 
 pub(crate) fn new_id(prefix: &str) -> String {

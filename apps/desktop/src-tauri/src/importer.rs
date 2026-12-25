@@ -8,7 +8,7 @@
 //! Everything lands as a normal item the user can then correct.
 
 use crate::jobs::JobHandle;
-use crate::{new_id, now_epoch, Core};
+use crate::{new_id, now_epoch, stamp_batch, Core};
 use goon_core::db;
 use goon_core::media;
 use goon_core::model::{Item, ItemKind, Status};
@@ -345,7 +345,9 @@ fn import_game_dirs(
     report: &mut GameImportReport,
     job: &JobHandle,
 ) {
-    let now = now_epoch();
+    // #106: the folder scan can stamp hundreds of games in one second, which is exactly the case
+    // where a clock read gives every one of them the same date.
+    let mut stamps = stamp_batch();
     for (i, dir) in dirs.iter().enumerate() {
         if job.cancelled() {
             report.stopped = true;
@@ -379,6 +381,7 @@ fn import_game_dirs(
         }
 
         let id = new_id("g");
+        let now = stamps.next_stamp();
         let item = Item {
             id: id.clone(),
             kind: ItemKind::Game,
@@ -536,6 +539,8 @@ pub fn import_video_files(
         return Err("no files selected".into());
     }
     let mut report = VideoImportReport::default();
+    // #106: a video batch is written far faster than a whole second passes.
+    let mut stamps = stamp_batch();
     for (i, p) in paths.iter().enumerate() {
         if job.cancelled() {
             report.stopped = true;
@@ -564,7 +569,7 @@ pub fn import_video_files(
             report.skipped += 1;
             continue;
         }
-        let now = now_epoch();
+        let now = stamps.next_stamp();
         let id = new_id("v");
         let item = Item {
             id: id.clone(),

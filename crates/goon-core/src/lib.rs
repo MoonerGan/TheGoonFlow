@@ -20,7 +20,7 @@ mod audit;
 /// `items`; 11 (#76 stage S7 / #78) adds the two probe-note columns and the "still waiting
 /// to be measured" partial indexes; 10 (#76 stage S1) is the tag-provenance and
 /// media-facts rebuild.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// True when a game's self-reported title identifies the *tool* rather than the
 /// game. Repack installers and RPG Maker / NW.js projects ship placeholder
