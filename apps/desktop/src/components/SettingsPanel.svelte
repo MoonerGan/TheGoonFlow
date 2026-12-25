@@ -35,6 +35,7 @@
   } from "../lib/api";
   // One-shot results are toasts; persistent state (a site off, a key unarmed, a
   // cookie stale) stays here, where it can still be read after the moment passes.
+  import { loadPlayback, playback, savePlayback } from "../lib/playback.svelte";
   import { bad, info, toast, warn } from "../lib/toast.svelte";
 
   let siteInfos = $state<SiteInfo[]>([]);
@@ -94,6 +95,8 @@
     try {
       scrubOnLock = (await getScrubSettings()).scrubOnLock;
     } catch {}
+    // #108: how a clip plays lives in the vault, and the viewer reads the same record.
+    await loadPlayback();
     try {
       chrome = await getChrome();
     } catch {}
@@ -397,6 +400,36 @@
   Local files
 </div>
 {@render siteRows(localSites)}
+
+<div class="group-title" title="how a clip plays when you open one; kept with the vault, not this machine">
+  Player
+</div>
+<div class="row">
+  <label class="inline-check" title="play again from the start when a clip ends">
+    <input
+      type="checkbox"
+      checked={playback.loopVideo}
+      onchange={() => void savePlayback({ loopVideo: !playback.loopVideo })}
+    />
+    loop
+  </label>
+  <label class="inline-check" title="the browser's own play / pause / seek bar">
+    <input
+      type="checkbox"
+      checked={playback.showControls}
+      onchange={() => void savePlayback({ showControls: !playback.showControls })}
+    />
+    show controls
+  </label>
+  <label class="inline-check" title="the clip plays without sound">
+    <input
+      type="checkbox"
+      checked={playback.muted}
+      onchange={() => void savePlayback({ muted: !playback.muted })}
+    />
+    mute
+  </label>
+</div>
 
 <div class="group-title" title="every fetch goes through it: clip, enrich, update checks, match search, video">
   Network

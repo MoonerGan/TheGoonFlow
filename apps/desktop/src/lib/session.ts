@@ -18,6 +18,7 @@
 import { getStatus, lockVault, nukeVault } from "./api";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { clearMediaCache } from "./mediacache.svelte";
+import { resetPlayback } from "./playback.svelte";
 import { clearToasts } from "./toast.svelte";
 
 /** Poll slow enough to be free, fast enough that re-showing a panic-hidden
@@ -37,6 +38,9 @@ export function endVaultSession(): void {
   clearMediaCache();
   // A toast can name an item, a site or a path. It goes with the session.
   clearToasts();
+  // #108: the player's three switches came out of one vault's `meta`. The next vault's own
+  // copy is read again on unlock, so what is held in memory goes with the session too.
+  resetPlayback();
 }
 
 /** Seed with the state the app currently believes it is in; every route that

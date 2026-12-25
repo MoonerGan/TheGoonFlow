@@ -19,6 +19,7 @@
     type ItemSummary,
     type MediaFrame,
   } from "../lib/api";
+  import { loadPlayback, playback } from "../lib/playback.svelte";
   import { toast } from "../lib/toast.svelte";
   import {
     clampScale,
@@ -241,6 +242,29 @@
    * from its own `loadedmetadata`.
    */
   let videoEl = $state<HTMLVideoElement | null>(null);
+  /**
+   * #108: how a clip plays belongs to the person watching, not to this file. The three switches
+   * live in the vault and in one shared record, so the panel that writes them and the viewer that
+   * reads them cannot hold two different answers.
+   *
+   * The read happens before the `<video>` is built (`playbackReady` gates that branch) because a
+   * switch that arrives after the element exists arrives after the element was asked to load. What
+   * the browser actually decides about `autoplay`, muted or not, has not been read off this runtime
+   * — `tools/playback-autoplay-probe.js` is the tool for that, and `docs/TESTING.md` records that it
+   * has not run.
+   */
+  let playbackReady = $state(false);
+  onMount(() => {
+    // `finally` rather than `then`: the read already turns a refused command into the defaults, and
+    // the gate must open whatever it answers with. A `<video>` that never gets built because a
+    // setting could not be read is a worse failure than a clip that plays by the defaults.
+    void loadPlayback().finally(() => {
+      playbackReady = true;
+    });
+  });
+  // No effect here to push `muted` onto the element: the compiler already writes it as a property
+  // (`video.muted = …`, measured from svelte 5.57.3's emit) before the element is appended, and
+  // re-runs that write when the switch moves. A second copy here would be a second owner.
   $effect(() => {
     const v = videoEl;
     if (!v) return;
@@ -775,7 +799,7 @@
          used to be sized by whatever happened to be on it, so a card with a
          360 px tile opened into a stage that grew twice in the first second. -->
     <div class="frame-box">
-      {#if playSrc}
+      {#if playSrc && playbackReady}
         <!-- svelte-ignore a11y_media_has_caption -->
         <!-- #79: the bytes stream by range from the app's own loopback media
              stream — `playSrc` is a session url, never a path or an origin.
@@ -784,12 +808,19 @@
              (see videoEl below). Measured live on 2026-11-23 without this: the
              element was laid out at 1280×954 inside a stage that had 712 px of
              height, Fit and 1:1 did nothing, and the bar described the tile that
-             had stood in for it ("360×268 px"). -->
+             had stood in for it ("360×268 px").
+             #108: `controls`, `loop` and `muted` come from the vault's player
+             record instead of this markup. Measured from the installed compiler
+             (tools/svelte-muted-check.js): all three are written as element
+             properties before the element is appended, so a mute is on the element
+             by the time the page asks it to load. What the browser then decides
+             about `autoplay` is not measured here. -->
         <video
           src={playSrc}
-          controls
-          loop
+          controls={playback.showControls}
+          loop={playback.loopVideo}
           autoplay
+          muted={playback.muted}
           bind:this={videoEl}
           class:sized={!!drawn}
           style={frameStyle}

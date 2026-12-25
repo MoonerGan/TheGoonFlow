@@ -141,6 +141,9 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\clean-tree-build.ps1` | #80: does one commit build one exe? Exports HEAD with `git archive`, re-hashes every exported file against its own blob object, builds the UI and the workspace in that tree with its own `CARGO_TARGET_DIR`, and compares the frontend digest and the exe sha256 with the build `run-release.ps1` recorded. One line per question in the house's three states, `PASS` / `FAIL` / `NOT MEASURED`; exit 0 all measured questions held, 1 one did not, 4 something was not measured, 2 it refused (dirty tree, a release build holds the lock, no `node_modules` to build the UI with). It deletes the export and its target folder at the end, so it costs ~1-2 GB only while it runs (`-keep` leaves them). Measured at tips `b064f37` and `fba0477`: exit **1** both times — the export builds the identical frontend digest and never the recorded exe (item 58) |
 | `tools\scratch-census.js` | #83: how much test scratch is sitting in `%TEMP%` — entries, files, bytes, age and a per-family breakdown under one name prefix, reparse points skipped so a junction cannot inflate the total. Exit 0 measured / 4 no temp folder to read. A **census, not a gate**: a kept folder, a leaked folder and another run's live folder look the same from outside, so the gate is in the tests (`the_scratch_guard_removes_the_folder_it_made`, and `facts.rs`'s scale test asserting its own prefix empty). It reads and never deletes (item 57) |
 | `tools\codec-id.js` | #74: which codec a container declares, read out of the file's own header (Matroska `CodecID`, MP4 sample-entry fourcc), because the tile path never reads one and a matrix row can only name the container it sniffed. Read-only; a file it cannot read is named and costs the run its exit code rather than printing a guess. Exit 0 every file answered / 1 one unreadable / 4 no file named (item 56) |
+| `tools\playback-autoplay-probe.js` | #108, two questions in the shipping runtime: what this WebView2 decides about `autoplay`, and whether the vault's player record reaches the element the app builds. The exe runs in its own scratch folder (`%TEMP%\goon-playback-probe`, so its `app-data` lands beside it), a loopback fixture host the probe starts itself, and the page is **proved to be this run's** before anything is measured — `app_status.appData.path` inside the scratch folder *and* `plugin:app|identifier` answering the identifier the exe was built with. Five hand-built `<video>` cases (unmuted `autoplay`, muted before it is attached, mute moved while a clip is open, `play()` with no gesture, `play()` after a trusted click), then the app's own viewer under real mouse clicks: the defaults, a real click on the *mute* box read back out of the vault, the element under mute on a page reloaded so its record came from the vault, controls off, loop off, and Lock + Unlock + reload for "kept with the vault". A switch write is a command the page sends and an answer that lands later, so the vault is read until it answers or a bounded wait runs out, and the read count and milliseconds print with the answer. It separates **PROBLEMS** (the app answered wrong) from **NOT MEASURED** (this run did not get to ask), prints both, and exits non-zero for either; `--self-check` answers 25 canned cases across the identity rule, the vault-open rule, the play-url leak rule — the app's own `/vault/<id>` route is *not* a leak — and the stale-instance guard. `--probe-identifier <id>` runs beside an instance this probe did not start, on an exe built with a different identifier, which is the only route on a busy box: a second launch under the shipped identifier is answered by the running instance and never opens a webview. Exits `0` measured and held, `1` a check broke, `3` the probe failed, `4` not measured (item 77) |
+| `tools\svelte-muted-check.js` | #108, no vault and no window: it compiles **the shipped `Viewer.svelte`** with the project's own compiler and reads the emit — the mute must be written as a **property** (`video.muted = …`) *before* `$.append`, inside a reactive block that is still open, so the value is on the element before the page asks it to load. `controls` and `loop` are held to the same shape, and the look-alike `defaultMuted={…}` spelling must fail the same test. A fixture of its own is not proof: one earlier version fed the compiler `let muted = $state(false)` that nothing ever wrote, the fold turned it into a constant, and the check passed for a rule it had never measured. Exit `0` held / `1` it does not (item 77) |
+| `tools\media-fixture.js` | #108: the **one copy** of the fixture bytes three probes each used to write — a 30 s PCM16 WAV, the same PCM inside an MP4 (`sniff_media` reads `ftyp`, and this WebView2 refuses `ipcm` and PCM-in-WebM, while a WAV is no `VIDEO_EXTS` entry), a bigger MP4, and the bare PCM. `webview-range-probe.js --fixtures-only` prints each file's sha256 and walks the tree for a stray copy, which is how the move is proven: byte identity, not a re-run of the slow probe (item 77) |
 
 Safety rules for this group:
 
@@ -4561,5 +4564,123 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
          | the write cost of the wider key on its own | the probe's *keeping a key current* line times all four keys in one `UPDATE`, so the URL's share is inside that number, not separated from it |
          | the probe's whole run, every section, on the fixed tree | the two sections this card needed each ran under its own flag and printed what it skipped. No no-flag run has been made since the drop-index fix, so item 72's full scale record is not re-confirmed end to end by this card |
          | an item that gains a source with a *lower* id later | `sources.id` order is insertion order; a merge moves rows with their ids, so a keeper can inherit a dropped item's URL as its first. `a_merge_moves_fact_keys_with_the_rows` pins the case where it does not; nobody measured the case where it does |
+
+77. **Does a clip play the way the vault was told to, and does that survive a restart**
+          (#108: *"remember mute / loop / show-controls per vault. Measuring autoplay is the
+          first thing this card does"*).
+
+          **What shipped.** Three switches kept with the vault, one record inside the app, and a
+          viewer that reads them instead of deciding for itself.
+
+          | piece | where | what |
+          | --- | --- | --- |
+          | the keys | `meta`: `playback.loop`, `playback.controls`, `playback.muted` | `1` / `0`, **not** row-or-nothing. A switch whose default is *on* has to be able to say *off* and have that survive, and "no row means off" cannot say it. A vault that was never asked plays loop on, controls on, with sound (`lib.rs:1210-1252`) |
+          | the commands | `get_playback_settings`, `set_playback_settings` (`lib.rs:1254-1282`) | the write takes all three and answers with what the vault holds, read back through the same function a later open uses, so the panel cannot end up wearing a value the vault never agreed to |
+          | the shared record | `apps\desktop\src\lib\playback.svelte.ts` | one module, written by the panel and read by the viewer; the viewer and the panel are not parent and child, so a prop chain would put a copy of the answer in each. `resetPlayback()` runs from `endVaultSession()`, so the next vault's own copy is read again |
+          | the element | `Viewer.svelte:802-823` | `controls`, `loop`, `autoplay`, `muted` from the record, behind `playbackReady` so no clip is ever opened before the vault has answered |
+          | the panel | `SettingsPanel.svelte:404-432` | one *Player* group, three rows: loop / show controls / mute |
+
+          **Autoplay first, as the card asked** (`tools\playback-autoplay-probe.js`, section A: a
+          30 s PCM WAV served by a loopback host the run starts, five hand-built `<video>` cases).
+
+          | what this runtime was asked | what it answered |
+          | --- | --- |
+          | an `autoplay` clip **with sound** | **started.** The card's premise — that an unmuted clip will not start on its own, so mute is needed — is not supported by this runtime |
+          | the same clip muted before it is attached | started |
+          | mute moved while a clip was open | started |
+          | `play()` called by code, no gesture at all | started (`play` resolved). Sound and gesture are not gated here the way the web's usual rules say |
+          | `play()` after a trusted click | started |
+
+          So what the mute switch buys is measured, and what it does not buy is measured: a clip the
+          app opens plays whether or not it is muted, and muting it does not make it start.
+
+          **The switch, in the viewer the app itself opens, under a real mouse** (section B: the
+          probe's own scratch vault, the page proven to be this run's by its own data folder *and*
+          its app identifier, real `Input.dispatchMouseEvent` clicks, the element the app built).
+
+          | case | what the vault answered | what the app's own `<video>` answered | the clock |
+          | --- | --- | --- | --- |
+          | defaults, nobody asked | `{loop:true, controls:true, muted:false}` | `muted=false loop=true controls=true` | moved 0.31 → 2.31 s, readyState 4 |
+          | a real click on the *mute* box | **`muted:true`** — on the **second** read, 854 ms and 2 reads after the click | not asked in this case; the click's case ends at the vault | — |
+          | mute in the vault, page reloaded so the record was loaded rather than clicked | `{loop:true, controls:true, muted:true}` | `muted=true loop=true controls=true` | moved 0.22 → 2.22 s |
+          | controls off | `showControls:false` | `controls=false` | moved |
+          | loop off | `loopVideo:false` | `loop=false` | moved |
+          | after Lock + Unlock + a reload | `{loopVideo:false, showControls:true, muted:true}` | `muted=true loop=false controls=true` | moved 0.18 → 2.19 s |
+
+          The bytes came from the app's own stream every time: `media stream 206 …/vault/1
+          range=bytes 0-480548/480549` in the run's kept `app-stderr.log`. The full run was made
+          twice and both passed (`m108-beside10.log`, `m108-keep.log`, exit `0`); the `--self-check`
+          is 25 canned cases, exit `0`.
+
+          **Three probe faults this card found, each of which had reported a working app as
+          broken.** None of them was in the shipped code, and all three are recorded because the
+          alternative — quietly deleting the rows they produced — loses the reason.
+
+          | what the probe did | what it printed | what was actually true |
+          | --- | --- | --- |
+          | read the vault **once**, the instant the click landed | `B/mute-on: a real mouse click moved the checkbox … and the vault still answers muted=false`, in three runs running | the write was there on the next read. A switch write is a command the page sends and an answer that comes back later; the read was faster than the app. `waitForVault` now reads until the vault answers or a bounded wait runs out, and prints the read count and the milliseconds beside the answer |
+          | three synthetic routes through the same box in a row, each of which **toggles** it | `B/muted: the vault holds mute on and the element says muted=false` | the last route had flipped the in-memory record back before the element was read. The element case now sets the vault through the command and **reloads the page**, so the value the viewer answers was loaded from the vault |
+          | a play-url leak rule that matched the word `vault` | four "leaks" a run | the app's own route is `http://127.0.0.1:<port>/<key>/vault/<id>` (`media_serve.rs:294-295`), so that word is in every play url this app ever makes. One owner (`LEAK_RE`) now, and 8 self-check cases pin both directions: the app's route is not a leak, a `file:` url / a traversal / a drive path / the fixture's own name are |
+
+          **A call-list instrument this runtime will not allow — measured, not assumed.** The idea
+          was to watch the page's own `invoke` calls, so that "the panel never wrote" could be told
+          apart from "the panel asked and the backend refused". It cannot be done on this build, and
+          the page said so in the run's own line:
+
+          | the page's answer | value |
+          | --- | --- |
+          | `Object.getOwnPropertyDescriptor(window.__TAURI_INTERNALS__, 'invoke')` | own property, **`writable: false`** |
+          | the same property on `window` | `writable: false`, `configurable: false`, not an accessor |
+          | writing a function onto `invoke` | did not take. The object is not frozen, so a sibling flag **does** stick — and a check that trusts that flag reports itself as watching when it is not |
+          | `Object.defineProperty(window, '__TAURI_INTERNALS__', …)` | refused: `Cannot redefine property: __TAURI_INTERNALS__` |
+
+          So this run reads the vault as its ground truth and says plainly that the *path* a write
+          took is not measured. What that leaves open is in the last table; it does not touch any
+          answer above, because each of those is read out of the vault or out of the element.
+
+          **The backend checks, shown able to fail** (`%TEMP%\goon-dev\m108-inject2.log`). Each row
+          is one edit to the shipped code and the check that noticed it; every restore came back
+          byte-identical, and `git grep INJECT` over the code ends at exit `1`.
+
+          | injected | what fired |
+          | --- | --- |
+          | `PLAYBACK_DEFAULTS` flipped (mute on, loop off) | `a_vault_never_asked_answers_what_the_markup_used_to_do` fails at `lib.rs:4507` — *nothing ever asked for a silent clip* — exit `101` |
+          | row-or-nothing storage instead of `1` / `0` | `each_switch_keeps_the_answer_whatever_its_default_is` fails at `:4529` — *loop off came back on, which is the default re-answering* — and again at `:4576` |
+          | `muted` dropped from the write | the same check fails at `:4533`, and `the_player_record_survives_reopening_the_file` at `:4579` |
+          | the runner itself, twice | two faults of the harness, not of the app: `cargo test -- --exact <name>` matched nothing, and `on ? Some("1") : None` is not Rust. Both are fixed in the runner; they are listed because a green run that asked for no test is exactly what this file exists to catch |
+
+          **Gates on this card's tree.** The Rust rows ran twice: once with the card's code, once
+          again after the last documentation edit (`m108c-*`). Both passes agree; the figures below
+          are the second pass.
+
+          | check | result |
+          | --- | --- |
+          | `cargo test -p goonflow-desktop --lib` | exit `0` — **217 passed, 0 failed, 13 ignored** (`m108-lib.log`, `m108c-lib.log`), 214 before this card's three checks |
+          | `tools\run-test.ps1 -tag m108` | exit `0` — **443 passed, 0 failed, 16 ignored** (`m108-suite.log`, `tools\cargo-test-m108c.log`), 440 on #107's tree |
+          | `cargo clippy --workspace --all-targets` | exit `0`, 4 warnings — all four the pre-existing lines in `companion.rs:58`, `video.rs:463`, `videothumb.rs:231` and `:245` (`m108c-clippy.log`) |
+          | `rustfmt --edition 2021` over the files this card touched | **0 hunks on the lines this card added** (`fmt-own108.js`). The tauri crate as a whole is *not* rustfmt-clean at `51a09f4` either — 40 hunks, 7 in `lib.rs`, 33 in `media_serve.rs` — so a whole-crate check on that crate is not a gate this card can pass or fail, and it is stated instead |
+          | `npm run build`, then `npx svelte-check --tsconfig ./tsconfig.json` in `apps\desktop` | exit `0` both, **0 errors, 0 warnings**. The bundle hash is the same one the autoplay run was made against (`dist/assets/index-Bxt6-chi.js`), so the page that was measured is the page that ships |
+          | `node tools\svelte-muted-check.js` | exit `0` (`m108-beside10.log` printed the same line): `controls` written at 932, `loop` at 933, `muted` at 934 — all three as **property writes before `$.append` at 939**, inside a reactive block that opens at 930; `defaultMuted` seen at `-1`, which is the look-alike failing as it should |
+          | `node tools\webview-range-probe.js --fixtures-only` | exit `0`: wav 2 880 044 B `00a417fa…`, mp4 2 880 549 B `3916d268…`, big 6 400 549 B `e674b71b…`, 30 s PCM `ed2fb5c4…`, `tree walks clean on both MP4s`. Same hashes as before `tools\media-fixture.js` took the writers over, which is the proof the move changed nothing |
+          | `node tools\char-audit.js` | exit `0` — **159 file(s), CLEAN** |
+          | `node tools\plan-refs.js` | exit `1`, as it is at HEAD by design: **15 / 17 / 113 / 209** of 354 citations. Nothing here was repaired |
+
+          **A side effect of the route, recorded.** Running beside the instance already on the box
+          is the only way this probe can start at all, and the second instance logs twice:
+          `panic hotkey CommandOrControl+Alt+L unavailable: HotKey already registered` — the running
+          instance holds the global hotkey, so the probe's instance does not get one. The instance
+          that holds it was never touched. Whether *its* hotkey still fires was not measured.
+
+          **Not measured, said out loud.**
+
+          | not measured | why it stays open |
+          | --- | --- |
+          | whether the panel *asked* the backend when a switch is clicked | the call bridge cannot be wrapped on this runtime (table above). The vault answers either way, so the outcome is measured and the path is not |
+          | a switch moved while a clip is open, in the app's own viewer | the Settings panel is never on screen while the viewer is up, and the record is a module-level `$state` nothing outside the bundle can write. The hand-built element answers the mid-flight question; the app's own element answers what a clip opened *after* the switch moved does |
+          | an animated item | the app draws those through an `<img>`, where mute and controls have no meaning, and the page held 0 of them. Recorded as looked at, not claimed |
+          | a real H.264 clip | the fixture is PCM audio in an MP4: `sniff_media` reads `ftyp`, this WebView2 refuses `ipcm` and PCM-in-WebM, and a WAV is no `VIDEO_EXTS` entry, so section B needs the MP4 |
+          | a person's click on a real card in a real vault with real media | the card was made by this probe in a scratch vault. Your clips are the same code over different bytes; nobody measured your bytes |
+          | whether a swallowed write failure should be visible | `savePlayback` catches on purpose — a locked vault is no reason to move the picture off screen — so a refused write leaves the switch as clicked and the next read corrects it. Whether a person should be *told* is a rule nobody has asked for yet |
+          | a locked-screen or headless session | the page was checked for visibility, not for what a person saw |
 
 ## 4. House rules that prevent whole classes of damage

@@ -1201,6 +1201,86 @@ fn set_scrub_on_lock(state: tauri::State<'_, AppState>, on: bool) -> Result<Scru
     Ok(ScrubSettings { scrub_on_lock: on })
 }
 
+// ---------- playback (#108) ----------
+//
+// How a clip plays was written into the markup and nowhere else. Three switches, kept with the
+// vault like every other setting, are the whole of it: the viewer reads them when it builds the
+// `<video>`, so what a person chooses survives a restart instead of being re-decided by code.
+
+#[derive(Serialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+struct PlaybackSettings {
+    loop_video: bool,
+    show_controls: bool,
+    muted: bool,
+}
+
+/// What a vault that was never asked plays like: `loop` and `show controls` are what the viewer's
+/// markup already did, and a clip nobody can hear is nobody's request.
+const PLAYBACK_DEFAULTS: PlaybackSettings = PlaybackSettings {
+    loop_video: true,
+    show_controls: true,
+    muted: false,
+};
+
+/// A switch is stored as `1`/`0`, not as present/absent: a switch whose default is **on** has to
+/// be able to say *off* and have that survive, which a "no row means off" scheme cannot do.
+fn meta_switch(conn: &Connection, key: &str, default: bool) -> bool {
+    match goon_core::db::get_meta(conn, key) {
+        Some(v) => v == "1",
+        None => default,
+    }
+}
+
+fn read_playback(conn: &Connection) -> PlaybackSettings {
+    PlaybackSettings {
+        loop_video: meta_switch(conn, "playback.loop", PLAYBACK_DEFAULTS.loop_video),
+        show_controls: meta_switch(conn, "playback.controls", PLAYBACK_DEFAULTS.show_controls),
+        muted: meta_switch(conn, "playback.muted", PLAYBACK_DEFAULTS.muted),
+    }
+}
+
+fn write_playback(conn: &Connection, want: PlaybackSettings) -> rusqlite::Result<()> {
+    for (key, on) in [
+        ("playback.loop", want.loop_video),
+        ("playback.controls", want.show_controls),
+        ("playback.muted", want.muted),
+    ] {
+        goon_core::db::set_meta(conn, key, Some(if on { "1" } else { "0" }))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_playback_settings(state: tauri::State<'_, AppState>) -> Result<PlaybackSettings, String> {
+    let inner = state.inner.lock().unwrap();
+    let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+    Ok(read_playback(&opened.conn))
+}
+
+/// Writes all three and answers with what the vault holds, read back through the same function a
+/// later open uses — so the panel cannot end up showing a value the vault never agreed to.
+#[tauri::command]
+fn set_playback_settings(
+    state: tauri::State<'_, AppState>,
+    loop_video: bool,
+    show_controls: bool,
+    muted: bool,
+) -> Result<PlaybackSettings, String> {
+    let mut inner = state.inner.lock().unwrap();
+    let opened = inner.opened.as_mut().ok_or("vault is locked")?;
+    write_playback(
+        &opened.conn,
+        PlaybackSettings {
+            loop_video,
+            show_controls,
+            muted,
+        },
+    )
+    .map_err(err)?;
+    Ok(read_playback(&opened.conn))
+}
+
 // ---------- deniability / decoy chrome (#27) ----------
 //
 // A plaintext `chrome.cfg` beside the exe may hold one line: a boring window
@@ -3747,6 +3827,8 @@ pub fn run() {
             scrub_now,
             get_scrub_settings,
             set_scrub_on_lock,
+            get_playback_settings,
+            set_playback_settings,
             list_jobs,
             cancel_job
         ])
@@ -4410,6 +4492,93 @@ mod integration_tests {
         assert!(
             matches!(file.mode, crate::ingest::Mode::DirectMedia),
             "a link that names a file is fetched as a file, not sent to the api (#50): {file:?}"
+        );
+    }
+
+    /// #108: the three switches nobody touched have to answer what the viewer's markup used to
+    /// hardcode, or the setting changes how a clip plays before anyone asked it to.
+    #[test]
+    fn a_vault_never_asked_answers_what_the_markup_used_to_do() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        goon_core::db::init_schema(&conn).unwrap();
+        let got = read_playback(&conn);
+        assert!(got.loop_video, "the markup said `loop`");
+        assert!(got.show_controls, "the markup said `controls`");
+        assert!(!got.muted, "nothing ever asked for a silent clip");
+    }
+
+    /// The storage shape, measured rather than assumed: `1`/`0` instead of row-or-nothing. Under a
+    /// row-or-nothing scheme a switch whose default is **on** cannot say *off* — the next read
+    /// finds no row and answers on again. Both directions are checked, so the shape cannot rot
+    /// into that.
+    #[test]
+    fn each_switch_keeps_the_answer_whatever_its_default_is() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        goon_core::db::init_schema(&conn).unwrap();
+        write_playback(
+            &conn,
+            PlaybackSettings {
+                loop_video: false,
+                show_controls: true,
+                muted: true,
+            },
+        )
+        .unwrap();
+        let got = read_playback(&conn);
+        assert!(
+            !got.loop_video,
+            "loop off came back on, which is the default re-answering: {got:?}"
+        );
+        assert!(got.show_controls, "{got:?}");
+        assert!(got.muted, "{got:?}");
+
+        write_playback(
+            &conn,
+            PlaybackSettings {
+                loop_video: true,
+                show_controls: false,
+                muted: false,
+            },
+        )
+        .unwrap();
+        let back = read_playback(&conn);
+        assert!(
+            !back.show_controls,
+            "controls off is not the default: {back:?}"
+        );
+        assert!(!back.muted, "{back:?}");
+        assert!(back.loop_video, "{back:?}");
+    }
+
+    /// The card's promise is *kept between runs*, so the check opens the file again instead of
+    /// trusting that a value still in memory is a value on disk.
+    #[test]
+    fn the_player_record_survives_reopening_the_file() {
+        let s = Scratch::new("goonflow-playback", "reopen");
+        let path = s.path().join("vault.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            goon_core::db::init_schema(&conn).unwrap();
+            write_playback(
+                &conn,
+                PlaybackSettings {
+                    loop_video: true,
+                    show_controls: false,
+                    muted: true,
+                },
+            )
+            .unwrap();
+        }
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let got = read_playback(&conn);
+        assert!(got.loop_video, "{got:?}");
+        assert!(
+            !got.show_controls,
+            "controls off did not survive reopening the vault: {got:?}"
+        );
+        assert!(
+            got.muted,
+            "mute did not survive reopening the vault: {got:?}"
         );
     }
 }

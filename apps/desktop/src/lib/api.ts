@@ -758,6 +758,22 @@ export const getScrubSettings = () => invoke<ScrubSettings>("get_scrub_settings"
 export const setScrubOnLock = (on: boolean) =>
   invoke<ScrubSettings>("set_scrub_on_lock", { on });
 
+// ---------- playback (#108) ----------
+/** How a clip plays, kept with the vault. The defaults are what the viewer's markup did
+ *  before there was a setting: loop and controls on, sound on (so `muted` off). */
+export type PlaybackSettings = {
+  loopVideo: boolean;
+  showControls: boolean;
+  muted: boolean;
+};
+export const getPlaybackSettings = () => invoke<PlaybackSettings>("get_playback_settings");
+export const setPlaybackSettings = (s: PlaybackSettings) =>
+  invoke<PlaybackSettings>("set_playback_settings", {
+    loopVideo: s.loopVideo,
+    showControls: s.showControls,
+    muted: s.muted,
+  });
+
 // ---------- deniability / decoy chrome (#27) ----------
 export type ChromeInfo = { decoy: string | null };
 export const getChrome = () => invoke<ChromeInfo>("get_chrome");
