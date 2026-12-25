@@ -16,11 +16,13 @@ mod audit;
 
 /// Storage schema version, tracked in `meta.schema_version`.
 ///
-/// 13 (#97) adds the fact-order indexes; 12 (#97) stored the four sort keys as columns on
-/// `items`; 11 (#76 stage S7 / #78) adds the two probe-note columns and the "still waiting
-/// to be measured" partial indexes; 10 (#76 stage S1) is the tag-provenance and
-/// media-facts rebuild.
-pub const SCHEMA_VERSION: i64 = 14;
+/// 15 (#107) re-derived `items.fact_source` as the item's first non-empty source URL and
+/// rebuilt the fact-key triggers to match; 14 (#106) padded every stamp to
+/// `seconds.microseconds`; 13 (#97) added the fact-order indexes; 12 (#97) stored the four
+/// sort keys as columns on `items`; 11 (#76 stage S7 / #78) adds the two probe-note columns
+/// and the "still waiting to be measured" partial indexes; 10 (#76 stage S1) is the
+/// tag-provenance and media-facts rebuild.
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// True when a game's self-reported title identifies the *tool* rather than the
 /// game. Repack installers and RPG Maker / NW.js projects ship placeholder

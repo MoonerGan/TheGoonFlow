@@ -270,6 +270,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if v < 14 {
         migrate_v14(conn)?;
     }
+    if v < 15 {
+        migrate_v15(conn)?;
+    }
     Ok(())
 }
 
@@ -455,18 +458,47 @@ fn migrate_v12(conn: &Connection) -> rusqlite::Result<()> {
     }
 
     // The definitions the query box sorts and filters by; the columns hold exactly
-    // what these spell.
-    let set_clause = format!(
+    // what these spell. One pass while no trigger exists to pay it per row.
+    recompute_fact_keys(conn)?;
+    for ddl in fact_key_trigger_ddls() {
+        conn.execute(&ddl, [])?;
+    }
+
+    conn.execute_batch(
+        "BEGIN;
+        UPDATE meta SET value = '12' WHERE key = 'schema_version';
+        COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// The `SET` clause that fills the four kept fact columns from the live definitions. One
+/// builder, read by `migrate_v12`, by `migrate_v15`, and by every trigger body — so a
+/// definition change lands in the columns, the triggers and the next vault in one place.
+fn fact_key_set_clause() -> String {
+    format!(
         "fact_bytes = {b}, fact_duration_ms = {d}, fact_width = {w}, fact_source = {s}",
         b = crate::query::fact_key("bytes"),
         d = crate::query::fact_key("duration_ms"),
         w = crate::query::fact_key("width"),
         s = crate::query::source_key(),
-    );
+    )
+}
 
-    // One pass while no trigger exists to pay it per row.
-    conn.execute(&format!("UPDATE items SET {set_clause}"), [])?;
+/// One pass over the vault, refilling the kept columns from the definitions.
+fn recompute_fact_keys(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(&format!("UPDATE items SET {}", fact_key_set_clause()), [])
+        .map(|_| ())
+}
 
+/// The six `fact_keys_*` triggers as DDL, built from the same clause so a body can never
+/// hold an older definition than the column it fills.
+///
+/// `url` is in the watched list of the two `sources` updates because of #107: the kept
+/// source key *is* a URL now, so editing one moves the item's place in `sort:source`. A
+/// watched list that leaves it out is not a missed optimisation, it is a stale order.
+fn fact_key_trigger_ddls() -> Vec<String> {
+    let set_clause = fact_key_set_clause();
     let recompute = |item: &str| format!("UPDATE items SET {set_clause} WHERE items.id = {item};");
     // The giver's side of an update only matters when the row really changed hands, so
     // a same-item write — every facts pass, every store — pays one item update, not two.
@@ -482,7 +514,7 @@ fn migrate_v12(conn: &Connection) -> rusqlite::Result<()> {
     // are in the watched column list so a future writer that does move or re-class one
     // cannot leave a stale key behind.
     let original = |row: &str| format!("{row}.{}", crate::query::ORIGINAL_MEDIA_ROW);
-    let ddls = [
+    [
         format!(
             "CREATE TRIGGER IF NOT EXISTS fact_keys_media_ai AFTER INSERT ON media \
              WHEN {new} BEGIN {} END",
@@ -510,7 +542,7 @@ fn migrate_v12(conn: &Connection) -> rusqlite::Result<()> {
         ),
         format!(
             "CREATE TRIGGER IF NOT EXISTS fact_keys_sources_au AFTER UPDATE OF bytes, \
-             duration_ms, width, site, item_id ON sources BEGIN {mine} {giver} END",
+             duration_ms, width, site, url, item_id ON sources BEGIN {mine} {giver} END",
             mine = recompute("NEW.item_id"),
             giver = recompute_giver
         ),
@@ -518,14 +550,53 @@ fn migrate_v12(conn: &Connection) -> rusqlite::Result<()> {
             "CREATE TRIGGER IF NOT EXISTS fact_keys_sources_ad AFTER DELETE ON sources BEGIN {} END",
             recompute("OLD.item_id")
         ),
-    ];
-    for ddl in ddls {
-        conn.execute(&ddl, [])?;
-    }
+    ]
+    .into_iter()
+    .collect()
+}
 
+/// #107: `sort:source` stopped ordering by site slug and started ordering by the item's first
+/// non-empty source URL. The definition lives in one place (`crate::query::source_key`), but two
+/// things in the vault were built from the old words and only a step can change them:
+///
+/// | what | why a migration has to touch it |
+/// | --- | --- |
+/// | `items.fact_source` | every row holds a slug. A grid ordered by the new key would put a stale slug next to a fresh URL — one order, two kinds of value |
+/// | the six `fact_keys_*` triggers | each body *is* the definition text, so `CREATE OR REPLACE` does not exist and the bodies are dropped and rebuilt from `fact_key_trigger_ddls` |
+///
+/// The two `fact_source` indexes (#97) are built on the **column**, not on the old expression, so
+/// their DDL does not change and the new values ride them. The card asked for them to be rebuilt,
+/// and `REINDEX` is what a rebuild of an unchanged index means: it rebuilds the B-tree over the
+/// re-derived keys, which also reclaims the pages the short slugs packed tighter. It is not needed
+/// for correctness — an `UPDATE` maintains the index as it goes — and `a_migrated_vault_still_walks_the_source_index`
+/// measures that the rebuilt index is the one the plan names, rather than trusting that.
+///
+/// The recompute runs before the triggers are rebuilt, so the pass is one statement rather than a
+/// trigger firing per row. Idempotent: the recompute is a full re-derive, the drops are
+/// `IF EXISTS`, and `REINDEX` on a fresh index costs a pass and changes nothing.
+fn migrate_v15(conn: &Connection) -> rusqlite::Result<()> {
+    recompute_fact_keys(conn)?;
     conn.execute_batch(
         "BEGIN;
-        UPDATE meta SET value = '12' WHERE key = 'schema_version';
+        DROP TRIGGER IF EXISTS fact_keys_media_ai;
+        DROP TRIGGER IF EXISTS fact_keys_media_au;
+        DROP TRIGGER IF EXISTS fact_keys_media_ad;
+        DROP TRIGGER IF EXISTS fact_keys_sources_ai;
+        DROP TRIGGER IF EXISTS fact_keys_sources_au;
+        DROP TRIGGER IF EXISTS fact_keys_sources_ad;
+        COMMIT;",
+    )?;
+    for ddl in fact_key_trigger_ddls() {
+        conn.execute(&ddl, [])?;
+    }
+    for (name, _) in fact_index_ddls() {
+        if name.contains("fact_source") {
+            conn.execute(&format!("REINDEX {name}"), [])?;
+        }
+    }
+    conn.execute_batch(
+        "BEGIN;
+        UPDATE meta SET value = '15' WHERE key = 'schema_version';
         COMMIT;",
     )?;
     Ok(())
@@ -5426,7 +5497,11 @@ mod tests {
         .unwrap();
 
         init_schema(&conn).unwrap();
-        assert_eq!(schema_version(&conn).unwrap(), 14);
+        assert_eq!(
+            schema_version(&conn).unwrap(),
+            crate::SCHEMA_VERSION,
+            "the step goes all the way to the shipped version"
+        );
         let rows: Vec<(String, String)> = conn
             .prepare("SELECT id, created_at FROM items ORDER BY created_at, id")
             .unwrap()
@@ -7480,7 +7555,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(sited > 0, "no fixture row has a source slug");
+        assert!(sited > 0, "no fixture row has a source URL");
     }
 
     /// The columns follow **every** fact write, and only those: a stored row added,
@@ -7559,7 +7634,11 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(src.as_deref(), Some("z"), "a source names the item's place");
+        assert_eq!(
+            src.as_deref(),
+            Some("http://z/1"),
+            "a source names the item's place, by its URL (#107)"
+        );
 
         conn.execute(
             "INSERT INTO sources (item_id,site,url,bytes) VALUES ('it1','a','http://a/1',400)",
@@ -7572,10 +7651,16 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(src.as_deref(), Some("a"), "MIN over the sites");
+        assert_eq!(
+            src.as_deref(),
+            Some("http://z/1"),
+            "the key is the **first source the vault was given**, not the alphabetically \
+             smallest URL — 'a' arrived second and 'z' keeps the item's place"
+        );
 
         // Move the 'a' source to the other item: BOTH sides recompute — the receiver
-        // gains the slug, the giver loses it (and its size falls back to the media row).
+        // gains the URL, the giver keeps its own first one (and its size falls back to
+        // the media row).
         conn.execute(
             "UPDATE sources SET item_id = 'it2' WHERE url = 'http://a/1'",
             [],
@@ -7588,8 +7673,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             src1.as_deref(),
-            Some("z"),
-            "the giver keeps its own remaining site"
+            Some("http://z/1"),
+            "the giver keeps its own remaining source"
         );
         assert_eq!(key("it1", "fact_bytes"), Some(300));
         let src2: Option<String> = conn
@@ -7597,7 +7682,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(src2.as_deref(), Some("a"));
+        assert_eq!(src2.as_deref(), Some("http://a/1"));
         assert_eq!(key("it2", "fact_bytes"), Some(400));
 
         // Deleting the item itself cascades over the fact rows; the trigger fires on
@@ -7606,6 +7691,290 @@ mod tests {
         conn.execute("DELETE FROM items WHERE id = 'it2'", [])
             .unwrap();
         assert_eq!(key("it1", "fact_bytes"), Some(300));
+    }
+
+    /// #107's definition, with a row that makes each half of it matter: the source the vault was
+    /// given first has to win over an alphabetically smaller URL that arrived later, and a source
+    /// with an empty URL has to be skipped rather than becoming the item's place.
+    #[test]
+    fn the_source_key_is_the_first_non_empty_source_url() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES ('one','post','t','0','0')",
+            [],
+        )
+        .unwrap();
+        for url in ["", "http://b/1", "http://a/1"] {
+            conn.execute(
+                "INSERT INTO sources (item_id,site,url) VALUES ('one','x',?1)",
+                params![url],
+            )
+            .unwrap();
+        }
+        let src: Option<String> = conn
+            .query_row("SELECT fact_source FROM items WHERE id = 'one'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            src.as_deref(),
+            Some("http://b/1"),
+            "the empty URL is skipped and the first real one wins, whatever its text"
+        );
+
+        // And the definition the trigger stored is the one the query box reads: the same
+        // subquery, row by row.
+        let mismatch: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT count(*) FROM items WHERE fact_source IS NOT NULL AND \
+                     fact_source <> {}",
+                    crate::query::source_key()
+                ),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mismatch, 0, "the stored key is not the definition");
+    }
+
+    /// The watched column list, measured rather than read. Since the key **is** a URL, an edit to
+    /// `sources.url` has to move the item's place in `sort:source`; a trigger list that watches
+    /// `site` but not `url` leaves the old URL in the column, and this is the check that notices.
+    #[test]
+    fn editing_a_sources_url_moves_the_items_place() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES ('one','post','t','0','0')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sources (item_id,site,url) VALUES ('one','x','http://old/1')",
+            [],
+        )
+        .unwrap();
+        let read = |conn: &Connection| -> Option<String> {
+            conn.query_row("SELECT fact_source FROM items WHERE id = 'one'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(read(&conn).as_deref(), Some("http://old/1"));
+
+        conn.execute(
+            "UPDATE sources SET url = 'http://new/1' WHERE item_id = 'one'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            read(&conn).as_deref(),
+            Some("http://new/1"),
+            "the kept key still holds a URL the vault no longer has"
+        );
+
+        // Clearing the only URL leaves the item with no source to sort by, which is the
+        // same state as having no source at all: the column goes NULL, it does not keep
+        // the last real URL.
+        conn.execute("UPDATE sources SET url = '' WHERE item_id = 'one'", [])
+            .unwrap();
+        assert_eq!(
+            read(&conn),
+            None,
+            "an emptied URL must not leave a stale place in the order"
+        );
+    }
+
+    /// A vault written by an older build holds a **site slug** in `fact_source`. v15 re-derives
+    /// every row from the new definition and rebuilds the trigger bodies, so the column, the
+    /// triggers and the next write all speak URLs.
+    #[test]
+    fn an_old_vaults_source_keys_are_re_derived_from_urls() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '14' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES
+                 ('stale','post','t','1760000000.000000','1760000000.000000');
+             INSERT INTO sources (item_id,site,url) VALUES ('stale','ehentai','https://e-hentai/g/1');",
+        )
+        .unwrap();
+        // The old step's output, written by hand: the slug, as v12 would have stored it.
+        conn.execute(
+            "UPDATE items SET fact_source = 'ehentai' WHERE id = 'stale'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row::<String, _, _>(
+                "SELECT fact_source FROM items WHERE id = 'stale'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            "ehentai",
+            "the fixture is the stale shape it claims to be"
+        );
+
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), 15);
+        assert_eq!(
+            conn.query_row::<String, _, _>(
+                "SELECT fact_source FROM items WHERE id = 'stale'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            "https://e-hentai/g/1",
+            "the slug survived the step"
+        );
+
+        // And the rebuilt trigger still follows a write, on both tables. A stale trigger body
+        // would keep the URL, so this is the part that says the triggers were rebuilt rather
+        // than the column alone.
+        conn.execute(
+            "INSERT INTO sources (item_id,site,url) VALUES ('stale','gelbooru','https://g/9')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row::<String, _, _>(
+                "SELECT fact_source FROM items WHERE id = 'stale'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            "https://e-hentai/g/1",
+            "a second source must not move the first one's place"
+        );
+        conn.execute("DELETE FROM sources WHERE site = 'ehentai'", [])
+            .unwrap();
+        assert_eq!(
+            conn.query_row::<String, _, _>(
+                "SELECT fact_source FROM items WHERE id = 'stale'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            "https://g/9",
+            "the delete did not recompute the key"
+        );
+    }
+
+    /// The card's other half, measured: a vault carried across the step still answers
+    /// `sort:source` by walking its shipped index in **both** directions and sorting nothing, on a
+    /// library big enough for the planner to have a choice. Rewound to v14 holding the slugs the
+    /// old step would have stored, so this is the state an upgrade arrives in, not a fresh vault.
+    #[test]
+    fn a_migrated_vault_still_walks_the_source_index() {
+        let conn = measured_library(1_000);
+        conn.execute(
+            "UPDATE meta SET value = '14' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE items SET fact_source = (SELECT MIN(s.site) FROM sources AS s WHERE \
+             s.item_id = items.id)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row::<String, _, _>(
+                "SELECT fact_source FROM items WHERE id = 'k00007'",
+                [],
+                |r| r.get(0)
+            )
+            .unwrap(),
+            "site1",
+            "the fixture is the stale slug shape it claims to be"
+        );
+
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        let stale: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM items WHERE fact_source NOT LIKE 'http://%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, 0, "a slug survived the step");
+
+        for (text, field, dir) in [
+            ("sort:source", SortField::Source, Dir::Asc),
+            ("sort:source:desc", SortField::Source, Dir::Desc),
+        ] {
+            let plan = query::parse(text, Scope::Media).unwrap().plan();
+            let (sql, params) = page_statement(Scope::Media, &plan, None, 50);
+            let lines = explain_plan(&conn, &sql, &params);
+            let index = fact_index_ddl(field, dir, None).0;
+            assert!(
+                lines.iter().any(|l| l.contains(&index)),
+                "{text} after the step: the plan never names {index}: {lines:?}"
+            );
+            assert!(
+                !lines.iter().any(|l| l.contains("TEMP B-TREE")),
+                "{text} after the step still sorts the match set: {lines:?}"
+            );
+        }
+    }
+
+    /// The order a person gets: `sort:source` puts items in URL order, and an item with no source
+    /// to sort by goes last in **both** directions, the same rule every other fact order follows
+    /// when nobody measured it (#97's nulls-last arm).
+    #[test]
+    fn sort_source_orders_items_by_their_source_url() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        // Deliberately inserted z-first, so an order that read insert order or site text would
+        // show up as a wrong answer rather than hiding behind a lucky fixture.
+        for (id, url, site) in [
+            ("u_z", "http://z.example/1", "aaa"),
+            ("u_m", "http://m.example/1", "zzz"),
+            ("u_a", "http://a.example/1", "mmm"),
+        ] {
+            conn.execute(
+                "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES (?1,'post',?2,'1','1')",
+                params![id, id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sources (item_id,site,url) VALUES (?1,?2,?3)",
+                params![id, site, url],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO items (id,kind,title,created_at,updated_at) VALUES ('u_none','post','u_none','1','1')",
+            [],
+        )
+        .unwrap();
+
+        let order = |text: &str| -> Vec<String> {
+            let plan = query::parse(text, Scope::Media).unwrap().plan();
+            page_items(&conn, Scope::Media, &plan, 100, None)
+                .unwrap()
+                .iter()
+                .map(|i| i.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            order("sort:source:asc"),
+            vec!["u_a", "u_m", "u_z", "u_none"],
+            "sort:source:asc is not URL order"
+        );
+        assert_eq!(
+            order("sort:source:desc"),
+            vec!["u_z", "u_m", "u_a", "u_none"],
+            "sort:source:desc is not reverse URL order, or the unsource item moved"
+        );
     }
 
     /// The dedupe merge is the sharpest write of all: it *moves* sources between
@@ -7660,8 +8029,10 @@ mod tests {
         );
         assert_eq!(
             src.as_deref(),
-            Some("m"),
-            "MIN of the keeper's and the moved sites"
+            Some("http://z/1"),
+            "the keeper keeps the URL it was given first; the merged-in source arrived later, so \
+             it sorts after it (#107 — under the old slug key this read `m`, the alphabetically \
+             smaller site)"
         );
         let gone: i64 = conn
             .query_row("SELECT count(*) FROM items WHERE id = 'drop'", [], |r| {
@@ -7753,7 +8124,11 @@ mod tests {
             Some(250),
             "the backfill fills from media and sources as they stand"
         );
-        assert_eq!(src.as_deref(), Some("a"));
+        assert_eq!(
+            src.as_deref(),
+            Some("http://a/1"),
+            "the backfill derives the source key from the URL, not the site (#107)"
+        );
 
         // The triggers come back with the columns: a later write is followed again.
         conn.execute(
@@ -7805,8 +8180,8 @@ mod tests {
             "the page still re-evaluates the definition: {sql}"
         );
         assert!(
-            !sql.contains("MIN(s.site)"),
-            "the page still re-evaluates the site key: {sql}"
+            !sql.contains("FROM sources AS s WHERE s.item_id = items.id"),
+            "the page still re-evaluates the source key: {sql}"
         );
     }
 
@@ -8020,11 +8395,13 @@ mod tests {
             ),
             (
                 "sort:source",
-                &["k_big", "k_tie_a", "k_tie_b", "k_link_only", "k_unprobed"],
+                // #107: the key is a URL now, so this is text order on URLs — and the local
+                // `file:///` path sorts before every `http://` one, because `f` < `h`.
+                &["k_unprobed", "k_big", "k_tie_a", "k_tie_b", "k_link_only"],
             ),
             (
                 "sort:source:desc",
-                &["k_unprobed", "k_link_only", "k_tie_a", "k_tie_b", "k_big"],
+                &["k_link_only", "k_tie_b", "k_tie_a", "k_big", "k_unprobed"],
             ),
         ];
         let with = keyed_library();
@@ -8282,11 +8659,14 @@ mod tests {
         );
     }
 
-    /// An item has several sources and no "own" one, so the source key is the
-    /// alphabetically first slug - a rule, not a fact the vault claimed, and pinned
-    /// here so it cannot drift into "whichever row SQLite reached first".
+    /// An item has several sources and no "own" one, so #107's rule is the **first source the
+    /// vault was given** (lowest `sources.id`), not the alphabetically smallest URL: a rule, not a
+    /// fact the vault claimed, and pinned here so it cannot drift into "whichever row SQLite
+    /// reached first" or back into `MIN(url)`. The fixture makes the two rules answer differently:
+    /// the extra `file:///D:/…/again` URL arrived second, so under a smallest-URL rule `q_big`
+    /// would lead the order, and under the shipped rule it does not.
     #[test]
-    fn the_source_key_is_the_alphabetically_first_slug() {
+    fn the_source_key_is_the_first_source_the_vault_was_given() {
         let conn = query_fixture();
         conn.execute(
             "INSERT INTO sources (item_id, site, url) VALUES
@@ -8300,9 +8680,20 @@ mod tests {
             .plan();
         assert_eq!(
             search_item_ids(&conn, Scope::Media, &plan).unwrap(),
-            ["q_big", "q_small", "q_video", "q_unprobed", "q_disk"],
-            "e-hentai before ehentai, then the gelbooru pair by title, then local"
+            ["q_disk", "q_big", "q_small", "q_unprobed", "q_video"],
+            "the local path first (`file` before `http`), then q_big on the URL it was given \
+             first (`…/fixture/1`, not the smaller `…/fixture/0` or the `file:///` one), then the \
+             gelbooru pair, and the disk-only item last"
         );
+        // The rule read out directly, rather than inferred from the order it produced.
+        let key: String = conn
+            .query_row(
+                "SELECT fact_source FROM items WHERE id = 'q_big'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(key, "https://eh.example/fixture/1");
     }
 
     /// A cursor belongs to the order it was read from. Change the sort and the old keys

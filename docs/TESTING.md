@@ -4448,4 +4448,118 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
          | `added:` crossing midnight under drift | the bound is measured (1 unit a write), the consequence at the day boundary is arithmetic, not a run |
          | the nine-digit legacy stamp | it is out of order as text and was before this card. `the_stamp_is_one_width_…` pins that it *stays* pinned; nothing here fixes stamps from before 2001-09-09 |
 
+76. **Does `sort:source` order a library by where things came from, or by what they came from**
+         (#107: *"sort:source orders by site name; it should order by the item's source URL"*).
+
+         **The rule that shipped.** The key is the item's **first non-empty source URL** — the
+         source the vault was given first (`sources.id`), skipping a row whose URL is empty — and
+         the order is alphabetical on that URL. An item with no source answers NULL and sorts last
+         in both directions, the same rule every other fact order follows when nobody measured it.
+
+         | piece | where | what changed |
+         | --- | --- | --- |
+         | the definition | `query.rs::source_key` | `MIN(s.site)` → `SELECT s.url … AND s.url IS NOT NULL AND s.url <> '' ORDER BY s.id LIMIT 1` |
+         | the kept column | `items.fact_source` | same column, now holding a URL. Still what the trigger stores, so a sort reads a column and costs what a column costs (#97's rule, unchanged) |
+         | the triggers | the six `fact_keys_*` | `sources.url` joins the watched list — the key *is* a URL now, so editing one moves the item's place. Bodies come from one builder (`fact_key_trigger_ddls`), so a body cannot hold an older definition than the column it fills |
+         | the step | schema **v15** | re-derives every `fact_source` from the new definition, drops and rebuilds the six triggers, `REINDEX`es the two `fact_source` indexes. Both builders (`fact_key_set_clause`, `fact_key_trigger_ddls`) are shared with v12, so one definition serves both |
+
+         **One consequence worth knowing, and it is not a bug.** This is a text order on URLs, so a
+         `file:///` path sorts before every `http://` one (`f` < `h`): a folder-imported item now
+         leads a `sort:source` page. That is what the card asked for, read off the shipped order —
+         `the_fact_indexes_change_nothing_a_reader_sees` names it in its own fixture, where
+         `k_unprobed` (a local path) moved from last to first.
+
+         **One claim on the card that the tree does not support.** It says "the rule printed in
+         *how this query ran* changes with it". Read from source: that `<details>` block prints the
+         query's postings shapes (`MediaView.svelte:607-613`, `GamesView.svelte:675`) and nothing
+         else; no sort rule is printed anywhere, before or after this card. There was nothing to
+         update, and no window was opened to watch it.
+
+         **Checks: five new, five amended.** The amended count includes
+         `the_source_key_is_the_first_source_the_vault_was_given`, renamed from
+         `…_alphabetically_first_slug`; five new checks is also what the goon-core count shows —
+         215 → 220.
+
+         | check | what it pins |
+         | --- | --- |
+         | `the_source_key_is_the_first_non_empty_source_url` | an empty URL is skipped and the first real one wins whatever its text; the stored column equals the live definition row by row |
+         | `editing_a_sources_url_moves_the_items_place` | an edit to `sources.url` moves the item's place; clearing the only URL makes the key NULL rather than leaving the last real URL in it |
+         | `an_old_vaults_source_keys_are_re_derived_from_urls` | a v14 vault holding `ehentai` comes out holding `https://e-hentai/g/1`, and the rebuilt triggers still follow a later insert and a later delete |
+         | `a_migrated_vault_still_walks_the_source_index` | 1 000-item library rewound to v14 with slugs: after the step, both directions name the shipped index and sort nothing — the card's "rebuild the indexes" half, measured |
+         | `sort_source_orders_items_by_their_source_url` | URL order in both directions, and the source-less item last in both |
+         | `the_source_key_is_the_first_source_the_vault_was_given` | was `…_alphabetically_first_slug`. The fixture carries a `file:///…/again` URL that arrived second: under a smallest-URL rule `q_big` would lead the page, under the shipped rule it does not |
+         | `a_merge_moves_fact_keys_with_the_rows` | amended: the keeper keeps the URL it was given first, the merged-in one sorts after it |
+         | `v12_backfills_a_library_measured_before_the_columns_existed` | amended: the backfill derives a URL, not a site |
+         | `the_fact_indexes_change_nothing_a_reader_sees` | amended: the two `sort:source` expectations are URL order, with the local path first |
+         | `a_fact_order_pages_on_the_column_not_the_definition` | amended: its source arm now asserts the **new** subquery's text is absent from the page statement. The old `MIN(s.site)` spelling is gone from every shipped definition but it is **not** gone from the file — `a_migrated_vault_still_walks_the_source_index` writes it on purpose, to build the stale v14 shape an upgrade arrives in |
+
+         **Shown able to fail.** Four injections against this card's tree, each reverted afterwards;
+         the proof of the revert is a code-only `git grep INJECT -- "*.rs" "*.svelte" "*.ts" "*.js"`,
+         which returns exit `1` (nothing). The grep is scoped to code because the word still appears
+         in this file's own prose about older cards, and an unscoped grep would be a check that
+         cannot fail:
+
+         | injected | what fired |
+         | --- | --- |
+         | `source_key()` back to `MIN(s.site)` — the definition this card replaces | **6 of the source checks fail**, exit `101` (`%TEMP%\goon-dev\src107-inject-a.log`) |
+         | `url` dropped from the `sources` update trigger's watched list | `editing_a_sources_url_moves_the_items_place` — *the kept key still holds a URL the vault no longer has*: `http://old/1` where the row says `http://new/1` (`src107-inject-b.log`) |
+         | `migrate_v15` not called | both migration checks fail, exit `101` (`src107-inject-c.log`). They fail at the **version** assertion (14 where 15 was asked), so the stale-slug and plan assertions below it are not reached — they are not claimed as having fired |
+         | the `REINDEX` removed | **not shown able to fail, and it is not presented as a guard.** An `UPDATE` maintains the index as it goes, so removing the rebuild changes no answer and no plan line. It is the card's request, it costs one pass, and the honest statement is that nothing here proves it |
+         | the probe's drop-index loop emptied, which is what HEAD does | the probe run exits `1`: `error in index items_fact_bytes_asc_idx after drop column: no such column: fact_bytes` (`src107-inject-d.log`). What fails is the probe's own rewind-to-v11 step, not a shipped answer, and that is the point of the row — it shows the collision is older than this card |
+
+         **Gates on this card's tree.** Every row ran twice: once with the card's code in it, and
+         again after the last documentation edit, so the figures below are the second pass
+         (`m107b-*`). Both passes agree.
+
+         | check | result |
+         | --- | --- |
+         | `cargo test -p goon-core --lib` | exit `0` — **220 passed, 0 failed, 3 ignored** (`src107-test3.log`, `m107b-core.log`). 215 before this card's five new checks |
+         | `tools\run-test.ps1 -tag m107` | exit `0` — **440 passed, 0 failed, 16 ignored** (`src107-suite.log`, `m107b-suite.log`); 435 / 0 / 16 on #106's tree |
+         | `cargo clippy --workspace --all-targets` | exit `0`, 4 warnings — all of them the pre-existing lines in `companion.rs:58`, `video.rs:463`, `videothumb.rs:231` and `:245` (`src107-clippy.log`, `m107b-clippy.log`) |
+         | `rustfmt --edition 2021 --check` over every `crates/goon-core/src/*.rs` plus `examples/filter_scale_probe.rs` | exit `0` (`m107b-fmt3.log`). One hunk fired first — a long `conn.execute` in the new v15 test — and was formatted; the run that caught it printed it directly, it is not in a log. **A row written earlier in this item listed `importer.rs` and `bookmarks.rs` in the same command: neither file exists in `goon-core/src` — there is no git history for either — so that command cannot have exited `0`, and the row is corrected here rather than repeated** |
+         | `npm run build`, then `npx svelte-check` in `apps\desktop` | exit `0` both, **0 errors, 0 warnings** (`src107-build.log`, `src107-check.log`). This card touches no frontend file; the run is the untouched-state check, not a claim |
+         | `node tools\char-audit.js` | exit `0` — 155 file(s), **CLEAN** |
+         | `node tools\plan-refs.js` | exit `1`, as it was at `0051c0c`: **15 definition-in-range, 17 name-in-range, 113 failed, 209 not measured** against **15 / 18 / 112 / 209** there (`planrefs-107.log`). One citation landed back inside its range because this card moved lines in the file it points into; nothing was repaired here, and `docs/plan/*` stays a historical record |
+         | the probe's index study — `GOON_SCALE_FACT_INDEXES_ONLY=1` | exit `0` (`src107-scale-indexes.log`). The numbers are below |
+         | the probe's key-and-upgrade section — `GOON_SCALE_ORDERS_ONLY=1` | exit `0` (`src107-scale-orders.log`). The numbers are below |
+         | the probe with no flag, every section in one run | **failed** — it stopped in the key-and-upgrade section, see the probe bug below. It was **not re-run as a whole after the fix**; the two sections this card needed each ran under its own flag, and each printed its own `NOT MEASURED in this run` banner, so neither reads as a full scale record |
+
+         **What the card asked to be measured, now measured.** 100 000 items, 140 MiB, same fixture
+         and machine as item 72's run, every number a p50 of 9 reps.
+
+         | the open line | the number |
+         | --- | --- |
+         | the upgrade over a big vault | **v11 → v15 over 100 000 items in one pass: 3 917 ms** — four columns backfilled, six triggers created, and every step since v12 in the same pass (`src107-scale-orders.log`) |
+         | and did the re-derive get it right at that size | **0 rows** whose kept column disagrees with its definition after the upgrade. That is the v15 re-derive measured against the live definition row by row, not sampled |
+         | what the URL key's index costs | `items_fact_source_asc_idx` **96 ms to build, 5 456 KiB** on disk; `items_fact_source_desc_idx` **99 ms, 5 456 KiB**. The numeric keys beside them: 67–71 ms and 1 988–2 156 KiB. A URL in the column makes the index about **2.7× the size** of a number's, and ~40 % slower to build |
+         | what the order costs, with and without the index | no index over a fact key: `sort:source:desc` **68 ms** (p95 70), plan `SCAN items ; USE TEMP B-TREE FOR ORDER BY`. With the eight indexes the app ships: **16 ms** (p95 18), plan `SCAN items USING INDEX items_fact_source_desc_idx ; no sort step`. Item 72 recorded 39 ms for the same no-index read when the column held a slug — two different runs, so 39 → 68 is **not** an isolated cost of the wider key and is not claimed as one |
+         | keeping a key current on a write | **48 ms a 200-row facts batch, 240.0 microseconds a row** (p95 50 vs 1 ms), the same all-four-keys delta item 72 measured. The URL's share of it is inside that number, not split out of it |
+         | a shape that would have hurt | one index per key in the **default direction only** — a shape #97 tried and did not ship — makes the shipped descending order *worse than no index*: **256 ms**, because the plan takes `items_fact_source_asc_idx` and then re-sorts the tail (`USE TEMP B-TREE FOR LAST 2 TERMS OF ORDER BY`). The app ships both directions, and that is the 16 ms row above |
+
+         **A probe bug this run hit, and what it does not prove.** The no-flag run stopped in the
+         key-and-upgrade section: `error in index items_fact_bytes_asc_idx after drop column: no
+         such column: fact_bytes` (`src107-scale.log`, exit `1`). That section rewinds a fixture to
+         v11 by dropping the four kept columns, and since v13 an index names every one of them —
+         SQLite refuses to drop a column an index still names. The section now drops the indexes
+         first, which is the order `db.rs`'s own v12-backfill test already uses. Whether the
+         collision belongs to this card or to the probe: with that loop's body emptied — which is
+         what HEAD does, since HEAD has no such loop — the same tree exits `1` with that same error
+         (`src107-inject-d.log`); with it restored the section runs and exits `0`. So the failure is
+         the probe's, at HEAD, and the fix rides in this commit. What it does **not** show: a
+         passing no-flag run on the fixed tree. Both runs removed their own scratch (`probe scratch
+         … removed` in each log) and no `goon-filter-scale-*` folder is left in `%TEMP%`.
+
+         **Not measured, said out loud.**
+
+         | not measured | why it stays open |
+         | --- | --- |
+         | your library's mix of URL shapes | your machine. What a real vault's `sort:source` page looks like under the new key is arithmetic on your rows, not a run here |
+         | a window showing the new order | every order in this item is read through `page_items` / `search_items`. No window was opened |
+         | whether the local-path group leading the order is what a person wants | a rule choice. The card asked for URL order; a `file://` path sorting before `https://` is what that means, and nobody has asked for host-first spelling |
+         | an item whose first source row has an empty URL, in a real vault | the skip is measured on a fixture. Whether that state ever occurs in your data was not |
+         | `sort:source` under a tag at 100 k items | the probe measures the bare order at page 1; the tagged shape is #97's open line and is still open |
+         | the write cost of the wider key on its own | the probe's *keeping a key current* line times all four keys in one `UPDATE`, so the URL's share is inside that number, not separated from it |
+         | the probe's whole run, every section, on the fixed tree | the two sections this card needed each ran under its own flag and printed what it skipped. No no-flag run has been made since the drop-index fix, so item 72's full scale record is not re-confirmed end to end by this card |
+         | an item that gains a source with a *lower* id later | `sources.id` order is insertion order; a merge moves rows with their ids, so a keeper can inherit a dropped item's URL as its first. `a_merge_moves_fact_keys_with_the_rows` pins the case where it does not; nobody measured the case where it does |
+
 ## 4. House rules that prevent whole classes of damage

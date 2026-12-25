@@ -241,9 +241,12 @@ pub enum SortField {
     /// name, so `sort:length` and `length>1:30` cannot be two different durations.
     Length,
     Width,
-    /// The site slug. An item can carry several sources and has no "own" one, so the
-    /// key is the alphabetically first slug — a rule, printed in `how this query ran`,
-    /// not a fact the vault claimed.
+    /// The item's first non-empty source **URL** (#107, changing what the word meant: the
+    /// key used to be the alphabetically first site *slug*). An item can carry several
+    /// sources and has no "own" one, so the rule is the first source it was given — a rule
+    /// of this program, not a fact the vault ever stored, and nothing in the app prints it
+    /// for a reader to check. Note the *filter* `source:dlsite` still means a site: a site
+    /// answers "where is this from", a URL answers "where does it sit".
     Source,
 }
 
@@ -509,11 +512,20 @@ pub fn fact_key(column: &str) -> String {
     )
 }
 
-/// The `sort:source` key: the site slug the item's sources answer with, `MIN` so one
-/// item with several sources has one place in the order. Kept the same way as the
-/// numeric facts — the v12 trigger stores exactly this ([`fact_key`]).
+/// The `sort:source` key (#107): the item's **first non-empty source URL** — the source it was
+/// given first, by `sources.id`, skipping a source row whose URL is empty — so items from one page
+/// or one host sit together instead of being grouped by which site they came from. Kept the same
+/// way as the numeric facts: the `fact_keys_*` trigger stores exactly this ([`fact_key`]), so the
+/// stored column a sort reads and the definition it came from are one thing.
+///
+/// Ordered by `s.id`, not by the URL's own text: an item can carry several sources and "the first
+/// one" has to mean the first one the vault was given, which is what the autoincrement id records.
+/// `ORDER BY … LIMIT 1` rather than an aggregate, because the minimum of a set of URLs is not what
+/// was asked for.
 pub fn source_key() -> String {
-    "(SELECT MIN(s.site) FROM sources AS s WHERE s.item_id = items.id)".to_string()
+    "(SELECT s.url FROM sources AS s WHERE s.item_id = items.id AND s.url IS NOT NULL AND \
+     s.url <> '' ORDER BY s.id LIMIT 1)"
+        .to_string()
 }
 
 /// One term's meaning. The AST is deliberately flat: space is AND, and there is

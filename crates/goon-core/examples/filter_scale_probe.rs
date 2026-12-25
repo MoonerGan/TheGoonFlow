@@ -547,6 +547,14 @@ fn fact_key_costs(conn: &Connection) -> rusqlite::Result<()> {
     for t in TRIGGERS {
         conn.execute(&format!("DROP TRIGGER {t}"), [])?;
     }
+    // The v13 indexes cover these columns, and SQLite refuses to drop a column an index still
+    // names — `error in index items_fact_bytes_asc_idx after drop column: no such column:
+    // fact_bytes`, which is how this section stopped on 2026-12-25. The order is index first,
+    // column second, for the same reason `db.rs`'s v12-backfill test drops the triggers first;
+    // the upgrade pass below re-runs every step, so the indexes come back with the columns.
+    for (name, _) in db::fact_index_ddls() {
+        conn.execute(&format!("DROP INDEX IF EXISTS {name}"), [])?;
+    }
     for c in COLUMNS {
         conn.execute(&format!("ALTER TABLE items DROP COLUMN {c}"), [])?;
     }
@@ -578,8 +586,13 @@ fn fact_key_costs(conn: &Connection) -> rusqlite::Result<()> {
 
     let upgraded = Instant::now();
     db::init_schema(conn)?;
+    // The label says what the run does now: `init_schema` carries a v11 vault all the way to
+    // the shipped version, so this pass includes every step since — as of #107, the v15
+    // re-derive of `items.fact_source` is part of the same measured pass.
     println!(
-        "  v11 -> v12 over {ITEMS} items, one pass: {} ms ({} columns backfilled, {} triggers created)",
+        "  v11 -> v{} over {ITEMS} items, one pass: {} ms ({} columns backfilled, {} triggers \
+         created, plus every step since v12)",
+        goon_core::SCHEMA_VERSION,
         upgraded.elapsed().as_millis(),
         COLUMNS.len(),
         TRIGGERS.len()
