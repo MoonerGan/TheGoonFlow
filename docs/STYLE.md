@@ -19,6 +19,9 @@ The standard, in the shape it asks for.
 9. One action, one answer. Running work is shown by the activity strip; its result is one
    line in the corner; the long version opens on click. Nothing announces the same action
    twice, and nothing explains in a toast what a tooltip already says.
+10. An issue title is the fact, in words a stranger would use: what is wrong, or what is
+    wanted. Not where it came from, not who asked, not the date, not a step number. The
+    provenance goes in the body.
 
 ## Applying it
 
@@ -30,10 +33,15 @@ The standard, in the shape it asks for.
   waiting for. The unlock button says `Opening…`, not `Deriving key…`: the label is up
   2 782 ms across a real press (`%TEMP%\goon-dev\label2.log`), and the key derivation is
   one part of that, not the whole of it.
+- A title that explains where the ask came from → the ask moves to the body, the title
+  keeps the fact. `Sorting by a measured fact takes ~0.55 s a page at 100k items; sorting
+  by a column takes 20 ms` (#97), not `Per the operator: sorting is slow (raised 2026-12-20)`.
 
 ## Checks
 
 - `node tools/char-audit.js` counts citations and un-measured statements; compare
   against the recorded baseline rather than zero.
+- The title standard is read, not run: `gh issue list --json title` and look. A title that
+  needs a second sentence to be understood is the failure.
 - A UI claim needs a live probe (`tools/filter-ui-probe.js`) or it is marked
   *not measured*.
