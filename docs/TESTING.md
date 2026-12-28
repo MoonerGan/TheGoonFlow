@@ -144,6 +144,7 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\playback-autoplay-probe.js` | #108, two questions in the shipping runtime: what this WebView2 decides about `autoplay`, and whether the vault's player record reaches the element the app builds. The exe runs in its own scratch folder (`%TEMP%\goon-playback-probe`, so its `app-data` lands beside it), a loopback fixture host the probe starts itself, and the page is **proved to be this run's** before anything is measured — `app_status.appData.path` inside the scratch folder *and* `plugin:app|identifier` answering the identifier the exe was built with. Five hand-built `<video>` cases (unmuted `autoplay`, muted before it is attached, mute moved while a clip is open, `play()` with no gesture, `play()` after a trusted click), then the app's own viewer under real mouse clicks: the defaults, a real click on the *mute* box read back out of the vault, the element under mute on a page reloaded so its record came from the vault, controls off, loop off, and Lock + Unlock + reload for "kept with the vault". A switch write is a command the page sends and an answer that lands later, so the vault is read until it answers or a bounded wait runs out, and the read count and milliseconds print with the answer. It separates **PROBLEMS** (the app answered wrong) from **NOT MEASURED** (this run did not get to ask), prints both, and exits non-zero for either; `--self-check` answers 25 canned cases across the identity rule, the vault-open rule, the play-url leak rule — the app's own `/vault/<id>` route is *not* a leak — and the stale-instance guard. `--probe-identifier <id>` runs beside an instance this probe did not start, on an exe built with a different identifier, which is the only route on a busy box: a second launch under the shipped identifier is answered by the running instance and never opens a webview. Exits `0` measured and held, `1` a check broke, `3` the probe failed, `4` not measured (item 77) |
 | `tools\svelte-muted-check.js` | #108, no vault and no window: it compiles **the shipped `Viewer.svelte`** with the project's own compiler and reads the emit — the mute must be written as a **property** (`video.muted = …`) *before* `$.append`, inside a reactive block that is still open, so the value is on the element before the page asks it to load. `controls` and `loop` are held to the same shape, and the look-alike `defaultMuted={…}` spelling must fail the same test. A fixture of its own is not proof: one earlier version fed the compiler `let muted = $state(false)` that nothing ever wrote, the fold turned it into a constant, and the check passed for a rule it had never measured. Exit `0` held / `1` it does not (item 77) |
 | `tools\media-fixture.js` | #108: the **one copy** of the fixture bytes three probes each used to write — a 30 s PCM16 WAV, the same PCM inside an MP4 (`sniff_media` reads `ftyp`, and this WebView2 refuses `ipcm` and PCM-in-WebM, while a WAV is no `VIDEO_EXTS` entry), a bigger MP4, and the bare PCM. `webview-range-probe.js --fixtures-only` prints each file's sha256 and walks the tree for a stray copy, which is how the move is proven: byte identity, not a re-run of the slow probe (item 77) |
+| `tools\length-filter-probe.js` | #111, the running-app half of the "a length search freezes the app" report, in the shipping runtime: the exe copied into its own scratch folder (`%TEMP%\goon-length-probe`, so its `app-data` lands beside it), proved to be **this run's window** before anything is typed — `app_status.appData.path` inside the scratch folder *and* `plugin:app|identifier` naming the identifier the exe was built with, with `--probe-identifier <id>` as the only route beside an instance this probe did not start — then a throwaway vault it builds and checks twice (`app_status.vaultRoot`), 300 real 30 s MP4s it writes from bytes plus 300 real 320×200 PNGs (a tile nobody has cannot measure a tile read), `import_video_files` / `import_image_files` / `measure_files` through the app's own commands, and the same six predicates (`length:>1s`, `type:video length:>1s`, `length:<1s`, `width:>1`, `ext:png`, `has:thumb`) measured twice: once as the commands the view calls (page alone, page+total, the tiles that page asks for with their byte count, *select all* over the same predicate) and once typed into the real box with the view's own debounce and Enter, read back out of `.query-count`, the grid and the empty line. The freeze question is answered by a **20 ms heartbeat** the probe installs in the page, with its `requestAnimationFrame` arm kept separate and the page's own `visibilityState` printed with every gap, and the runtime arguments that would otherwise throttle that timer; `FREEZE_MS` is stated before any number is taken, so the verdict cannot be picked to fit them. The tile *paint* is printed and not judged, because the grid lazy-loads its `<img>`s and "300 of 300" is not what the view promises. Prints one line per verdict in the house's three states and exits `0` all held / `1` one broke / `3` the probe itself failed / `4` something was not measured; it stops only the pid it spawned and deletes only the folder it made (`--keep` leaves it) (item 79) |
 
 Safety rules for this group:
 
@@ -4781,5 +4782,115 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | the tag rail and `has:tags` against the new column | both still count the links themselves. They agree with the column at 100 k rows (drift 0) and do not read it, so a drift would show up in the count check, not in the rail |
           | `sort:tags` under a tag on a live site | the order still sorts there (table above), and #97's live-page note stands: rule34 and e621 answers were not measurable from this box |
           | whether the order should be offered as a chip next to the tag rail | a rule nobody has asked for |
+
+79. **Does a length filter cost what a name search costs, and does typing it stop the app**
+          (#111: *"`length:>1s` on a normal library stops the app for several seconds … Want: a
+          duration filter costs about what a name search costs"*).
+
+          **What was measured.** Two halves, kept apart because they are two claims — slow SQL and
+          a frozen app are different failures, and one can be true while the other is not.
+
+          | half | where | state |
+          | --- | --- | --- |
+          | the SQL under the term, on the card's own fixture | `filter_scale_probe`'s `GOON_SCALE_LENGTH_FILTER_ONLY` section (`t111-probe1.log`, `t111-probe4.log`, exit `0`) | **measured** |
+          | the running app, typed into the real box | `tools\length-filter-probe.js`, app identifier `dev.goonflow.probe`, started beside the instance already on this box (`t111-app5.log`, exit `0`) | **measured** |
+
+          **The fixture's own duration shape, printed before any timing** — 100 000 items,
+          1 000 000 `item_tags` rows, built in 37 791 ms, db 144 MiB, plaintext SQLite: of
+          80 000 media items, **62 501 answer a length** and 17 499 answer nothing at all;
+          62 500 answer more than 1 s, and one row sits at exactly 1000 ms, so it answers
+          neither end. The kept value is the larger of 10 001 `media` rows and 80 000 `sources` rows.
+
+          **What the term compiles to** — and this is the part the card did not guess:
+
+          | spelling | the statement that ships | matches | page p50 | total p50 | page+total p50 |
+          | --- | --- | --- | --- | --- | --- |
+          | `length:>1s` | `items.fact_duration_ms > ?`, one bind (`1000`) | 62 500 | **0 ms** | **17 ms** | **18 ms** |
+          | `type:video length:>1s` | the same column, plus the extension term | 14 193 | 7 ms | 69 ms | 77 ms |
+          | `length:<1s` | `EXISTS (… FROM media …) OR EXISTS (… FROM sources …)`, two binds | 0 | 177 ms | 154 ms | **327 ms** |
+          | `big_breasts` (the name search the card prices against) | `MULTI-INDEX OR` over the tag postings | 64 092 | 206 ms | 91 ms | **297 ms** |
+
+          So the term the report names costs **18 ms** where the name search costs **297 ms**: on this
+          machine, on the card's fixture, the duration filter is already inside the card's "want", and
+          the SQL half does not account for a freeze measured in seconds.
+
+          **The asymmetry, found by the check rather than by reading.** The two ends of one fact do
+          not compile the same way. `>1s` reads the kept column; `<1s` walks `media` and `sources`,
+          because "is **any** copy shorter than a second" is not a question a column that keeps one
+          copy can answer — the fixture proves it, because its one 1000 ms row is under the kept
+          column's count and under neither end's answer. The walk is 18 times the price of the
+          column read and it is paid whether or not anything matches, so the expensive spelling is
+          not the one the report typed.
+
+          **Six sentences the numbers rest on, printed before them and shown able to fail**
+          (`length_filter_ship_shape`): the far end reads `items.fact_duration_ms` and no other
+          table; one second binds as 1000 ms; the two ends compile differently, with two binds on the
+          walk; `length:` reports `FactKey::Duration` as unmeasured, so a zero total is never an
+          answer; `length:>1s` answers exactly the items whose kept duration is over one second
+          (62 500 against 62 500); `length:<1s` answers nothing here because no copy is that short,
+          and it walks both tables to find that out. Each one was broken on purpose in turn — the
+          column read aimed at a column that does not exist, the bind aimed at two values, the walk
+          aimed at a third bind, the duration fact read as `Pixels`, the far end expected to answer
+          one item more, the near end expected to answer one item — and **all six broke the run**
+          (each `t111-inj-*.log` exited `101` with its own printed `failed` line naming the exact
+          check, e.g. `one second binds as 1000 ms — bound values: 1000`); after every break the
+          file was restored byte for byte and its SHA-256 is the digest it started with
+          (`a5a6fe21…`), and the clean gated section re-ran from the restored bytes to exit `0`
+          (`t111-probe4.log`).
+
+          **The app half, in the shipping runtime.** A copy of the release exe (commit `df87870`)
+          with app identifier `dev.goonflow.probe`, started beside the instance already on this box
+          and **proved to be this run's window before anything was typed**: the page named
+          `dev.goonflow.probe` and an `appData` folder inside the probe's own scratch. It built a
+          throwaway vault of 600 real files — 300 written 30 s MP4s and 300 real 320×200 PNGs —
+          through the app's own import commands, then ran *Measure my files*: `measure_files`
+          answered in **2 850 ms** (2 830 of it reading 300 on-disk originals), and `facts_status`
+          said nothing pending 2 ms later. With facts in, the app's own statements answer
+          `length:>1s` 300, `length:<1s` 0, `type:video` 300, `ext:png` 300, `width:>1` 300,
+          `has:thumb` 300, `needsFacts` false everywhere.
+
+          The page was then timed two ways. As the commands the view calls (one page of 300 rows,
+          the same page paired with its total, *Select all*, and the tiles that page asks for):
+
+          | case | page | page+total | select-all | the tiles that page asks for |
+          | --- | --- | --- | --- | --- |
+          | `length:>1s` | 7 ms | **7 ms** | 8 ms | none — these rows carry no thumb (see *Not measured*) |
+          | `type:video length:>1s` | 10 ms | 10 ms | 8 ms | none |
+          | `length:<1s` | 13 ms | 15 ms | 7 ms | none (0 rows) |
+          | `width:>1` / `ext:png` / `has:thumb` | 7–10 ms | 7–9 ms | 7–13 ms | **1598 / 1606 / 1612 ms for 300 tiles, 27 001 328 B** |
+
+          And typed into the real box, with the view's own 300 ms debounce, while a 20 ms heartbeat
+          ran in the page and `FREEZE_MS = 500` was stated before any number was taken: the debounce
+          ticked 423–437 ms after the last keystroke, Enter answered in 11–24 ms, the count line read
+          *"300 matches · 600 in the library"*, the empty line read *"Nothing matches
+          `length:<1s`."* — and the **worst gap across every typed case was 13 ms** (baseline before
+          typing: 2 ms), with the page reporting itself visible the whole time and the
+          `requestAnimationFrame` arm kept separate from the timer arm (worst frame 18 ms). The
+          verdict *"no case stopped the page's main thread for 500 ms or more"* **passed**, and the
+          run exited `0`. **The reported freeze did not reproduce** in the shipping runtime at 600
+          items on this machine — which is a measurement, not a refutation of the report: see below.
+
+          **Not measured, said out loud.**
+
+          | what | why |
+          | --- | --- |
+          | the reporter's own machine and library | one report, no access. The card's fixture is 100 k items and the app half is 600; neither is theirs, and nothing here names a cause for the seconds they saw |
+          | a big library **inside the running app** | the 100 k shape was measured in the database only. The app half is 600 items because a 100 k vault would spend most of the run building the vault, not measuring the page |
+          | the tile path under `length:` itself | the fixture's 300 video rows are path-tracked originals with no thumb (the import reported `withThumb` 0), so the length cases had nothing to fetch; the 300-tile batch over the real command bridge was measured on the image cases instead |
+          | the tile *paint* | printed, not judged: the grid's `<img loading="lazy">` means "300 of 300 show a tile" is not what the view promises |
+          | `length:` under a tag (`big_breasts length:>1s`) | not asked in this run |
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | `filter_scale_probe`'s gated section | **passed** — `GOON_SCALE_LENGTH_FILTER_ONLY` exited `0` re-run *from the restored bytes* after the injection pass (`t111-probe4.log`), and its six shape checks were each broken on purpose and **all six broke the run** (above); every restore byte for byte, digest `a5a6fe21…` unchanged |
+          | `tools\length-filter-probe.js` | **passed** — exit `0`, four verdicts (`t111-app5.log`); its eleven rendered page-side strings are separately proven to parse as the page sees them (`pageparse111.js`), and the freeze verdict is **shown able to fail**: a deliberate 700 ms block recorded a **681 ms** gap and printed `failed` against the same 500 ms line (`t111-hbfail3.log`) |
+          | `tools\run-test.ps1 -tag m111` (workspace) | **passed** — exit `0`, **453 passed / 0 failed / 16 ignored** (`tools\cargo-test-m111.log`). 452 on #109's tree plus one test, and that one is #82's card, recorded there — this card adds **no** cargo test: its checks are the probe's own shape section and the node probe |
+          | `cargo clippy --workspace --all-targets` | **passed** — exit `0`, **4 warnings**, all four the pre-existing lines in `companion.rs:58`, `video.rs:463`, `videothumb.rs:231` and `:245` (`m111-clippy.log`). No new warning |
+          | `rustfmt --edition 2021 --check` over `filter_scale_probe.rs` | **passed** — exit `0`, 0 hunks (same run as #82's two files) |
+          | `node tools\char-audit.js` | **passed** — exit `0`, 160 file(s), CLEAN, run twice over this card's tree (`char-audit-m111b.log`, `char-audit-m111c.log`; the 160th is `tools\length-filter-probe.js`, new with this card); the pre-insert tree was 159 file(s), CLEAN (`char-audit-post.log`) |
+          | `node tools\plan-refs.js` | exit `1`, as it is at HEAD by design: **354** citations — 15 definition-in-range, 17 name-in-range, 113 failed, 209 not measured (`m111-planrefs.log`). Nothing here was repaired |
+          | `npm run build`, then `npx svelte-check` | **not measured** — this card touches no file under `apps\`: the probe is `crates\goon-core\examples\` and the live probe is a node script, so the bundle a clip plays is untouched |
 
 ## 4. House rules that prevent whole classes of damage

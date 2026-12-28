@@ -21,6 +21,7 @@
 //! touches a real vault.
 
 use goon_core::db;
+use goon_core::media;
 use goon_core::query::{self, Dir, Scope, SortField};
 use rusqlite::{Connection, OptionalExtension};
 use std::path::PathBuf;
@@ -79,6 +80,13 @@ const QUERIES: &[&str] = &[
     // the case a tie-heavy order and its cursor have to survive.
     "sort:tags",
     "sort:tags:asc",
+    // #111: the duration filter the report says stops the app, and the two it has to be
+    // compared against — the same filter with the kind said out loud, and the name search
+    // the card holds up as the price. The near end (`length:<1s`) is in the list because it
+    // is the other spelling of the same word and it is not the same statement.
+    "length:>1s",
+    "type:video length:>1s",
+    "length:<1s",
 ];
 
 fn main() -> Result<(), String> {
@@ -170,6 +178,25 @@ fn main() -> Result<(), String> {
         println!("the typed prefix read, paging, the cardinality crossover and the delete shift");
         println!("— GOON_SCALE_TAG_SORT_ONLY asked for the #109 count study only. Same fixture,");
         println!("same machine, same shipping statements and triggers as a full run.");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
+
+    // #111: `length:>1s`. Its own gate because the rest of the file is minutes of machine
+    // time and none of it is the question the report asks, and because this section is the
+    // **database half** of that report: it prints what the statements cost and what the page
+    // drags behind it, and it says in its own log that the running app is a separate claim.
+    if std::env::var("GOON_SCALE_LENGTH_FILTER_ONLY").is_ok() {
+        length_filter_ship_costs(&conn).map_err(|e| format!("the length filter: {e}"))?;
+        println!("\nNOT MEASURED in this run: the worked-example table, the fact-key columns,");
+        println!("the #104 column-vs-walk read, #97's fact-order index study, #109's tag count,");
+        println!("the index and cursor forms, the descending pair, the tag predicate shape, the");
+        println!("typed orders, the typed prefix read, paging, the cardinality crossover and the");
+        println!("delete shift — GOON_SCALE_LENGTH_FILTER_ONLY asked for the #111 length read");
+        println!("only. Same fixture, same machine, same shipping statements as a full run.");
+        println!("Also not measured here, and said rather than implied: the running app. That");
+        println!("half of the report is a different claim, and this section is the SQL under it.");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(());
@@ -1755,6 +1782,297 @@ fn delete_shift(conn: &Connection, text: &str) -> rusqlite::Result<()> {
         "    cursor continuation starts at {}",
         describe(cont_key.first())
     );
+    Ok(())
+}
+
+/// #111: the sentences the duration numbers rest on, printed **before** they are. Each one can be
+/// wrong. A duration term that stopped reading the kept column, read a second as something other
+/// than 1000 ms, or stopped reporting the fact as unmeasured, fails here instead of quietly
+/// turning every millisecond printed below into a measurement of something else.
+///
+/// The first run of this function found something the card did not guess: the two ends of
+/// `length:` do not compile the same way. `>1s` reads `items.fact_duration_ms`; `<1s` walks
+/// `media` and `sources`, because "is **any** copy shorter" is not a question a column that keeps
+/// one copy can answer. So the two ends are priced separately below, and the expensive one is not
+/// the term the report names.
+fn length_filter_ship_shape(conn: &Connection) -> rusqlite::Result<()> {
+    let far = query::parse("length:>1s", Scope::Media)
+        .unwrap_or_else(|e| panic!("`length:>1s` must parse for the probe: {}", e.message))
+        .plan();
+    let near = query::parse("length:<1s", Scope::Media)
+        .unwrap_or_else(|e| panic!("`length:<1s` must parse for the probe: {}", e.message))
+        .plan();
+    let shown = |plan: &query::Plan| plan.sql.replace('\n', " ");
+    let one_second = |plan: &query::Plan| {
+        plan.params
+            .iter()
+            .any(|v| matches!(v, query::Value::Int(1000)))
+    };
+    let bound = |plan: &query::Plan| {
+        plan.params
+            .iter()
+            .map(|v| match v {
+                query::Value::Int(i) => i.to_string(),
+                query::Value::Real(f) => f.to_string(),
+                query::Value::Text(s) => format!("{s:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let check = |label: &str, held: bool, detail: String| {
+        println!(
+            "    {:<12} {label} — {detail}",
+            if held { "passed" } else { "failed" }
+        );
+        assert!(held, "{label} — {detail}");
+    };
+
+    let far_sql = shown(&far);
+    let near_sql = shown(&near);
+    println!("\nwhat the duration term has to be for the numbers below to mean anything:");
+    check(
+        "`length:>1s` reads the kept duration column, with no walk back to the source tables",
+        far_sql.contains("fact_duration_ms")
+            && !far_sql.contains("FROM media")
+            && !far_sql.contains("FROM sources"),
+        far_sql.clone(),
+    );
+    check(
+        "one second binds as 1000 ms",
+        far.params.len() == 1 && one_second(&far),
+        format!("bound values: {}", bound(&far)),
+    );
+    // Measured, not assumed: the two ends of the same fact do not compile the same way. `>1s`
+    // reads the one kept value; `<1s` walks `media` and `sources` because it asks a different
+    // question — "is any copy shorter" cannot be answered from a column that keeps one copy.
+    check(
+        "`length:` compiles its two ends differently, because they ask different questions",
+        near_sql.contains("FROM media")
+            && near_sql.contains("FROM sources")
+            && near.params.len() == 2
+            && one_second(&near),
+        format!("far reads the kept copy ({far_sql}); near walks every copy ({near_sql})"),
+    );
+    check(
+        "`length:` reports the duration fact as unmeasured, so a zero total is never an answer",
+        far.unmeasured.contains(&query::FactKey::Duration)
+            && near.unmeasured.contains(&query::FactKey::Duration),
+        format!("far {:?}, near {:?}", far.unmeasured, near.unmeasured),
+    );
+
+    // The far end, checked against the column it reads rather than against the other end: a term
+    // whose operator had flipped would print a plausible number below instead of saying so. A
+    // fixture that answers no length at all fails here too, because then nothing below does.
+    let over: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM items WHERE items.kind IN ('gallery','post') \
+         AND items.fact_duration_ms > 1000",
+        [],
+        |r| r.get(0),
+    )?;
+    let under: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM items WHERE items.kind IN ('gallery','post') \
+         AND items.fact_duration_ms < 1000",
+        [],
+        |r| r.get(0),
+    )?;
+    let far_matches = db::count_matches(conn, Scope::Media, &far)?;
+    check(
+        "`length:>1s` answers exactly the items whose kept duration is over one second",
+        far_matches == over && over > 0,
+        format!("{far_matches} matches, {over} items keep a duration over 1000 ms"),
+    );
+
+    // The near end, checked against the tables it walks: no copy of anything in this fixture is
+    // under a second, so it answers nothing — and the walk is still paid for in full, which is
+    // the part the card's "seconds" would have to come from if it came from the SQL at all.
+    let copies: (i64, i64) = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM media WHERE media.kind IN ('full','video') \
+                 AND media.duration_ms < 1000), \
+                (SELECT COUNT(*) FROM sources WHERE sources.duration_ms < 1000)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let near_matches = db::count_matches(conn, Scope::Media, &near)?;
+    check(
+        "`length:<1s` answers nothing here because no copy is that short, and it walks both \
+         source tables to find that out",
+        (near_matches == 0) == (copies.0 == 0 && copies.1 == 0),
+        format!(
+            "{near_matches} matches; {} media rows and {} source rows hold a duration under \
+             1000 ms, and {under} items keep a duration under 1000 ms",
+            copies.0, copies.1
+        ),
+    );
+    Ok(())
+}
+
+/// #111: the duration filter the report says stops the app for seconds, measured on the
+/// fixture the card names. Nothing here blames a cause; it prints two things.
+///
+/// * the fixture's own duration shape **before** any timing — a filter over a column that is
+///   blank on most rows, or the same number on every row, measures nothing;
+/// * every call the query box actually makes: the page a debounced keystroke runs
+///   (`with_count: false`), the total Enter pays, the two together, the autocomplete for each
+///   prefix of the typed word, the tiles that page asks for afterwards, and what "select all"
+///   costs over the same predicate.
+///
+/// The report's other half — the running app sitting still — is not this function's claim and
+/// is not measured here; `docs/TESTING.md` says which half was.
+fn length_filter_ship_costs(conn: &Connection) -> rusqlite::Result<()> {
+    let shape: (i64, i64, i64, i64) = conn.query_row(
+        "SELECT COUNT(*), \
+                SUM(items.fact_duration_ms IS NULL), \
+                SUM(items.fact_duration_ms > 1000), \
+                SUM(items.fact_duration_ms BETWEEN 1 AND 1000) \
+         FROM items WHERE items.kind IN ('gallery','post')",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let (media_rows, source_rows): (i64, i64) = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM media WHERE duration_ms IS NOT NULL), \
+                (SELECT COUNT(*) FROM sources WHERE duration_ms IS NOT NULL)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    println!(
+        "the fixture's duration shape, over {} media items:",
+        shape.0
+    );
+    println!(
+        "    {} answer a length, {} answer nothing at all",
+        shape.0 - shape.1,
+        shape.1
+    );
+    println!(
+        "    {} answer more than 1 s (what `length:>1s` selects), {} answer 1 ms to 1 s",
+        shape.2, shape.3
+    );
+    println!(
+        "    the kept value is the larger of {} media rows and {} source rows. A fixture puts a \
+         duration on a probed source of **any** kind, where a scraped library puts one on video \
+         posts, so the match count below is dense on purpose: dense is the case that costs.",
+        media_rows, source_rows
+    );
+    length_filter_ship_shape(conn)?;
+
+    println!("\nthe filter the card names, next to the two it has to be compared with:");
+    let mut name_price: Option<(u128, u128)> = None;
+    for text in [
+        "length:>1s",
+        "type:video length:>1s",
+        "length:<1s",
+        "big_breasts",
+    ] {
+        let plan = query::parse(text, Scope::Media)
+            .unwrap_or_else(|e| panic!("{text:?} must parse for the probe: {}", e.message))
+            .plan();
+        println!("  {text} — the statement that ships:");
+        println!("      {}", plan.sql.replace('\n', " "));
+        let (sql, params) = db::page_statement(Scope::Media, &plan, None, PAGE);
+        explain_shape(conn, "page", &sql, &params);
+        let count_sql = format!(
+            "SELECT COUNT(*) FROM items{}",
+            db::planned_where(Scope::Media, &plan)
+        );
+        explain_shape(conn, "total", &count_sql, &plan.params);
+        let matched = db::count_matches(conn, Scope::Media, &plan)?;
+        let page = timed(|| {
+            db::search_items(conn, Scope::Media, &plan, PAGE, None, false)
+                .expect("the page alone runs")
+        });
+        let total =
+            timed(|| db::count_matches(conn, Scope::Media, &plan).expect("the total alone runs"));
+        let pair =
+            timed(|| db::search_items(conn, Scope::Media, &plan, PAGE, None, true).expect("pair"));
+        println!(
+            "      matches {matched}: page p50 {} ms (p95 {}), total p50 {} ms (p95 {}), \
+             page+total p50 {} ms (p95 {})",
+            page.0, page.1, total.0, total.1, pair.0, pair.1
+        );
+
+        // What the page drags after it: the grid asks for a tile per item it drew, on the same
+        // connection the next keystroke needs, and the tiles cross the command bridge as
+        // base64 — so the read and the byte count are both printed.
+        let first = db::search_items(conn, Scope::Media, &plan, PAGE, None, false)?;
+        let want: Vec<String> = first
+            .items
+            .iter()
+            .filter(|it| it.has_thumb)
+            .map(|it| it.id.clone())
+            .collect();
+        let tiles = media::thumbs_for(conn, &want);
+        let bytes: usize = tiles.iter().map(|(_, _, data)| data.len()).sum();
+        let tile_ms = timed_n(3, || media::thumbs_for(conn, &want));
+        println!(
+            "      page 1 drew {} items, {} of them with a tile; thumbs_for p50 {} ms (p95 {}), \
+             {} bytes — these tiles are 8-byte stubs, so the read is measured here and the \
+             transfer is not",
+            first.items.len(),
+            tiles.len(),
+            tile_ms.0,
+            tile_ms.1,
+            bytes
+        );
+
+        // "Select all" on the same predicate: a bulk action takes the whole match set, so a
+        // filter that answers most of the library costs an id list most of the library long.
+        let all = db::search_item_ids(conn, Scope::Media, &plan)?;
+        let all_ms = timed_n(3, || {
+            db::search_item_ids(conn, Scope::Media, &plan).expect("select all runs")
+        });
+        println!(
+            "      select-all over the same predicate: {} ids, p50 {} ms (p95 {})",
+            all.len(),
+            all_ms.0,
+            all_ms.1
+        );
+
+        if text == "big_breasts" {
+            name_price = Some(pair);
+        }
+    }
+    if let Some((p50, p95)) = name_price {
+        println!(
+            "\n      the price the card asks a duration filter to come in at is the name search \
+             above: p50 {p50} ms (p95 {p95}) for the same page+total call"
+        );
+    }
+
+    println!("\nthe keystroke path, typing `length:>1s` one character at a time:");
+    let typed = "length:>1s";
+    for n in 1..=typed.chars().count() {
+        let sofar: String = typed.chars().take(n).collect();
+        let ctx = query::parse_suggestion(&sofar, Scope::Media);
+        let suggest = timed(|| match &ctx {
+            Some(ctx) => db::suggest(conn, Scope::Media, ctx, 12).expect("the autocomplete runs"),
+            None => Vec::new(),
+        });
+        let offered = match &ctx {
+            Some(ctx) => db::suggest(conn, Scope::Media, ctx, 12)?.len(),
+            None => 0,
+        };
+        // The debounced page the view runs on the same tick (`withCount: false`). A prefix the
+        // grammar refuses is form state, not a query, and the row says which of the two it is.
+        match query::parse(&sofar, Scope::Media) {
+            Ok(parsed) => {
+                let plan = parsed.plan();
+                let page = timed(|| {
+                    db::search_items(conn, Scope::Media, &plan, PAGE, None, false)
+                        .expect("the keystroke page runs")
+                });
+                println!(
+                    "    typed {:>10}  suggest p50 {} ms (p95 {}), {} offered  —  page p50 {} ms \
+                     (p95 {})",
+                    sofar, suggest.0, suggest.1, offered, page.0, page.1
+                );
+            }
+            Err(_) => println!(
+                "    typed {:>10}  suggest p50 {} ms (p95 {}), {} offered  —  the box does not \
+                 parse this yet, so no page runs",
+                sofar, suggest.0, suggest.1, offered
+            ),
+        }
+    }
     Ok(())
 }
 
