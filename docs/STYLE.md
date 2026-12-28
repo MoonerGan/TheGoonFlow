@@ -22,6 +22,12 @@ The standard, in the shape it asks for.
 10. An issue title is the fact, in words a stranger would use: what is wrong, or what is
     wanted. Not where it came from, not who asked, not the date, not a step number. The
     provenance goes in the body.
+11. An issue body's first paragraph is for anyone: the fact or the want, in at most three
+    plain sentences. No *operator*, no *reporter*, no date, no session in the opening —
+    a stranger must learn what the card is about before learning where it came from.
+    History, quotes and long measurement dumps go below the summary, in a
+    `<details>` block. "the operator" as a subject is never acceptable anywhere in the
+    body; "reported", "wanted", "ruled on #NN" carry the same weight without the voice.
 
 ## Applying it
 
@@ -36,6 +42,11 @@ The standard, in the shape it asks for.
 - A title that explains where the ask came from → the ask moves to the body, the title
   keeps the fact. `Sorting by a measured fact takes ~0.55 s a page at 100k items; sorting
   by a column takes 20 ms` (#97), not `Per the operator: sorting is slow (raised 2026-12-20)`.
+- A body that opens with its provenance → the want opens, the provenance drops below it.
+  `Reported: length: is slow…`, not `Filed 2026-12-23 from the operator's #90 review: …`
+  (#104, fixed in the 2026-12-27 hygiene pass).
+- A board-mechanics note (priority field, how it was filed) → `<details>`, never the first
+  line (#112).
 
 ## Checks
 
@@ -43,5 +54,9 @@ The standard, in the shape it asks for.
   against the recorded baseline rather than zero.
 - The title standard is read, not run: `gh issue list --json title` and look. A title that
   needs a second sentence to be understood is the failure.
+- The body standard runs: `node tools/issue-hygiene.js` prints every open issue whose first
+  paragraph opens with provenance (*operator*, *reporter*, *filed*, *raised*, a date) or
+  carries the word *operator* anywhere, and exits `1` on any hit. Clean means the board is
+  readable by a stranger.
 - A UI claim needs a live probe (`tools/filter-ui-probe.js`) or it is marked
   *not measured*.
