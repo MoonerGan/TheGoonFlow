@@ -3722,6 +3722,92 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
     }
 
+    /// #82: the same door on the **bookmark import**. `apply_meta` writes the tile, the tags and
+    /// the row and nothing in it touches `source_images`, so a bookmarked thread used to come in
+    /// with a tile, tags, and an empty picture list, while the editor has said since #53 that an
+    /// enrichment is what fills that list. This lives here rather than in `bookmarks.rs`'s own
+    /// tests because the route is #73's: the same fixture, the same real f95 adapter, the vault's
+    /// own `proxy_url`. The fixture's request log is the second half of the claim — remembering a
+    /// list must cost one page read and not one picture byte.
+    #[tokio::test]
+    async fn an_enriched_bookmark_keeps_the_pictures_the_page_named() {
+        let (core, tmp) = crate::scratch_core("bulk-bookmark-candidates", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "f95");
+        }
+        let bm_file = tmp.join("bookmarks.html");
+        std::fs::write(
+            &bm_file,
+            format!(
+                "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p>\n    \
+                 <DT><A HREF=\"{F95_THREAD}\">Fake Game</A>\n</DL><p>\n"
+            ),
+        )
+        .unwrap();
+
+        let job = core
+            .jobs
+            .start("bookmarks", "bookmarks.html")
+            .expect("no other bookmark job is running in this scratch core");
+        let report =
+            crate::bookmarks::import_bookmarks(&core, bm_file.display().to_string(), true, &job)
+                .await
+                .expect("the import reaches the fixture");
+        job.finish("done");
+        assert_eq!(report.imported, 1, "the thread came in: {report:?}");
+
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            let id: String = conn
+                .query_row(
+                    "SELECT item_id FROM sources WHERE url = ?1",
+                    [F95_THREAD],
+                    |r| r.get(0),
+                )
+                .expect("the bookmark's own source row");
+            let cands = db::source_images_for(conn, &id);
+            assert_eq!(
+                cands.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(),
+                [F95_FIRST, F95_SECOND],
+                "the two pictures the page named are on the item, in the order it named them"
+            );
+            assert!(
+                cands.iter().all(|c| c.stored_at.is_none()),
+                "candidates are names, not downloads: none of them is stored"
+            );
+            assert!(
+                !vaulted(conn, &id),
+                "and the item holds no original either — this import named pictures, it did not \
+                 bring their bytes"
+            );
+            // The reason the card exists: a *Store selected* press on that row has something to
+            // act on now, instead of refusing that the item offers nothing.
+            let (_title, d) = classify_item(conn, &id);
+            assert!(
+                matches!(d, Decision::Applicable(Action::Picture(_))),
+                "the item is applicable for its first candidate, got {d:?}"
+            );
+        }
+        let got = asked(&host);
+        assert_eq!(
+            got.iter().filter(|u| *u == F95_THREAD).count(),
+            1,
+            "one page read for one bookmark, got {got:?}"
+        );
+        assert!(
+            got.iter()
+                .all(|u| u == F95_THREAD || u == F95_FIRST || u == F95_SECOND),
+            "nothing outside the thread and the two pictures it named was asked for: {got:?}"
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
     /// The neighbouring sentence with the same shape: the `dead` refusal in
     /// `classify_item` used to say "Re-fetch metadata or replace the link". Measured,
     /// the first half was a no-op — `reenrich_item` never writes `sources.dead`, and no

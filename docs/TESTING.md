@@ -4889,8 +4889,64 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | `tools\run-test.ps1 -tag m111` (workspace) | **passed** — exit `0`, **453 passed / 0 failed / 16 ignored** (`tools\cargo-test-m111.log`). 452 on #109's tree plus one test, and that one is #82's card, recorded there — this card adds **no** cargo test: its checks are the probe's own shape section and the node probe |
           | `cargo clippy --workspace --all-targets` | **passed** — exit `0`, **4 warnings**, all four the pre-existing lines in `companion.rs:58`, `video.rs:463`, `videothumb.rs:231` and `:245` (`m111-clippy.log`). No new warning |
           | `rustfmt --edition 2021 --check` over `filter_scale_probe.rs` | **passed** — exit `0`, 0 hunks (same run as #82's two files) |
-          | `node tools\char-audit.js` | **passed** — exit `0`, 160 file(s), CLEAN, run twice over this card's tree (`char-audit-m111b.log`, `char-audit-m111c.log`; the 160th is `tools\length-filter-probe.js`, new with this card); the pre-insert tree was 159 file(s), CLEAN (`char-audit-post.log`) |
+          | `node tools\char-audit.js` | **passed** — exit `0`, CLEAN both over this card's exact tree (160 file(s), `char-audit-m111b.log`, `char-audit-m111c.log`) and before it (159, `char-audit-post.log`); after this card's commit the probe script counts as tracked and the tree re-audits 161 file(s), CLEAN (`char-audit-m82.log`) |
           | `node tools\plan-refs.js` | exit `1`, as it is at HEAD by design: **354** citations — 15 definition-in-range, 17 name-in-range, 113 failed, 209 not measured (`m111-planrefs.log`). Nothing here was repaired |
           | `npm run build`, then `npx svelte-check` | **not measured** — this card touches no file under `apps\`: the probe is `crates\goon-core\examples\` and the live probe is a node script, so the bundle a clip plays is untouched |
+
+80. **Does an enriched bookmark keep the pictures the page named, so there is something to
+          store later** (#82: *"An enriched bookmark gets a tile and tags, but never the pictures
+          the page offered"*).
+
+          **What shipped.** One line on the bookmark import's enrichment path
+          (`bookmarks.rs:347`): after `apply_meta` writes the tile, the tags and the item row,
+          `ingest::remember_candidates(conn, &p.item_id, &meta.images)` puts the page's named
+          picture urls on the item's Sources list — the third production call site, after the clip
+          path and #73's Re-fetch door. Names only: nothing is downloaded, no bytes move, and #53's
+          one-deliberate-download rule is untouched. Two derives came with the line
+          (`Debug` on `BookmarkReport` and `FailureDetail`) because the new test's first assert
+          prints the report; no behavior rides on them.
+
+          **The check, and what it pins** (`an_enriched_bookmark_keeps_the_pictures_the_page_named`,
+          in `bulkstore.rs`'s tests — the same fixture host and the same real f95 adapter #73's
+          tests use, so the route under test is the shipped import, not a hand-built call):
+
+          | what it asserts | what that means |
+          | --- | --- |
+          | the two pictures the page named are on the item, **in the order it named them** | the list survives the import — the whole card |
+          | both candidates answer `stored_at` NULL | candidates are names, not downloads |
+          | the item holds no original (`vaulted` false) | the import named pictures; it did not bring their bytes |
+          | `classify_item` answers `Action::Picture` for the row | a *Store selected* press has something to act on, instead of refusing that the item offers nothing |
+          | the fixture's request log: the thread was asked **exactly once**, and every url asked was the thread or one of the two pictures it named | remembering the list costs one page read for one bookmark, and no request wandered outside the page's own names |
+
+          **Shown able to fail.** The pinned line was deleted on purpose and the test re-run: it
+          panicked on exactly the first assertion — `assertion left == right failed: the two
+          pictures the page named are on the item, in the order it named them`
+          (`bulkstore.rs:3774`, `FAILED`, exit `101`, `t82-break.log`). The file went back **byte
+          for byte** — SHA-256 `d8fb160f…` identical before the break and after the restore — and
+          the same test then answered `1 passed; 0 failed`, exit `0` (`t82-good.log`,
+          `t82-fixed.log`). An earlier attempt died on its own compile error instead
+          (`BookmarkReport` had no `Debug` for the assert's `{report:?}`): the good tree must build
+          before a break means anything, which is why the derives ship with the line.
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | | the test on the good tree | **passed** — `cargo test -p goonflow-desktop --lib an_enriched_bookmark_keeps` answered `1 passed; 0 failed`, exit `0` (`t82-good.log`) — after an earlier attempt died on its own compile error (`BookmarkReport` had no `Debug` for the assert's `{report:?}`), which is why the derives ship with the line |
+          | the break and the restore | **passed** — pinned line deleted: the test panicked on exactly the first assertion, `FAILED`, exit `101` (`t82-break.log`); file back **byte for byte** (SHA-256 `d8fb160f…` identical before the break and after the restore): `1 passed; 0 failed`, exit `0` (`t82-fixed.log`) |
+          | `tools\run-test.ps1 -tag m111` (workspace) | **passed** — exit `0`, **453 passed / 0 failed / 16 ignored** (`tools\cargo-test-m111.log`): 452 on #109's tree plus this card's one test |
+          | `cargo clippy --workspace --all-targets` | **passed** — exit `0`, **4 warnings**, all four the pre-existing lines (`companion.rs:58`, `video.rs:463`, `videothumb.rs:231`, `:245`) — `m111-clippy.log`. The test and the two derives add none |
+          | `rustfmt --edition 2021 --check` over `bookmarks.rs` and `bulkstore.rs` | **passed** — exit `0`, 0 hunks |
+          | `node tools\char-audit.js` | **passed** — exit `0`, 161 file(s), CLEAN, run twice over this card's tree (`char-audit-m82.log`, `char-audit-m82b.log`); the 161st file is `tools\length-filter-probe.js`, #111's probe script now counted as tracked |
+          | `node tools\plan-refs.js` | exit `1`, as it is at HEAD by design: **354** citations — 15 definition-in-range, 17 name-in-range, 113 failed, 209 not measured (`m111-planrefs.log`). Nothing here was repaired |
+          | `npm run build`, then `npx svelte-check` | **not measured** — this card changes no `.svelte` or `.ts` file; the Rust it changes under `apps\desktop\src-tauri\src\` is compiled by the suite and clippy rows above | |
+
+          **Not measured, said out loud.**
+
+          | not measured | why it stays open |
+          | --- | --- |
+          | how many items in a real library arrive by bookmark import rather than by clip | the card's P1-or-P2 question; nobody has measured it, and this fix does not make the number measurable |
+          | *Store selected* actually getting the picture faster or cheaper for an imported row | the card's promise is that Store has something to act on; the acting is #73's download path, unchanged here |
+          | a live f95 page | the adapter runs against the fixture host, as every test in this module does; a live page's attachment shape is not measurable from this box |
 
 ## 4. House rules that prevent whole classes of damage

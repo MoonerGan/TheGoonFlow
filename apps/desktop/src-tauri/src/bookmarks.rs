@@ -25,14 +25,14 @@ pub struct Bookmark {
     pub title: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FailureDetail {
     pub url: String,
     pub reason: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookmarkReport {
     pub parsed: usize,
@@ -338,6 +338,13 @@ pub async fn import_bookmarks(
 
             let (thumb, tags, _title_updated) =
                 ingest::apply_meta(conn, &p.item_id, &p.site, &meta);
+            // #82: the pictures the page named, kept as candidates. `apply_meta` writes the
+            // tile, the tags and the row, and nothing in it touches `source_images`, so an
+            // enriched bookmark used to end with an empty picture list while the editor has
+            // promised one since #53. Candidates only, exactly as on the clip path
+            // (`ingest.rs:2395`) and the Re-fetch path (`:2797`): no byte is fetched here, so
+            // the polite lane and mirrors-off-by-default are untouched.
+            ingest::remember_candidates(conn, &p.item_id, &meta.images);
             if thumb {
                 report.thumbnailed += 1;
             }
