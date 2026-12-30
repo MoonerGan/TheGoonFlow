@@ -460,7 +460,11 @@ fn partial_outcome(mime: String, start: u64, bytes: Vec<u8>, total: u64) -> Outc
 
 /// The disk file was there when the size was taken and was not there for the read.
 fn read_failed() -> Outcome {
-    text(500, "Internal Server Error", "the disk read failed\n".into())
+    text(
+        500,
+        "Internal Server Error",
+        "the disk read failed\n".into(),
+    )
 }
 
 fn unsatisfiable(total: u64) -> Outcome {
@@ -596,7 +600,9 @@ fn vault_window(ident: &str, range: Option<&str>, shared: &Shared) -> Outcome {
             let want = end - start + 1;
             if start == 0 && want <= first.bytes.len() as u64 {
                 // The read that planned this window is the window; no second read.
-                let VaultWindow { mime, mut bytes, .. } = first;
+                let VaultWindow {
+                    mime, mut bytes, ..
+                } = first;
                 bytes.truncate(want as usize);
                 return partial_outcome(mime, 0, bytes, total);
             }
@@ -626,7 +632,12 @@ fn lookup_grant(shared: &Shared, token: &str) -> Option<Grant> {
                 path: path.clone(),
                 mime: mime.clone(),
             },
-            Grant::Link { url, mime, total, client } => Grant::Link {
+            Grant::Link {
+                url,
+                mime,
+                total,
+                client,
+            } => Grant::Link {
                 url: url.clone(),
                 mime: mime.clone(),
                 total: *total,
@@ -661,9 +672,7 @@ fn disk_window(ident: &str, range: Option<&str>, shared: &Shared) -> Outcome {
             let want = (end - start + 1) as usize;
             let mut file = match std::fs::File::open(&path) {
                 Ok(f) => f,
-                Err(_) => {
-                    return text(410, "Gone", "the file is gone from this machine\n".into())
-                }
+                Err(_) => return text(410, "Gone", "the file is gone from this machine\n".into()),
             };
             if file.seek(SeekFrom::Start(start)).is_err() {
                 return unsatisfiable(total);
@@ -690,7 +699,13 @@ fn disk_window(ident: &str, range: Option<&str>, shared: &Shared) -> Outcome {
 }
 
 fn link_window(ident: &str, range: Option<&str>, shared: &Shared) -> Outcome {
-    let Some(Grant::Link { url, mime, total, client }) = lookup_grant(shared, ident) else {
+    let Some(Grant::Link {
+        url,
+        mime,
+        total,
+        client,
+    }) = lookup_grant(shared, ident)
+    else {
         return not_found();
     };
     // A plain GET of a link is one window from 0, like every other route here:
@@ -699,13 +714,22 @@ fn link_window(ident: &str, range: Option<&str>, shared: &Shared) -> Outcome {
     match planned {
         Plan::Unsatisfiable => unsatisfiable(total),
         Plan::Partial { start, end } => {
-            match shared.rt.block_on(link_window_bytes(&client, &url, start, end)) {
+            match shared
+                .rt
+                .block_on(link_window_bytes(&client, &url, start, end))
+            {
                 Ok((bytes, remote_total)) => {
                     partial_outcome(mime, start, bytes, total.max(remote_total))
                 }
-                Err((status, reason)) => {
-                    text(status, if status == 404 { "Not Found" } else { "Bad Gateway" }, format!("{reason}\n"))
-                }
+                Err((status, reason)) => text(
+                    status,
+                    if status == 404 {
+                        "Not Found"
+                    } else {
+                        "Bad Gateway"
+                    },
+                    format!("{reason}\n"),
+                ),
             }
         }
         Plan::Whole => unsatisfiable(total), // total == 0: an empty body answers nothing
@@ -811,7 +835,10 @@ async fn link_window_bytes(
     if body.len() as u64 > want {
         return Err((
             502,
-            format!("the host sent {} bytes for a {want}-byte window", body.len()),
+            format!(
+                "the host sent {} bytes for a {want}-byte window",
+                body.len()
+            ),
         ));
     }
     Ok((body.to_vec(), remote_total.unwrap_or(0)))
@@ -824,11 +851,16 @@ async fn link_window_bytes(
 /// card's reported clip answered `206` with no advertisement at all.
 pub enum LinkVerdict {
     /// `206`, a length, and bytes that sniff as a video container.
-    Video { mime: &'static str, total: u64 },
+    Video {
+        mime: &'static str,
+        total: u64,
+    },
     /// `200` to the range request: it would download, but this player cannot
     /// seek a file it cannot range (measured in item 55: `currentTime` stayed 0
     /// and `seekable` was empty while the whole body buffered).
-    IgnoresRange { declared: Option<u64> },
+    IgnoresRange {
+        declared: Option<u64>,
+    },
     /// answered, but the bytes are not a video container — a hotlink wall
     /// answers `200` with an HTML page more often than apps expect (#46).
     NotVideo,
@@ -915,7 +947,9 @@ mod tests {
     /// Deterministic filler: no allocator noise, so a window can be compared to
     /// the fixture bytewise and a mistake cannot hide behind randomness.
     fn filler(len: usize) -> Vec<u8> {
-        (0..len).map(|i| ((i as u64 * 31 + 7) % 251) as u8).collect()
+        (0..len)
+            .map(|i| ((i as u64 * 31 + 7) % 251) as u8)
+            .collect()
     }
 
     /// Bytes that sniff as a video container (`RIFF....AVI `) with a body long
@@ -930,8 +964,9 @@ mod tests {
     fn get(url: &str, range: Option<&str>) -> (u16, Vec<String>, Vec<u8>) {
         let rest = url.strip_prefix("http://127.0.0.1:").expect("loopback url");
         let (port, path) = rest.split_once('/').expect("path after the port");
-        let addr: std::net::SocketAddr =
-            format!("127.0.0.1:{port}").parse().expect("numeric loopback address");
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}")
+            .parse()
+            .expect("numeric loopback address");
         let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
             .expect("the media stream refuses a connection");
         let mut req = format!("GET /{path} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
@@ -942,7 +977,9 @@ mod tests {
         stream.write_all(req.as_bytes()).expect("request went out");
         stream.flush().expect("request flushed");
         let mut all = Vec::new();
-        stream.read_to_end(&mut all).expect("answer read to the close");
+        stream
+            .read_to_end(&mut all)
+            .expect("answer read to the close");
         let split = all
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -992,9 +1029,18 @@ mod tests {
             updated_at: now,
         };
         db::insert_item(&conn, &item).expect("item row");
-        assert!(media::put_video(&conn, &item.id, "video/x-msvideo", &filler(total)));
+        assert!(media::put_video(
+            &conn,
+            &item.id,
+            "video/x-msvideo",
+            &filler(total)
+        ));
         let row: i64 = conn
-            .query_row("SELECT id FROM media WHERE item_id = ?1", rusqlite::params![&item.id], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM media WHERE item_id = ?1",
+                rusqlite::params![&item.id],
+                |r| r.get(0),
+            )
             .expect("the video row");
         (Arc::new(Mutex::new(conn)), row)
     }
@@ -1031,17 +1077,28 @@ mod tests {
         let (status, headers, body) = get(&url, None);
         assert_eq!(status, 206);
         assert_eq!(body.len() as u64, WINDOW);
-        assert_eq!(header(&headers, "content-length").as_deref(), Some(WINDOW.to_string().as_str()));
+        assert_eq!(
+            header(&headers, "content-length").as_deref(),
+            Some(WINDOW.to_string().as_str())
+        );
         assert_eq!(
             header(&headers, "content-range").as_deref(),
             Some(format!("bytes 0-{}/{}", WINDOW - 1, total).as_str())
         );
-        assert!(has(&headers, "cache-control") && header(&headers, "cache-control").unwrap().contains("no-store"));
+        assert!(
+            has(&headers, "cache-control")
+                && header(&headers, "cache-control")
+                    .unwrap()
+                    .contains("no-store")
+        );
 
         // an exact window: 206, the content range names it, the bytes are those bytes.
         let (status, headers, body) = get(&url, Some("bytes=0-1023"));
         assert_eq!(status, 206);
-        assert_eq!(header(&headers, "content-range").as_deref(), Some(format!("bytes 0-1023/{total}").as_str()));
+        assert_eq!(
+            header(&headers, "content-range").as_deref(),
+            Some(format!("bytes 0-1023/{total}").as_str())
+        );
         assert_eq!(body, filler(1024));
 
         // `bytes=0-` answered with everything is the trap item 55 measured — this
@@ -1077,7 +1134,10 @@ mod tests {
         // exists, which is the distinction goon-core's `bytes_range` keeps.
         let (status, headers, body) = get(&url, Some(&format!("bytes={}-", total + 7)));
         assert_eq!(status, 416);
-        assert_eq!(header(&headers, "content-range").as_deref(), Some(format!("bytes */{total}").as_str()));
+        assert_eq!(
+            header(&headers, "content-range").as_deref(),
+            Some(format!("bytes */{total}").as_str())
+        );
         assert!(body.is_empty());
 
         // a bounded request wider than one chunk still answers one chunk: the
@@ -1090,11 +1150,20 @@ mod tests {
     #[test]
     fn malformed_ranges_are_ignored_not_argued_with() {
         let (_locked, _session, url) = vault_session(ROW);
-        for spec in ["bytes=1000-999", "bytes=0-1,4-5", "bytes=abc", "items=0-9", "garbage"] {
+        for spec in [
+            "bytes=1000-999",
+            "bytes=0-1,4-5",
+            "bytes=abc",
+            "items=0-9",
+            "garbage",
+        ] {
             let (status, headers, body) = get(&url, Some(spec));
             // RFC 9110 says treat an invalid Range as absent; "absent" on this
             // stream is one window from the front, not a whole body.
-            assert_eq!(status, 206, "{spec} must fall back to the one-window answer");
+            assert_eq!(
+                status, 206,
+                "{spec} must fall back to the one-window answer"
+            );
             assert_eq!(body.len() as u64, WINDOW, "{spec}");
             assert!(has(&headers, "cache-control"));
         }
@@ -1105,7 +1174,10 @@ mod tests {
     /// allowed to answer 200 with no `Content-Range`.
     #[test]
     fn no_route_answers_a_body_whole() {
-        assert_eq!(clip_whole(Plan::Whole, 1), Plan::Partial { start: 0, end: 0 });
+        assert_eq!(
+            clip_whole(Plan::Whole, 1),
+            Plan::Partial { start: 0, end: 0 }
+        );
         assert_eq!(
             clip_whole(Plan::Whole, WINDOW),
             Plan::Partial {
@@ -1133,7 +1205,11 @@ mod tests {
     #[test]
     fn a_wrong_key_and_a_missing_row_are_the_same_nothing() {
         let (_locked, _session, url) = vault_session(ROW);
-        let key = url.split('/').nth(3).expect("the key sits in the path").to_string();
+        let key = url
+            .split('/')
+            .nth(3)
+            .expect("the key sits in the path")
+            .to_string();
         let base = url.replace(&format!("{key}/vault"), &format!("{:0>32}x/vault", "dead"));
         let (status, _, _) = get(&base, Some("bytes=0-15"));
         assert_eq!(status, 404);
@@ -1203,7 +1279,10 @@ mod tests {
 
         // The same url re-granted is the same grant: re-opening a clip must not
         // mint a second token for one file.
-        assert_eq!(session.grant_disk(file.clone(), "video/x-msvideo".into()), url);
+        assert_eq!(
+            session.grant_disk(file.clone(), "video/x-msvideo".into()),
+            url
+        );
 
         // The file shrank under the grant: the answer follows the file, not the
         // number remembered at grant time. A suffix longer than what is there
@@ -1212,7 +1291,10 @@ mod tests {
         std::fs::write(&file, &body[..10]).expect("replaced fixture");
         let (status, headers, tail) = get(&url, Some("bytes=-2048"));
         assert_eq!(status, 206);
-        assert_eq!(header(&headers, "content-range").as_deref(), Some("bytes 0-9/10"));
+        assert_eq!(
+            header(&headers, "content-range").as_deref(),
+            Some("bytes 0-9/10")
+        );
         assert_eq!(tail, &body[..10]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1337,9 +1419,15 @@ mod tests {
         for i in 1..=(MAX_GRANTS + 6) {
             session.grant_disk(dir.join(format!("f{i}")), "video/x-msvideo".into());
         }
-        assert_eq!(session.shared.grants.lock().unwrap().by_token.len(), MAX_GRANTS);
+        assert_eq!(
+            session.shared.grants.lock().unwrap().by_token.len(),
+            MAX_GRANTS
+        );
         let (status, _, _) = get(&first, Some("bytes=0-0"));
-        assert_eq!(status, 404, "the oldest grant must be the one that stopped answering");
+        assert_eq!(
+            status, 404,
+            "the oldest grant must be the one that stopped answering"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1409,9 +1497,9 @@ mod tests {
                     page.len()
                 )
                 .into_bytes()
-                    .into_iter()
-                    .chain(page.iter().copied())
-                    .collect();
+                .into_iter()
+                .chain(page.iter().copied())
+                .collect();
             }
             if path.starts_with("/ignore") || range.is_none() {
                 // the `no-range` manner of item 55: `200` to everything
@@ -1420,11 +1508,15 @@ mod tests {
                      Content-Length: {total}\r\n\r\n"
                 )
                 .into_bytes()
-                    .into_iter()
-                    .chain(body.iter().copied())
-                    .collect();
+                .into_iter()
+                .chain(body.iter().copied())
+                .collect();
             }
-            let spec = range.unwrap().strip_prefix("bytes=").unwrap_or("").to_string();
+            let spec = range
+                .unwrap()
+                .strip_prefix("bytes=")
+                .unwrap_or("")
+                .to_string();
             let (from, to) = spec.split_once('-').unwrap_or((spec.as_str(), ""));
             let start: u64 = from.parse().unwrap_or(0);
             let end = if to.is_empty() {
@@ -1447,9 +1539,9 @@ mod tests {
                 slice.len()
             )
             .into_bytes()
-                .into_iter()
-                .chain(slice.iter().copied())
-                .collect()
+            .into_iter()
+            .chain(slice.iter().copied())
+            .collect()
         }
 
         fn url(&self, route: &str) -> String {
@@ -1481,7 +1573,10 @@ mod tests {
         );
 
         let verdict = rt.block_on(probe_link(client.clone(), host.url("/html")));
-        assert!(matches!(verdict, LinkVerdict::NotVideo), "a 200-or-206 HTML wall is not a video");
+        assert!(
+            matches!(verdict, LinkVerdict::NotVideo),
+            "a 200-or-206 HTML wall is not a video"
+        );
 
         let verdict = rt.block_on(probe_link(client.clone(), host.url("/gone")));
         assert!(matches!(verdict, LinkVerdict::Status(404)));
@@ -1494,10 +1589,18 @@ mod tests {
         let client = reqwest::Client::new();
         let body = avi_body(300_000);
 
-        let url = session.grant_link(host.url("/honour"), "video/x-msvideo".into(), 300_000, client.clone());
+        let url = session.grant_link(
+            host.url("/honour"),
+            "video/x-msvideo".into(),
+            300_000,
+            client.clone(),
+        );
         let (status, headers, got) = get(&url, Some("bytes=1000-2047"));
         assert_eq!(status, 206);
-        assert_eq!(header(&headers, "content-range").as_deref(), Some("bytes 1000-2047/300000"));
+        assert_eq!(
+            header(&headers, "content-range").as_deref(),
+            Some("bytes 1000-2047/300000")
+        );
         assert_eq!(got, &body[1000..2048]);
 
         // `bytes=0-` through the proxy is one chunk, not the origin's whole body.
@@ -1507,12 +1610,28 @@ mod tests {
 
         // A host that stopped honouring ranges after the probe is refused with
         // its own answer, not swallowed: grant it directly to get past the probe.
-        let lazy = session.grant_link(host.url("/ignore"), "video/x-msvideo".into(), 300_000, client.clone());
+        let lazy = session.grant_link(
+            host.url("/ignore"),
+            "video/x-msvideo".into(),
+            300_000,
+            client.clone(),
+        );
         let (status, _, _) = get(&lazy, Some("bytes=0-1023"));
-        assert_eq!(status, 502, "a 200 to a range request must not become a body");
+        assert_eq!(
+            status, 502,
+            "a 200 to a range request must not become a body"
+        );
 
         // Re-granting the same link reuses the grant.
-        assert_eq!(session.grant_link(host.url("/honour"), "video/x-msvideo".into(), 300_000, client), url);
+        assert_eq!(
+            session.grant_link(
+                host.url("/honour"),
+                "video/x-msvideo".into(),
+                300_000,
+                client
+            ),
+            url
+        );
 
         let (status, _, _) = get(&url, Some("bytes=400000-"));
         assert_eq!(status, 416);
@@ -1521,14 +1640,29 @@ mod tests {
     #[test]
     fn plan_names_every_window() {
         assert_eq!(plan(None, 100), Plan::Whole);
-        assert_eq!(plan(Some("bytes=0-99"), 100), Plan::Partial { start: 0, end: 99 });
-        assert_eq!(plan(Some("bytes=40-"), 100), Plan::Partial { start: 40, end: 99 });
-        assert_eq!(plan(Some("bytes=-10"), 100), Plan::Partial { start: 90, end: 99 });
-        assert_eq!(plan(Some("bytes=50-1000000000"), 100), Plan::Partial { start: 50, end: 99 });
+        assert_eq!(
+            plan(Some("bytes=0-99"), 100),
+            Plan::Partial { start: 0, end: 99 }
+        );
+        assert_eq!(
+            plan(Some("bytes=40-"), 100),
+            Plan::Partial { start: 40, end: 99 }
+        );
+        assert_eq!(
+            plan(Some("bytes=-10"), 100),
+            Plan::Partial { start: 90, end: 99 }
+        );
+        assert_eq!(
+            plan(Some("bytes=50-1000000000"), 100),
+            Plan::Partial { start: 50, end: 99 }
+        );
         // one chunk, always: even a request that spans a 400 MiB row
         assert_eq!(
             plan(Some("bytes=0-"), 400 * 1024 * 1024),
-            Plan::Partial { start: 0, end: WINDOW - 1 }
+            Plan::Partial {
+                start: 0,
+                end: WINDOW - 1
+            }
         );
         assert_eq!(plan(Some("bytes=100-"), 100), Plan::Unsatisfiable);
         assert_eq!(plan(Some("bytes=-0"), 100), Plan::Unsatisfiable);

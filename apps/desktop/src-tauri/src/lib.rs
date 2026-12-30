@@ -450,14 +450,16 @@ struct BuildInfo {
 /// The identity is read once: the file this process runs from is not going to change
 /// underneath it, and hashing a 38 MB exe is not something a settings panel should pay
 /// for twice. A failure is remembered too — retrying cannot fix a missing exe.
-static EXE_IDENTITY: std::sync::OnceLock<Result<(String, u64), String>> = std::sync::OnceLock::new();
+static EXE_IDENTITY: std::sync::OnceLock<Result<(String, u64), String>> =
+    std::sync::OnceLock::new();
 
 fn exe_identity() -> &'static Result<(String, u64), String> {
     EXE_IDENTITY.get_or_init(|| {
         use sha2::Digest;
-        let path = std::env::current_exe().map_err(|e| format!("this process cannot say which file it is: {e}"))?;
-        let mut file =
-            std::fs::File::open(&path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        let path = std::env::current_exe()
+            .map_err(|e| format!("this process cannot say which file it is: {e}"))?;
+        let mut file = std::fs::File::open(&path)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
         let mut hasher = sha2::Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
         let mut total: u64 = 0;
@@ -515,22 +517,37 @@ mod build_identity_tests {
         let info = build_info().expect("this test runs from a file that can be hashed");
         assert_eq!(info.exe_sha256.len(), 64, "sha256 as hex is 64 chars");
         assert!(info.exe_sha256.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert!(info.exe_bytes > 0, "a file with no size cannot be identified");
+        assert!(
+            info.exe_bytes > 0,
+            "a file with no size cannot be identified"
+        );
         let c = info.commit;
         assert!(
             c.is_empty() || (c.len() >= 7 && c.bytes().all(|b| b.is_ascii_hexdigit())),
             "commit {c:?} is neither empty nor a hex sha prefix"
         );
         // 2023-11-14: anything older than that means build.rs did not write a time.
-        assert!(info.built_at > 1_700_000_000, "built_at {} is not a plausible time", info.built_at);
+        assert!(
+            info.built_at > 1_700_000_000,
+            "built_at {} is not a plausible time",
+            info.built_at
+        );
     }
 
     #[test]
     fn an_unknown_dirty_count_stays_unknown() {
-        assert_eq!(parse_dirty(""), None, "git could not be asked: not a clean tree");
+        assert_eq!(
+            parse_dirty(""),
+            None,
+            "git could not be asked: not a clean tree"
+        );
         assert_eq!(parse_dirty("0"), Some(0), "a real zero is a clean tree");
         assert_eq!(parse_dirty("3"), Some(3));
-        assert_eq!(parse_dirty("not a number"), None, "junk is unknown, not zero");
+        assert_eq!(
+            parse_dirty("not a number"),
+            None,
+            "junk is unknown, not zero"
+        );
     }
 
     /// The count is a claim about a repository, so it is measured against one rather
@@ -2050,7 +2067,12 @@ fn media_frame_bytes(
 /// The session url a vault row plays from (#79). `None` means the stream is not
 /// running — the viewer's own sentence, not a silent failure.
 fn play_url_for(state: &AppState, id: i64) -> Option<String> {
-    state.media.lock().unwrap().as_ref().map(|s| s.vault_url(id))
+    state
+        .media
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.vault_url(id))
 }
 
 /// Start this vault session's media stream, replacing any earlier one: a new
@@ -2183,7 +2205,7 @@ async fn link_play_for(state: &AppState, item_id: &str) -> Result<Option<String>
                 None => "that host ignores range requests, so this player cannot seek a file \
                         it would have to take whole — store a copy instead"
                     .into(),
-            })
+            });
         }
         media_serve::LinkVerdict::NotVideo => {
             return Err("the bytes at that address are not a video container".into())
