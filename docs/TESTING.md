@@ -5359,4 +5359,109 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | why runs A and E disagree | same inputs, and A recorded `lastPath` as the target while E left the sentinel. Unexplained, so no claim above rests on `lastPath` - they rest on `launches.log` and on the tool's own launchdiag |
           | that the Mods block now reads well, and the new note text | svelte-check proves it compiles, not that it reads |
 
+87. **Can a census of leftover scratch tell old residue from fresh?** (#128: the age
+          rule dated nothing, and the pile read as fresh for as long as it had been read)
+
+          `tools\scratch-census.js` dated every entry by `Math.max(mtime, atime, ctime)`.
+          Access time moves when anything lists a folder, and the census walks every folder
+          it counts — so each reading re-freshens the thing it is measuring, and the age
+          columns could only read one way. `ctimeMs` is no backup: on Windows it is the
+          creation time. Measured on one leftover folder with `agetrip.js` — stat, one
+          `fs.readdirSync`, stat again:
+
+          | time | before the listing | after the listing | moved? |
+          | --- | --- | --- | --- |
+          | atime | `2026-12-30T05:16:02` | `2026-12-30T05:27:23` | **yes** |
+          | mtime | `2026-12-21T01:29:38` | `2026-12-21T01:29:38` | no |
+          | ctime | `2026-12-21T01:29:38` | unchanged | no |
+
+          The fix ages by write time and keeps access time only as a reported fact, with
+          the reason beside it (`scratch-census.js:20-25`, `:139-140`). Same `%TEMP%`, same
+          tree, two code states (`census-new.log`, `census-inj.log`):
+
+          | `node tools\scratch-census.js` | the code as it was | the code as shipped |
+          | --- | --- | --- |
+          | entries / files / bytes | 3 255 / 3 246 / 3 106.1 MiB | 3 255 / 3 247 / 3 106.1 MiB |
+          | oldest | `0.2 d` | **52.2 d** |
+          | older than 1 d | `0` | **3 215** |
+          | older than 7 d | `0` | **3 101** |
+          | newest access time among them | not printed | `0.0 d`, with `(3255 of 3255 touched
+          within 1 d — access time moves when anything lists the folder, including this walk,
+          so it is not used to age an entry)` |
+
+          **Falsification — the new numbers have to be able to fall.** `inj-census.js` put
+          the old formula back into the committed file and re-ran the census on the same
+          tree: `oldest by write time: 0.2 d  older than 1 d: 0  older than 7 d: 0`. Restoring
+          left the file's digest `f6b78f6ad5ab` identical to before it and
+          `git status --porcelain tools/scratch-census.js` empty. `node --check` exit `0`
+          before and after; the empty-prefix path still prints `entries: 0` and
+          `nothing with that prefix`, exit `0`.
+
+          **What the residue costs, now that it can be aged** (`residue-before.log`,
+          `oldbytes.log`). Item 57 counted 3 188 entries on 2026-12-20 and said none of it
+          reclaimed itself; this is the same pile ten days later:
+
+          | | value |
+          | --- | --- |
+          | `goon*` top-level entries | 3 255 |
+          | older than 7 d by write time | **3 101** |
+          | oldest | **52.2 d** — `goonflow-bm-15464`, `goonflow-bm-mirror-11552`,
+          `goonflow-it-11552`, all of them printed as `0 d` before the fix |
+          | top-level directories holding nothing at all | 580 |
+          | bytes in the 3 101 old entries | **245.5 MiB**, and one folder is all of it:
+          `goon-rarprobe` at 245.5 MiB over 332 files. The other **3 100 hold no file at all** |
+          | bytes in all of `%TEMP%` | 3 106.1 MiB, of which `%TEMP%\goon-dev` is 2 510.7 MiB —
+          this session's run logs, which this file cites, so they stay |
+
+          **The leak is not growing — measured, not assumed.** Item 57 counted 596 folders
+          from the `extract` helper (`docs\TESTING.md:2398`); there are still 596:
+
+          | check | state |
+          | --- | --- |
+          | name shape the current helper makes — `goon-extract-<tag>-<pid>-<n>`
+          (`extract.rs:255` → `lib.rs:171-175`) | **0 of 596** carry a sequence number. All
+          596 are `<tag>-<pid>`, the shape from before that rule (`names.log`) |
+          | `cargo test -p goonflow-desktop --lib extract::` — folders before / after |
+          596 / **596**, delta **0**, `5 passed; 0 failed`, exit `0` |
+          | the same tests with `-- --nocapture` | 596 / **596**, delta 0, 5 passed, exit `0` |
+          | `left scratch behind` lines in either log | 0 — and nothing leaked, so that 0 is an
+          honest reading, not a pass for the reporting |
+
+          So the folders are residue from before #83's guard, and ten days of runs since have
+          added none. What is still open is the ruling, not the measurement: nothing here
+          reclaims the old entries, and the census will not, because a kept folder, a leaked
+          folder and another run's live folder look identical from outside
+          (`scratch-census.js:8-18`).
+
+          **Not measured, said out loud.**
+
+          | not measured | why |
+          | --- | --- |
+          | whether a leak from a **passing** test reaches the run log | both runs leaked
+          nothing, so there was no report to see. `Drop` prints with `eprintln!`
+          (`lib.rs:259`); whether that survives into a normal `cargo test` log is untested, and
+          anything that gates on it needs that test first |
+          | that all 3 101 old entries are safe to delete | the name-shape evidence covers
+          `goon-extract-*`. Other families carry sequence numbers — the shape the current
+          helper makes — so their age alone does not prove they are residue |
+          | whether the same age rule hides age anywhere outside `%TEMP%` | only `%TEMP%` was
+          read |
+          | a JS formatter over `tools\*.js` | none exists: no prettier or eslint config
+          anywhere outside `node_modules`, and the only `package.json` is `apps\desktop`, whose
+          scripts are `dev` / `build` / `preview` / `tauri`. The gates that cover a change here
+          are `node --check`, `node tools\char-audit.js` and running the tool |
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | `node --check tools\scratch-census.js` | **passed** — exit `0` |
+          | `node tools\scratch-census.js` (and `--prefix` on a name with nothing behind it) |
+          **passed** — exit `0` both times |
+          | `node tools\char-audit.js` after this insert | **passed** — exit `0`, **162 file(s),
+          CLEAN** (`census-charaudit.log`, re-run after this row was filled) |
+          | the injection above | **fired** — 3 101 → 0 and 52.2 d → 0.2 d, file restored
+          byte-identical |
+          | commit | `63d2ce4` `Census: age by write time`, pushed, tree clean |
+
 ## 4. House rules that prevent whole classes of damage
