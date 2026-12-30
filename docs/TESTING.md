@@ -5117,4 +5117,49 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | whether a locked session can ever be measured for hide behaviour | the checks report `not measured` there; nobody has measured a way to inject a global hotkey that survives it |
           | a real-vault panic tap | every run here used a scratch copy with no `flow.cfg` beside it, so `nuke_core` is a no-op; the erase path is never exercised against a real vault by these checks |
 
+83. **Does the panic-tap check refuse a real vault the way its siblings do?**
+          (#115: *"the tap path is not a cosmetic hide - it ends the vault session, and can
+          scrub"*).
+
+          **What shipped.** `tools\panic-tap-test.ps1` gained the guard the other two panic
+          checks already had, placed before it starts anything:
+
+          ```
+          ABORT: a vault is attached beside <exe>. Copy the exe somewhere without
+          flow.cfg and pass that with -Exe.
+          ```
+
+          | why the tap is not harmless | measured from |
+          | --- | --- |
+          | the bare default target is the shipping exe (`-Exe` defaults to `target\release\GoonFlow.exe`) | `panic-tap-test.ps1:20` |
+          | that exe really does carry a library (`flow.cfg` beside it) | measured: `present: C:\Source\TheGoonFlow\target\release\flow.cfg` |
+          | the tap calls `lock_core`, which ends the vault session, then `do_scrub` when the flag is on — hiding is only the visible half | `lib.rs:1498-1509`: `panic tap: locking + hiding`, then *"lock_core ends the vault session, and that is what closes the extra windows: their pages hold decrypted bytes"* |
+          | the two sibling checks refuse the same situation already | `panic-hold-test.ps1:17-20`, `panic-stale-test.ps1:18-20` |
+
+          **Shown able to fail, both halves measured, nothing real touched.** The fixture is a
+          scratch folder holding a copy of the exe **plus** a `flow.cfg` file whose contents are
+          `fixture - never opened`; the guard runs before any process starts, so nothing ever
+          reads it.
+
+          | demo | result |
+          | --- | --- |
+          | honest guard, fixture attached | **fired** — exit `1`, one line printed, no process started (`instances after: 8024`, unchanged from before) (`m115-guard.log`) |
+          | guard injected away (`if ($false)`) | the same invocation **walked past it** into the next refusal: `NOT MEASURED: GoonFlow already running (pid 8024) …`, exit `4` — so the guard, not luck, was what stopped demo 1 (`m115-inj.log`). Restored byte for byte, digest `e9a9848db4b2` identical before and after |
+          | guard not over-firing on a clean scratch copy | **not measured yet** — a clean scratch copy still needs a session with no GoonFlow instance running, or the copy hands off to the running one and the tap check refuses on its other guard. Queued with #114's two demos |
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | PowerShell parse + working-copy LF of the five panic-check files | **passed** — 0 parse errors, CR bytes 0 in all five |
+          | `node tools\char-audit.js` after the doc insert | **passed** — exit `0`, **162 file(s), CLEAN** (`m115-charaudit.log`) |
+          | `tools\run-test.ps1 -tag m115` (workspace) | **passed** — exit `0`, **460 passed / 0 failed / 16 ignored** (`tools\cargo-test-m115.log`) |
+
+          **Not measured, said out loud.**
+
+          | not measured | why it stays open |
+          | --- | --- |
+          | a bare run against the real vault | deliberately not performed: it would end the real vault session to prove that it ends the real vault session |
+          | whether scrub-on-lock is on in this build | read from code paths (`scrub_on_lock_flag` → `do_scrub`), never observed at runtime |
+
 ## 4. House rules that prevent whole classes of damage

@@ -19,12 +19,26 @@
 #   * #113 added the landing rule, shared through tools\panic-key-landing.ps1: if the app
 #     logged no `panic hotkey event` line, the key never arrived and the answer about
 #     hiding is `not measured` (exit 4), not FAIL.
+#   * #115 added the vault guard the sibling panic checks already had: a flow.cfg or
+#     goonflow-vault beside -Exe means the tap would end a real vault session (lock_core,
+#     and do_scrub when flagged), so the script aborts before it starts anything.
 param(
   [string]$Exe = 'C:\Source\TheGoonFlow\target\release\GoonFlow.exe'
 )
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'panic-key-landing.ps1')
 if (-not (Test-Path $Exe)) { Write-Output "FAIL: no exe at $Exe"; exit 1 }
+# #115: a vault beside the target means this tap ends a **real** vault session, so the check
+# refuses, in the same shape as panic-hold-test.ps1 and panic-stale-test.ps1. The tap handler
+# is not cosmetic: lib.rs:1498-1509 prints "panic tap: locking + hiding" and calls
+# lock_core - "lock_core ends the vault session, and that is what closes the extra windows" -
+# then do_scrub when the scrub-on-lock flag is on. Hiding the window is the half a person
+# sees; ending the vault session is the half that matters.
+$vdir = Split-Path $Exe -Parent
+if ((Test-Path (Join-Path $vdir 'flow.cfg')) -or (Test-Path (Join-Path $vdir 'goonflow-vault'))) {
+  Write-Output "ABORT: a vault is attached beside $Exe. Copy the exe somewhere without flow.cfg and pass that with -Exe."
+  exit 1
+}
 $foreign = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
 if ($foreign.Count) {
   Write-Output "NOT MEASURED: GoonFlow already running (pid $($foreign.Id -join ', ')) - this test taps the global panic key and would hide a window it did not open. Close that instance first."
