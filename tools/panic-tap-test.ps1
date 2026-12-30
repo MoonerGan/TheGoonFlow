@@ -16,10 +16,14 @@
 #     started. So: -Exe says which artifact is under test, and the script refuses to
 #     run while an instance it did not start is already up. Tapping the panic key in
 #     someone else's session is not a measurement, it is vandalism.
+#   * #113 added the landing rule, shared through tools\panic-key-landing.ps1: if the app
+#     logged no `panic hotkey event` line, the key never arrived and the answer about
+#     hiding is `not measured` (exit 4), not FAIL.
 param(
   [string]$Exe = 'C:\Source\TheGoonFlow\target\release\GoonFlow.exe'
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'panic-key-landing.ps1')
 if (-not (Test-Path $Exe)) { Write-Output "FAIL: no exe at $Exe"; exit 1 }
 $foreign = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
 if ($foreign.Count) {
@@ -127,9 +131,27 @@ try {
   $after2 = [Win]::TitledWindows($p.Id) -join ' | '
   "after tap2  : $after2"
   $back = (Visible $p.Id) -gt 0
+  # #113: the app is the witness that the keystroke arrived - its hotkey handler logs
+  # `panic hotkey event:` for every real event. Until this guard existed, a session where
+  # the injected key was never delivered printed "PANIC TAP FAIL: tap hides = False", a
+  # verdict about the app drawn from a run that measured only the input path. No landing,
+  # no verdict: the state is `not measured`, exit 4.
+  $landed = Get-PanicKeyLanded -Log "$env:TEMP\goon-stderr.log"
+  "hotkey      : $(Format-PanicKeyLanding $landed)"
+  "seen now    : $(Get-LockScreenObservation)"
+  if ($null -eq $landed) {
+    "NOT MEASURED: no stderr log was written, so nothing shows whether the keystroke reached the app"
+    exit 4
+  }
+  if (-not $landed) {
+    "NOT MEASURED: the keystroke never reached the app, so the hide path was never asked - this is not a statement about the app"
+    exit 4
+  }
+  $fail = 0
+  if (-not $hidden) { $fail = 1 }
   if (-not $back) { $fail = 1 }
   if ($fail) {
-    "PANIC TAP FAIL: tap hides = $([bool]$hidden), second tap shows = $([bool]$back)"
+    "PANIC TAP FAIL: the key landed and tap hides = $([bool]$hidden), second tap shows = $([bool]$back)"
     exit 1
   }
   "PANIC TAP OK (tap hides the window, second tap shows it again)"

@@ -13,6 +13,7 @@
 #   exe (no flow.cfg / goonflow-vault): nuke_core is then a no-op even if the
 #   guard regressed. The script refuses to run otherwise.
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'panic-key-landing.ps1')
 $exe = if ($args.Count -gt 0) { $args[0] } else { "C:\Source\TheGoonFlow\target\release\GoonFlow.exe" }
 $dir = Split-Path $exe -Parent
 if ((Test-Path (Join-Path $dir "flow.cfg")) -or (Test-Path (Join-Path $dir "goonflow-vault"))) {
@@ -37,8 +38,20 @@ try {
   [W2]::Down(); Start-Sleep -Milliseconds 1700; [W2]::KeyUp()  # episode 2: 1.7 s hold
   Start-Sleep -Seconds 3                                       # both deadlines passed
   $seen = Get-Content $log -ErrorAction SilentlyContinue | Select-String 'crypto-erasing'
-  if ($seen) { "STALE-WATCHER FAIL: a nuke fired (panic_gen regressed)" }
-  else { "STALE-WATCHER PASS: no nuke (panic_gen suppressed the stale watcher)" }
+  # #113: "no crypto-erasing line" is exactly what a keystroke that never arrived also looks
+  # like, and this script set no exit code at all - so a session where the injected key was
+  # not delivered printed PASS, exit 0, about a nuke that was never attempted. The app's own
+  # `panic hotkey event` line decides whether anything was asked here.
+  $landed = Get-PanicKeyLanded -Log $log
+  "hotkey      : $(Format-PanicKeyLanding $landed)"
+  "seen now    : $(Get-LockScreenObservation)"
+  if (-not $landed) {
+    "STALE-WATCHER NOT MEASURED: the keystroke never reached the app, so no episode was attempted - until #113 this printed PASS"
+    exit 4
+  }
+  if ($seen) { "STALE-WATCHER FAIL: a nuke fired (panic_gen regressed)"; exit 1 }
+  "STALE-WATCHER PASS: no nuke (panic_gen suppressed the stale watcher)"
+  exit 0
 } finally {
   [W2]::KeyUp()
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

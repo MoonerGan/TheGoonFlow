@@ -4981,7 +4981,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | test | what that means |
           | --- | --- |
           | `the_meta_tag_bands_are_whole_predicates_named_once` | every band parses to a selecting term with no sort attached; `height:` and `ratio:` get **no** band because no fact column backs them — inventing a band would be inventing a fact; the Games view gets none |
-          | `the_computed_set_is_what_the_box_offers_and_nothing_else` | `COMPUTED_SET` equals `closed_values` ∪ `computed_bands` both ways — nothing measured that the box never offers, nothing offered that the probe never measured |
+          | `the_computed_set_is_what_the_box_offers_and_nothing_else` | `COMPUTED_SET` equals `closed_values` plus `computed_bands` both ways — nothing measured that the box never offers, nothing offered that the probe never measured |
           | `a_box_with_no_value_typed_offers_the_facts_with_real_numbers` | every row wears the fixture's real number; `width:` answers **none** here, so the honest list is empty, not a row wearing a 0 |
           | `every_number_on_the_candidate_list_is_the_number_enter_prints` | nine boxes, every counted row retyped as base+token and counted through `count_matches` — two code paths, one agreement per row (invariant 27 run, not promised) |
           | `a_band_counts_the_query_typed_and_not_the_library` | under `female:big_breasts` only `size:>100mb` survives at its scoped 1; `size:<1mb` is gone because its scoped count is 0 |
@@ -5050,7 +5050,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | `cargo clippy --workspace --all-targets` | **passed** — exit `0`; the only warnings are the **pre-existing four** desktop lines (`m110-clippy2.log`). The first gate run caught **one new warning in this card's code** (a collapsible `if`); it was fixed by folding the guard into the match arm, and `goon-core` then answered warning-free |
           | `rustfmt --edition 2021 --check` over `query.rs`, `db.rs` and `filter_scale_probe.rs` | **passed** — exit `0`, **0 hunks** (`m110-fmt2.log`). The first run found 10 hunks, all in this card's new code; they were formatted, and the suite above re-run over the formatted tree |
           | `npm run build`, then `npx svelte-check` | **passed** — build exit `0`; svelte-check **0 errors and 0 warnings** (`m110-webbuild.log`, `m110-sveltecheck.log`) |
-          | `node tools\char-audit.js` | **passed** — exit `0`, **161 file(s), CLEAN** (`m110-charaudit.log`) |
+          | `node tools\char-audit.js` | **passed at the moment it was run** — exit `0`, **161 file(s), CLEAN** (`m110-charaudit.log`). That run predates the doc insert, and it should not have been the last one: item 81 as committed carried a set-union sign (U+222A) outside the allow-list, so `629768e` landed with char-audit **failing**. Item 82 caught and fixed it — char-audit is a gate on the commit, not on the code alone |
           | `node tools\plan-refs.js` | exit `1`, as it is at HEAD by design: **354** citations — 15 definition-in-range, 17 name-in-range, 113 failed, 209 not measured (`m110-planrefs.log`). Nothing here was repaired |
 
           **Not measured, said out loud.**
@@ -5060,5 +5060,61 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | the dropdown in the running app (keystroke feel, caption pixels, click path on screen) | this card measured the SQL and the wire halves; the screen half needs the live build, and saying "the box feels fast" without measuring it is the claim this repo refuses |
           | real-vault fact density | the fixture answers every fact on most rows; a vault where 90 % of items are unprobed will answer the same *honest* numbers (NULLs match neither end, #111's shape), but the p50 table is the fixture's, not that vault's |
           | `circle:` and `rating:` counts | not in the shipped set — `circle:` is an open set discoverable by typing and `rating:` has no fixed band the card named; neither got an invented row |
+
+82. **Does a panic-key check know its own keystroke arrived?**
+          (#113: *"four checks decide panic-key behaviour by watching the app's window or
+          its stderr, and not one of them proves the keystroke actually arrived"*).
+
+          **What shipped.** One shared landing check, `tools/panic-key-landing.ps1`, dot-sourced
+          by the four injectors instead of four copies of the rule (#70's drift lesson). The
+          witness is the app itself: its hotkey handler writes `panic hotkey event:` to stderr
+          for every real event, tap or hold. No such line means the injected key never reached
+          that instance, so the only honest state is **not measured** (exit `4`) — never a fail
+          about the app, and never a pass.
+
+          | check | what it printed before | what it prints now |
+          | --- | --- | --- |
+          | `panic-tap-test.ps1` | `PANIC TAP FAIL: tap hides = False`, exit `1`, on a run where no key arrived | `NOT MEASURED: the keystroke never reached the app, so the hide path was never asked - this is not a statement about the app`, exit `4`; FAIL is kept for a tap that did land and did not hide |
+          | `close-exit-test.ps1` Q2 | `Q2 verdict : fail` → `verify-artifact` step 2 FAIL → whole run `VERDICT: FAILED` | `Q2 verdict : not measured`, and **Q3 with it** — Q3 asks whether the *hidden* window comes back, and a window that was never hidden cannot come back. Before #113 that same run printed `Q3=pass`, a green for a reveal that never happened |
+          | `panic-stale-test.ps1` | `STALE-WATCHER PASS` with **no exit statement at all**, so a locked session read green about a nuke that was never attempted | `STALE-WATCHER NOT MEASURED`, exit `4`; `PASS`/`FAIL` now carry exit `0`/`1` |
+          | `panic-hold-test.ps1` | `PANIC HOLD INCONCLUSIVE`, exit `0` | `PANIC HOLD NOT MEASURED`, exit `4`; with the key landed, a missing `crypto-erasing` line is a real `FAIL`, exit `1` |
+
+          **Both paths measured, in the same hour, on the same exe (`298A37D9…`, tip `629768e`).**
+          The session changed state in the middle of the round, so both halves are real
+          measurements rather than a simulation:
+
+          | run | keystroke (measured from the app's own log) | `seen now` (an observation, not a cause) | verdicts |
+          | --- | --- | --- | --- |
+          | all four checks, 20:2x | **no `panic hotkey event` line at all** | `LockApp (pid 3804), LogonUI (pid 2148)` | tap/stale/hold `NOT MEASURED` exit `4`; close-exit `Q1=pass Q2=not measured Q3=not measured`, exit `4` |
+          | all four checks, 20:4x | `landed` — `Pressed`/`Released` pairs, `panic tap: locking + hiding` | `LockApp (pid 3804)` | `PANIC TAP OK` exit `0`; `Q1/Q2/Q3 = pass` exit `0`; `STALE-WATCHER PASS` exit `0`; `PANIC HOLD OK (escalation observed…)` with `panic hold: crypto-erasing vault` in the log, exit `0` (no vault beside the scratch copy, so the nuke is a no-op) |
+
+          **Shown able to fail.** Two buffer-level breaks, each restored byte for byte
+          (digests `1115f7cbc363`, `e58c3307ad49`, `a0ed5535a001`, `1a2de75e89ac` identical before
+          and after):
+
+          | break | what fired |
+          | --- | --- |
+          | A — all four landing guards told to ignore their evidence (`$landed = $true`) | panic-tap went back to `FAIL` exit `1`; close-exit to `Q2=fail` exit `1`; **panic-stale went back to `PASS` exit `0`** — the false green restored on demand, which is what proves the guard was the only thing refusing to call it; panic-hold to `FAIL` exit `1` (`m113-*-inj.log`) |
+          | B — only close-exit's Q3 gate disabled | `Q1=pass Q2=pass Q3=pass`, **exit `0`** — the exact false green #113 closed (`m113-closeexit-injB.log`). The landing check still reported `landed`, so the green came from Q3 asking no question |
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | PowerShell parse of all five files (`System.Management.Automation.Language.Parser`) | **passed** — 0 parse errors in `panic-key-landing.ps1`, `panic-tap-test.ps1`, `close-exit-test.ps1`, `panic-stale-test.ps1`, `panic-hold-test.ps1` |
+          | working-copy line endings of the same five | **passed** — CR bytes = 0 in all five; `verify-artifact` step 4c agrees (no tracked working copy is CRLF or mixed) |
+          | `node tools\char-audit.js` | **passed** — exit `0`, **161 file(s), CLEAN** (`m113-charaudit3.log`), after the fix. And this is the gate that caught item 81's set-union sign (U+222A): #110 ran the audit **before** its doc insert, so `629768e` shipped with the audit failing on one doc line (`m113-charaudit.log` is that failing run, exit `1`) |
+          | `tools\run-test.ps1 -tag m113` (workspace) | **passed** — exit `0`, **460 passed / 0 failed / 16 ignored** (`tools\cargo-test-m113.log`). The first attempt at this gate was killed by the caller's own 300 s timeout and is reported as not measured, not as a pass |
+          | the four checks, honest run with the keystroke landing | **passed** — exit `0` ×4, lines quoted above (`m113-tap.log`, `m113-closeexit.log`, `m113-stale.log`, `m113-hold.log`) |
+          | the four checks, honest run with no keystroke | **not measured** — exit `4` ×4, as designed; the checks refused to answer (`m113-*.log` first round) |
+          | `tools\verify-artifact.ps1` on the artifact | **failed, and it was the measurement that started this card** — before #113, a locked session produced `checks: 9 passed, 2 failed` / `VERDICT: FAILED`, exit `1`, both failures the panic-key steps. After #113, the same exe (`298A37D9…`) in a session where the key landed: **9 passed, 0 failed, 2 not measured** — steps 0/1/2/3a/3b/4a/4b/4c/4e passed, and the two not-measured rows are the attribution rows, dirty only because these five tool files were uncommitted at that run |
+
+          **Not measured, said out loud.**
+
+          | not measured | why it stays open |
+          | --- | --- |
+          | *why* the keystroke stopped arriving | measured: the session's foreground window was `LockApp`, `LogonUI` was running, and the app logged no hotkey event. The mechanism between those two was not observed, and the checks now refuse to guess |
+          | whether a locked session can ever be measured for hide behaviour | the checks report `not measured` there; nobody has measured a way to inject a global hotkey that survives it |
+          | a real-vault panic tap | every run here used a scratch copy with no `flow.cfg` beside it, so `nuke_core` is a no-op; the erase path is never exercised against a real vault by these checks |
 
 ## 4. House rules that prevent whole classes of damage

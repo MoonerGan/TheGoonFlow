@@ -43,6 +43,7 @@ public class WinH {
 "@
 
 $log = Join-Path $env:TEMP "goon-hold.log"
+. (Join-Path $PSScriptRoot 'panic-key-landing.ps1')
 $p = Start-Process $exe -RedirectStandardError $log -PassThru
 try {
   [WinH]::UpKeys()            # clear any stuck modifier from a prior run
@@ -55,8 +56,23 @@ try {
   Start-Sleep -Milliseconds 1500
   "after release: $([WinH]::Titled($p.Id) -join ' | ')   (must stay HID - storm inert)"
   $seen = Get-Content $log -ErrorAction SilentlyContinue | Select-String 'crypto-erasing'
-  if ($seen) { "PANIC HOLD OK (escalation observed; nuke_core no-op, no vault attached)" }
-  else { "PANIC HOLD INCONCLUSIVE (no escalation line in stderr)" }
+  # #113: this used to print "INCONCLUSIVE" and fall out of the script with exit 0, so a
+  # session where the injected hold never arrived read as a clean run. The app's own
+  # `panic hotkey event` line is the witness that the hold arrived; without it nothing here
+  # was measured, and with it a missing escalation line is a real fail.
+  $landed = Get-PanicKeyLanded -Log $log
+  "hotkey      : $(Format-PanicKeyLanding $landed)"
+  "seen now    : $(Get-LockScreenObservation)"
+  if (-not $landed) {
+    "PANIC HOLD NOT MEASURED: the keystroke never reached the app, so the escalation path was never asked"
+    exit 4
+  }
+  if ($seen) {
+    "PANIC HOLD OK (escalation observed; nuke_core no-op, no vault attached)"
+    exit 0
+  }
+  "PANIC HOLD FAIL: the key landed and no 'crypto-erasing' escalation line appeared - expected one after a hold over PANIC_HOLD_MS"
+  exit 1
 } finally {
   [WinH]::UpKeys()
   Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
