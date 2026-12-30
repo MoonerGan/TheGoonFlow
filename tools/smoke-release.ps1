@@ -13,18 +13,26 @@
 #     step runs against someone's actual vault. That is acceptable *only* while the
 #     handshake reports the vault locked, because a locked vault answers nothing about
 #     library content. So that is now a checked condition, printed either way.
+#   * #116: it chose the process to measure by image name (`Get-Process GoonFlow |
+#     Select -First 1`) after discarding the process it launched, so a copy that handed off
+#     to an already-running instance would have printed that instance's handshake and
+#     stopped that instance. The launched pid is used now, and a pid that vanished is
+#     `not measured` (exit 4).
 param(
   [string]$Exe = 'C:\Source\TheGoonFlow\target\release\GoonFlow.exe'
 )
 $ErrorActionPreference = 'Continue'
 if (-not (Test-Path $Exe)) { Write-Output "FAIL: no exe at $Exe"; exit 1 }
-# The same rule as panic-tap-test.ps1: this script finds "a GoonFlow" by image name and
-# stops it at the end, and the release artifact and a debug build share that name. So it
-# refuses to run beside an instance it did not start - otherwise "smoke OK" is bought by
-# closing someone else's session, possibly the artifact under a field round.
+# The same rule as panic-tap-test.ps1: it refuses to run beside an instance it did not start.
+# Two reasons now, and #116 sharpened the second. (a) The release artifact and a debug build
+# share the image name, so a run that stopped "a GoonFlow" could buy "smoke OK" by closing
+# someone else's session. (b) The app is single-instance by identifier, not by folder: with an
+# instance already up, the copy launched here hands off and exits, so there is no process of
+# this run's to measure - any handshake would come from the other instance and be credited to
+# this exe.
 $foreign = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
 if ($foreign.Count) {
-  Write-Output "NOT MEASURED: GoonFlow already running (pid $($foreign.Id -join ', ')) - this smoke run picks its process by image name and stops it at the end. Close that instance first."
+  Write-Output "NOT MEASURED: GoonFlow already running (pid $($foreign.Id -join ', ')) - the app is single-instance, so this run's copy would hand off to it and any handshake would come from a process this run did not start. Close that instance first."
   exit 4
 }
 
@@ -35,9 +43,18 @@ if (Test-Path $cfgFile) {
   Write-Output 'note: no flow.cfg beside the exe - the process starts with no library attached'
 }
 
-Start-Process $Exe
+$p = Start-Process $Exe -PassThru
 Start-Sleep -Seconds 6
-$proc = Get-Process GoonFlow -ErrorAction SilentlyContinue | Select-Object -First 1
+# #116: the handshake has to belong to the process this run started. The app is
+# single-instance by identifier, not by folder, so a copy launched while an instance is
+# already up hands off and exits - measured today as "Q1 launched pid 8076 / windows:
+# (empty) / NO titled window" in close-exit-test.ps1. Choosing a pid by image name would
+# then credit another process's handshake to this exe, and stop that process at the end.
+if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) {
+  Write-Output "NOT MEASURED: pid $($p.Id) exited right after launching - a GoonFlow instance was already running, so this copy handed off to it. Anything answered from here on comes from a process this run did not start."
+  exit 4
+}
+$proc = Get-Process -Id $p.Id
 if (-not $proc) { Write-Output 'FAIL: process not running'; exit 1 }
 $conns = Get-NetTCPConnection -OwningProcess $proc.Id -State Listen -ErrorAction SilentlyContinue
 if (-not $conns) { Write-Output 'FAIL: no listener found'; Stop-Process -Id $proc.Id; exit 1 }

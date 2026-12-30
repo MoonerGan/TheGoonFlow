@@ -5162,4 +5162,53 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | a bare run against the real vault | deliberately not performed: it would end the real vault session to prove that it ends the real vault session |
           | whether scrub-on-lock is on in this build | read from code paths (`scrub_on_lock_flag` → `do_scrub`), never observed at runtime |
 
+84. **Does the smoke step measure the process it launched, or whichever GoonFlow it
+          happens to find?** (#116: *"a check that certifies somebody else's process is not a
+          check"*).
+
+          **What shipped** (`tools\smoke-release.ps1`). The launched process is kept
+          (`$p = Start-Process $Exe -PassThru`), the listener lookup and the stop both use
+          **its** pid, and a pid that vanishes right after launch stops the run:
+
+          ```
+          NOT MEASURED: pid 8500 exited right after launching - a GoonFlow instance was
+          already running, so this copy handed off to it. Anything answered from here on
+          comes from a process this run did not start.
+          ```
+
+          The reason this matters is the app's own single-instance rule: it is single-instance
+          **by identifier, not by folder**, so a copy launched while an instance is already up
+          hands off and exits. The old code threw the launched pid away and then asked the OS
+          for *"a GoonFlow"*.
+
+          **Shown able to fail — all three runs measured today, with someone's real instance
+          (pid 8024) as the foreign one, and that instance never contacted or stopped.** The
+          target was a scratch copy in `%TEMP%\goon-116-smoke` with no `flow.cfg` beside it, so
+          no library folder was attached. Its HTTP request and both stop calls were replaced by
+          prints in the injected run only, so the injection could not read or kill a process it
+          did not start.
+
+          | run | result |
+          | --- | --- |
+          | honest script, an instance already up | **refused** — `NOT MEASURED: GoonFlow already running (pid 8024) …`, exit `4` (`m116-honest2.log`) |
+          | start-time refusal disabled, the new pid check honest | **fired** — `NOT MEASURED: pid 8500 exited right after launching …`, exit `4`. The copy really did hand off and disappear, so the check was answering a real hand-off, not an imagined one (`m116-pid.log`) |
+          | the old image-name selection, request and stops neutered | **the defect, measured**: `launched pid: 3868; still alive: no - it handed off`, `pid chosen by image name: 8024`, `companion port: 63030`, `WOULD STOP pid 8024 - it was not started here`. The old code had found a foreign instance's listener and was one line from stopping that instance. It printed `SMOKE FAIL` only because the injection replaced the request with a print; the real old code would have read that instance's handshake, and on `TheGoonFlow` + `locked: true` printed **SMOKE OK** for a process it never started (`m116-old.log`) |
+          | the foreign instance | `instances before: 8024` … `instances after : 8024` — nothing in any run touched or stopped it |
+          | the file after both injections | digest `0f21c824c057` identical before and after; the `.keep116b` / `.keep116c` backups are deleted on restore |
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | PowerShell parse + working-copy LF of the six check files | **passed** — 0 parse errors, CR bytes 0 in all six |
+          | `node tools\char-audit.js` after this doc insert | **passed** — exit `0`, **162 file(s), CLEAN** (`m116-charaudit2.log`), and this one ran *after* the insert, which is the rule #110 learned the hard way: its audit ran before its doc edit and the commit shipped one bad doc line. The re-run after filling this row is also clean (`m116-charaudit3.log`) |
+          | `tools\run-test.ps1 -tag m116` (workspace) | **passed** — exit `0`, **460 passed / 0 failed / 16 ignored** (`tools\cargo-test-m116.log`) |
+
+          **Not measured, said out loud.**
+
+          | not measured | why it stays open |
+          | --- | --- |
+          | a full `SMOKE OK` on a clean session | the smoke run needs a session with no GoonFlow instance up so its copy becomes the primary; queued with #114's and #115's demos |
+          | a real `SMOKE OK` crediting the right process, side by side with a foreign instance | same reason — with an instance up, this run's copy cannot be a primary |
+
 ## 4. House rules that prevent whole classes of damage
