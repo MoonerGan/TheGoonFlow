@@ -5302,25 +5302,61 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | the hand-off file written unquoted | **fired** — `FAILED. 8 passed; 1 failed`, exit `101`, at `mods.rs:709`. So the file's exact shape is pinned too, not just its existence |
           | the file after both injections | digest `a34e67b96846` identical before and after; `.keep118a` / `.keep118b` deleted on restore, no `.keep*` left in the tree |
 
+          **Does the tool take the hand-off?** Measured against a mirror of the install in
+          `%TEMP%` (8 898 files, 1 359 299 695 B, `robocopy /E /MT:16`), so nothing of the
+          installed tool was started or written. The target is a stand-in game: a 154 624 B C
+          program that appends its own `pid`, `cwd` and `cmdline` to a log beside itself, sleeps
+          6 s, then appends `EXIT`. Each run starts `MTool.exe` with the same two arguments the
+          recipe builds, in the same order, with the tool folder as its working directory, waits
+          up to 50 s, then stops only the pids that run started.
+
+          | run | handed over | library entry for the target | the target started? | what the tool did |
+          | --- | --- | --- | --- | --- |
+          | A | the file + `--launch=`, target inside `%TEMP%` | no | **no** | its own modal: *"The game you have chosen appears to be in a temporary path. Please make sure to exit the game before using it."* The file was left where it was |
+          | E | same as A | no | **no** | the same modal. Two runs, the same inputs, a different `lastPath` outcome - the row below does not rest on that |
+          | G | the file + `--launch=`, target in `%LOCALAPPDATA%` (not a temp path) | no | **no** | consumed `pendingCliLaunch.txt`, recorded the target as `lastPath`, logged its own argv `["…\Tool","--launch=C:…DummyGame.exe"]`, then its modal: *"The file you currently have selected does not seem supported, do you want the tool to start other files in the directory automatically?"* |
+          | H | the file + `--launch=` | **yes** | **passed - it started** | `launches.log`: `START pid=10308 cwd=[…\game dir] cmdline=["…\DummyGame.exe"]`, then `EXIT pid=10308 after 6 s`. Its own record for the run: `stage: "launchDone"`, `launchSource: "lib"`, `launchError: null`; UI log `Checking to make sure "inject.exe" is executable...` |
+          | I | **nothing** - no file, no `--launch=` | yes | **no** - the falsification | the tool opened, logged no argv line, left `lastPath` at the sentinel. Run H's launch came from the hand-off, not from the tool remembering the game |
+          | J | `--launch=` alone, no file | yes | **passed - it started** | `START pid=4584`, same launchdiag (`launchDone` / `lib` / `launchError: null`) |
+          | K | the file alone, no `--launch=` | yes | **passed - it started** | consumed the file, then `START pid=7036`, same launchdiag |
+
+          So the question this card was raised about has an answer: **the tool reads both
+          channels, and either one on its own is enough.** What is not enough is the hand-off by
+          itself for a game MTool has never seen - it stops on its own dialogs until the target is
+          something it recognises (A, E, G). That is why the recipe still prefers the game-side
+          `StartWithTool.bat` first: a game MTool has started once has that bat *and* a library
+          entry, and `launchSource: "lib"` is that entry reading.
+
+          | the installed tool, checked before and after the five probe runs | value |
+          | --- | --- |
+          | library entries | 114 `.gljson` |
+          | entries whose game folder still exists on disk | **3** |
+          | of those three, a `StartWithTool.bat` beside the game (the recipe's first layer) | **3 of 3** - every game that can start here is reached by layer 1 |
+          | the tool's own state in the install | `Tool\fakeLocalStorage.json`, `gameLib\`, `errorReportNewTMP\logs\*.ring` - newest mtime 21:42:34, before the probe window, so the install was **not written** |
+          | the NW.js profile under `%LOCALAPPDATA%\MToolClient_1798597683262734160` | **written by the probe** - `Preferences`, `History`, `Network Persistent State` carry mtimes inside the probe window. `%LOCALAPPDATA%` and `%APPDATA%` were redirected for the child process, and they did hold for the tool's own files, but Chromium resolves that folder through the shell rather than the environment, so the profile was not isolated. `Network\Cookies` was not among the files touched, and no entry was added to the install's library |
+          | scratch afterwards | the mirror, the copied profile and the stand-in target folder are deleted; the run logs and the two screenshots stay in `%TEMP%\goon-dev\` (`m118-e2e-A.txt`, `…-I/J/K.txt`, `m118-e2e-G-14s.png`) |
+
           **Gates.**
 
           | check | state |
           | --- | --- |
-          | `cargo test -p goonflow-desktop --lib mods::` | **passed** ? 9 passed / 0 failed, exit `0` |
-          | `npx svelte-check --tsconfig ./tsconfig.json --output human` | **passed** ? 0 errors, 0 warnings, exit `0` |
-          | `cargo fmt --all -- --check` | **passed** ? exit `0`. It was **exit `1` at HEAD**, in `lib.rs` and `media_serve.rs`, both unmodified by this card; the drive-by is 382 lines of wrapping and no behaviour, committed on its own so the fix stays readable |
-          | `cargo clippy --workspace --all-targets -- -D warnings` | **failed, and not from this change** ? exit `101`, **5 errors in 4 files**: `companion.rs:58`, `video.rs:463`, `videothumb.rs:231`, `videothumb.rs:245`. `git status` shows all four **unmodified**, so HEAD is red on the gate `docs/DEVELOPMENT.md:2198-2199` asks for. Raised as a card rather than quietly folded in |
-          | `cargo test --workspace` (the workspace suite) | **passed** ? exit `0`, **460 passed / 0 failed / 16 ignored**, the same totals every earlier run reports. Logged to `%TEMP%\goon-dev\m118-suite.log` rather than a new 235 MB file in `tools\`, because that cost is what #117 is about. It took two tries to get a verdict at all: the first run was killed at the 10-minute command limit mid-compile and printed nothing, which is **not measured**, not a pass |
-          | PowerShell parse + working-copy LF of the check scripts | **not measured** ? no `.ps1` file is touched by this change |
-          | `node tools\char-audit.js` after this insert | **passed** — exit `0`, **162 file(s), CLEAN** (`m118-charaudit6.log`). It ran *after* the insert rather than before it, which is the rule #110 had to learn the hard way; the re-run after filling this row is clean too (`m118-charaudit7.log`) |
+          | `cargo test -p goonflow-desktop --lib mods::` | **passed** — 9 passed / 0 failed, exit `0` |
+          | `npx svelte-check --tsconfig ./tsconfig.json --output human` | **passed** — 0 errors, 0 warnings, exit `0` |
+          | `cargo fmt --all -- --check` | **passed** — exit `0`. It was **exit `1` at HEAD**, in `lib.rs` and `media_serve.rs`, both unmodified by this card; the drive-by is 382 lines of wrapping and no behaviour, committed on its own so the fix stays readable |
+          | `cargo clippy --workspace --all-targets -- -D warnings` | **failed, and not from this change** — exit `101`, **5 errors in 4 files**: `companion.rs:58`, `video.rs:463`, `videothumb.rs:231`, `videothumb.rs:245`. `git status` shows all four **unmodified**, so HEAD is red on the gate `docs/DEVELOPMENT.md:2198-2199` asks for. Raised as a card rather than quietly folded in |
+          | `cargo test --workspace` (the workspace suite) | **passed** — exit `0`, **460 passed / 0 failed / 16 ignored**, the same totals every earlier run reports. Logged to `%TEMP%\goon-dev\m118-suite.log` rather than a new 235 MB file in `tools\`, because that cost is what #117 is about. It took two tries to get a verdict at all: the first run was killed at the 10-minute command limit mid-compile and printed nothing, which is **not measured**, not a pass |
+          | PowerShell parse + working-copy LF of the check scripts | **not measured** — no `.ps1` file is touched by this change |
+          | `node tools\char-audit.js` after this insert | **passed** — exit `0`, **162 file(s), CLEAN** (`m118-charaudit6.log`). It ran *after* the insert rather than before it, which is the rule #110 had to learn the hard way; the re-run after filling that row was clean too (`m118-charaudit7.log`), as was the one after the MTool probe block landed (`m118-charaudit9.log`) and the one after filling this row (`m118-charaudit10.log`) |
 
           **Not measured, said out loud.**
 
           | not measured | why |
           | --- | --- |
-          | MTool starting a game end to end | that needs the recipe clicked in a live session against a real install. The file it is handed, the arguments, and the order of the write are measured; the tool **accepting** the hand-off is not |
-          | which channel the tool reads - the file, or `--launch=` | the bat passes both; nothing here instruments the tool, so only one of them may be load-bearing |
+          | this app starting one of the operator's real games through the recipe | the probe used a stand-in target, not a real game with a real loader. The hand-off being honoured is measured (`launchSource: "lib"`, `launchError: null`, a process that logged itself and exited); a real game started by *this* app here is not |
+          | what a person's answer to *"does not seem supported"* does | the modal was measured; its OK button was deliberately not pressed, because pressing it asks the tool to rescan a folder - that is the operator's decision, not a probe's |
           | a second launch while MTool is already running | untested. The tool may focus its own window and not re-read the file |
+          | how long the launch took | the harness printed `first at:` blank: `[int]$t.TotalSeconds.ToString()` is a cast bug of mine (`InvalidCastFromStringToInteger`). The launch landed inside the 50 s window and after the 14 s screenshot, so no number is claimed |
+          | why runs A and E disagree | same inputs, and A recorded `lastPath` as the target while E left the sentinel. Unexplained, so no claim above rests on `lastPath` - they rest on `launches.log` and on the tool's own launchdiag |
           | that the Mods block now reads well, and the new note text | svelte-check proves it compiles, not that it reads |
 
 ## 4. House rules that prevent whole classes of damage
