@@ -5464,4 +5464,110 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           byte-identical |
           | commit | `63d2ce4` `Census: age by write time`, pushed, tree clean |
 
+88. **Does the documented clippy gate pass, and can it still go red?** (#127: it was red at
+           HEAD in files no commit had touched, and nothing in this repo runs it)
+
+           `docs\DEVELOPMENT.md:2198-2201` says clippy must report **0** warnings. The strict
+           form of that gate, `cargo clippy --workspace --all-targets -- -D warnings`, was
+           **exit `101`** with **5 errors in 4 files** at `87fab03` (`m118-clippy.log`) in
+           `companion.rs`, `video.rs` and `videothumb.rs` — three files byte-identical to
+           HEAD, so the lints fire on committed code. It stayed quiet because no script runs
+           it: `run-release.ps1:132` builds, `run-test.ps1` tests, and `run-clippy.ps1:12`
+           runs clippy **without** `-D warnings`, which is why that wrapper's own last
+           recorded run (`c105a`) reports `exit: 0` next to **6 warning lines** naming these
+           same lints.
+
+           | site | what it was | what it is now |
+           | --- | --- | --- |
+           | `companion.rs:44-58` | the #66 pairing prose as a `///` block with a blank line
+           after it, so it documented nothing and clippy said so | the same prose as `//`
+           notes under the section rule. No code changed |
+           | `video.rs:463` | `assert!(STORE_CAP < RANGE_ADDRESS_LIMIT, …)` over two
+           constants — the assertion cannot be false at run time, which is what clippy said
+           (`this assertion has a constant value`) | `const _: () = assert!(…)`, the shape
+           `archive.rs:1929` and `media.rs:1876` already use for their own ceilings. The test
+           row still prints both MiB figures, so it reports the margin it is holding |
+           | `videothumb.rs:231` | `((w * 3 + 3) / 4) * 4` | `(w * 3).div_ceil(4) * 4` — the
+           same bitmap row stride, written once |
+           | `videothumb.rs:244-246` | a loop pushing one `0` per padding byte |
+           `px.resize(px.len() + (stride - w * 3) as usize, 0)` — the same bytes appended |
+
+           **Measured at `3d70160`.**
+
+           | check | state |
+           | --- | --- |
+           | `cargo clippy --workspace --all-targets -- -D warnings` | **passed** — exit `0`,
+           **0 error lines and 0 warning lines** (`t127-clippy-d.log`). The log carries
+           `Compiling goonflow-desktop` and `Finished … in 7m 45s`, so it re-checked the crate
+           instead of reporting a warm cache, which is the condition
+           `docs\DEVELOPMENT.md:2199-2201` puts on a clean clippy run |
+           | `cargo clippy --workspace --all-targets` — the command `run-clippy.ps1` runs |
+           **passed** — exit `0`, 0 warning lines (`t127-clippy-plain.log`). The same
+           command's own summary from the last run that recorded it (`c105a`, 2026-12-24, with
+           these same four lints present) read `exit: 0` with `warning lines: 6`
+           (`tools\last-clippy-summary.txt`) |
+           | `cargo fmt --all -- --check` | **passed** — exit `0`, empty log (`t127-fmt.log`) |
+           | `cargo test -p goonflow-desktop` | **passed** — exit `0`,
+           `218 passed; 0 failed; 13 ignored` plus two `0 passed` rows (`t127-test.log`) |
+           | the workspace suite over this commit | **not measured** — the next card's
+           workspace run covers it at a later HEAD, and no claim above rests on it |
+
+           **Falsification — the gate still goes red.** Each row patches the committed file
+           back to the shape that was wrong, runs the gate, restores from git
+           (`t127inj.ps1`, `inj127b.js`, `inj127c.js`, `inj127d.js`):
+
+           | what was put back | exit | what the gate printed |
+           | --- | --- | --- |
+           | the runtime assert over two constants | `101` | `error: this assertion has a
+           constant value` |
+           | `STORE_CAP = 4 * 1024 * 1024 * 1024` | `101` | `error[E0080]: evaluation
+           panicked: STORE_CAP has to stay inside SQLite's positioned-read wall` — the ceiling
+           now fails the **build**, which is what moving it into a `const` buys |
+           | `((w * 3 + 3) / 4) * 4` | `101` | `error: manually reimplementing div_ceil` |
+
+           The harness also ran the gate with nothing injected, on the committed tree, and got
+           exit `0` with no error line — **that row is not the green measurement**, because a
+           clippy run with no file changed answers from the cache and checks nothing
+           (`docs\DEVELOPMENT.md:2199-2201`). The green measurement is the workspace run above,
+           whose log shows the crate being compiled.
+
+           Each case restored its file with `git checkout --` before the next one ran. The
+           harness's own dirty-tree count at the end read **4**, and none of those four is
+           `video.rs`, `videothumb.rs` or `companion.rs` — they are another card's work in
+           flight while this one was being measured, so the count is quoted rather than read as
+           a clean tree.
+
+           **Which clippy "0 warnings" means** (#127 step 2, the half that is a fact): with
+           `tools\dev-env.ps1` sourced on this box, `cargo clippy --version` = **0.1.99** and
+           `rustc -vV` = **1.99.1 (58cf8f9c3 2026-10-13)**, LLVM 23.1.1. That is written beside
+           the gate in `docs\DEVELOPMENT.md`. The toolchain is **not pinned** — there is no
+           `rust-toolchain.toml` — which is exactly how a newer clippy turned committed code
+           red without anyone touching it.
+
+           **Not measured, said out loud.**
+
+           | not measured | why |
+           | --- | --- |
+           | which clippy version introduced each of the four lints | only the current version
+           was read. The claim is that this version rejects committed HEAD, not that an older
+           one accepted it |
+           | when HEAD stopped being clippy-clean | `git bisect` was not run |
+           | that the `videothumb.rs` rewrite emits the same AVI bytes | arithmetic-preserving
+           by construction, and the crate's tests pass, but the fixture was not diffed byte for
+           byte before and after |
+           | whether `run-release.ps1` should run clippy at all (#127 step 3) | a ruling. The
+           release path still builds without clippy, so the invariant still lives only in
+           whoever reads the docs |
+           | pinning the toolchain (#127 step 2's other half) | a ruling. `rust-toolchain.toml`
+           changes what every machine downloads and builds, so it is not a drive-by |
+
+           **Gates.**
+
+           | check | state |
+           | --- | --- |
+           | `node tools\char-audit.js` after this insert | **passed** — exit `0`, **162 file(s), CLEAN** |
+           | `node tools\issue-hygiene.js` | **passed** — 30 open issues: no body names a person, no body opens with provenance |
+           | commit | `3d70160` `Clippy gate clean again`, this record in the commit after it, pushed |
+           | the release artifact at this HEAD | **not measured here** — it is rebuilt and re-verified at the end of the round, at whichever HEAD the round ends on |
+
 ## 4. House rules that prevent whole classes of damage

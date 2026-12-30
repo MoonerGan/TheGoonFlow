@@ -2204,6 +2204,16 @@ Set-Location apps\desktop
   `npm run build` warning-free (svelte a11y warnings count). (`list_items` in
   `src-tauri/src/lib.rs` used to be the worked example of that allow; #76 stage S6
   deleted the function, the wire and the allow together.)
+- "clippy reports 0" is a claim about a version, so the version is on the record: clippy
+  `0.1.99` from `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, LLVM 23.1.1, read from
+  `cargo clippy --version` with `tools\dev-env.ps1` sourced on 2026-12-30. Nothing pins it —
+  there is no `rust-toolchain.toml` — so a clippy upgrade can turn committed code red with no
+  commit behind it, which is what #127 found.
+- And the gate has to be *run*: `run-release.ps1:132` builds, `run-test.ps1` tests, and
+  `run-clippy.ps1:12` runs clippy without `-D warnings`, so a clean exit there can sit on top
+  of warning lines. Any clippy claim needs the strict form
+  (`cargo clippy --workspace --all-targets -- -D warnings`) with `tools\dev-env.ps1` sourced —
+  without it the run dies in `dav1d-sys`' build script and reports `101` for the wrong reason.
 - The session media stream binds `127.0.0.1` and nothing else (invariant 48). A build that
   binds another address turns decrypted vault bytes into a network service, and no test catches
   it as well as `tools\webview-range-probe.js` does: that probe reads the answers, requires
