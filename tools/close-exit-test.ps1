@@ -14,9 +14,14 @@
 # exit code said success, so verify-artifact's step 2 could not fail. Now each of the
 # three questions gets a verdict and the exit code carries it: 0 passed, 1 failed,
 # 4 not measured (a question that could not be asked proves nothing either way).
-# It also refuses to run while an instance it did not start is up: the run ends by
-# stopping every GoonFlow process it can find, and doing that to a session someone
-# else is using is not a measurement.
+# It also refuses to run while an instance it did not start is up. That promise started life
+# as "the run ends by stopping every GoonFlow process it can find" - which is no longer what
+# the run does, and the refusal has a better reason now, printed where it fires.
+#
+# #114 narrowed that promise to the truth. The end of the run stops **only** the pids this
+# script started, and any other GoonFlow still running is printed by pid and path and left
+# alone; the start-time refusal is not enough, because an instance can appear after it. Q3's
+# "exactly one process left" is judged on this script's own pids for the same reason.
 #
 # #113 added the landing rule in front of Q2 (tools\panic-key-landing.ps1): no
 # `panic hotkey event` line in the instance's stderr means the injected key never arrived,
@@ -29,10 +34,17 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'panic-key-landing.ps1')
 $foreign = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
 if ($foreign.Count) {
-  Write-Output "NOT MEASURED: GoonFlow already running (pid $($foreign.Id -join ', ')) - this test stops every GoonFlow process it finds at the end, so it will not run next to someone else's session. Close that instance first."
+  Write-Output "NOT MEASURED: GoonFlow already running (pid $($foreign.Id -join ', ')) - the app is single-instance, so this run's copy would hand off to it and leave no window of this run's to measure; and the panic key this test taps is global, so its taps would reach that session's window (#114 measured exactly that). Close that instance first."
   exit 4
 }
 if (-not (Test-Path $Src)) { Write-Output "FAIL: no exe at $Src"; exit 1 }
+# Only processes this script started are ever stopped (#114). The run used to end with
+# `Get-Process GoonFlow | Stop-Process`, i.e. GoonFlow *by image name*, and the foreign check
+# above runs once, at start: an instance that appeared *after* it - the operator opening the
+# app during a verification round - was killed with the rest. verify-artifact.ps1 already
+# follows this rule ("anything still running that was not started here is named by pid and
+# path and left alone"); this script was the last one that did not.
+$script:mine = @()
 Add-Type @"
 using System;
 using System.Text;
@@ -154,6 +166,7 @@ function Alive($proc) {
 
 function StartOne() {
   $p = Start-Process $exe -RedirectStandardError "$sandbox\stderr.log" -PassThru
+  $script:mine += $p.Id
   Start-Sleep -Seconds 5
   return $p
 }
@@ -169,10 +182,18 @@ $p = StartOne
 "    windows      : $([Win2]::Describe($p.Id))"
 $wins = [Win2]::Titled($p.Id)
 $app = [Win2]::PresentableTitled($p.Id)
-if ($wins.Count -eq 0) { "    NO titled window - test inconclusive"; Stop-Process -Id $p.Id -Force }
-elseif ($app.Count -eq 0) {
+if ($wins.Count -eq 0) {
+  # #114: a copy launched while another instance is already up hands off and exits, so this
+  # branch can face a pid that is already gone. `Stop-Process -Id $p.Id -Force` used to throw
+  # there under $ErrorActionPreference=Stop and take the run down before any verdict printed
+  # (measured: "Stop-Process : Cannot find a process with the process identifier 8076", exit 1,
+  # nothing but this one line in the log).
+  $aliveQ1 = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+  "    NO titled window - Q1 not measured$(if ($aliveQ1) { '' } else { ' (the copy handed off to an instance already running, then exited)' })"
+  if ($aliveQ1) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+} elseif ($app.Count -eq 0) {
   "    NOT MEASURED: no presentable titled window to close - every titled window of this process is plumbing"
-  Stop-Process -Id $p.Id -Force
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
 }
 else {
   # close the window the user can see, never a plumbing window: WM_CLOSE to the
@@ -230,10 +251,16 @@ $afterHandoff = [Win2]::Describe($p.Id)
 $still = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
 $second = Get-Process -Id $q.Id -ErrorAction SilentlyContinue
 $all = @(Get-Process GoonFlow -ErrorAction SilentlyContinue)
+$own = @($all | Where-Object { $script:mine -contains $_.Id })
+$foreignNow = @($all | Where-Object { $script:mine -notcontains $_.Id })
 "Q3  first  instance (hidden one): $(if ($still) { 'alive, pid ' + $p.Id } else { 'gone' })"
 "Q3  second instance             : $(if ($second) { 'STILL RUNNING (pid ' + $q.Id + ') - single instance NOT working' } else { 'exited after handing off' })"
-"Q3  live GoonFlow processes     : $($all.Count) (pids $($all.Id -join ', '))"
-$q3ok = ($still -and (-not $second) -and $all.Count -eq 1 -and ($afterHandoff -match 'VIS '))
+"Q3  live GoonFlow processes     : $($all.Count) (pids $($all.Id -join ', ')) - this script started $($own.Count) (pids $($script:mine -join ', '))"
+foreach ($fx in $foreignNow) {
+  $fxpath = try { $fx.Path } catch { 'path not reported' }
+  "Q3  not started here           : pid $($fx.Id) $fxpath - counted, never stopped"
+}
+$q3ok = ($still -and (-not $second) -and $own.Count -eq 1 -and ($afterHandoff -match 'VIS '))
 if ($verdicts['Q2'] -ne 'pass') {
   # #113: Q3's question is "the *hidden* window comes back". If the tap never hid the
   # instance, a visible window afterwards proves nothing, and charging it as a pass is the
@@ -241,6 +268,12 @@ if ($verdicts['Q2'] -ne 'pass') {
   # revealed. The hand-off halves that were observed are printed above as observations.
   $verdicts['Q3'] = 'not measured'
   "Q3  verdict      : not measured - the instance was not hidden by the tap, so 'the hidden window comes back' was not asked"
+} elseif ($foreignNow.Count) {
+  # #114: "exactly one process is left" is a question about this script's own processes. A
+  # person's instance running alongside does not make the single-instance fix wrong, and it
+  # must not be punished as if it did - but the count cannot be the verdict either.
+  $verdicts['Q3'] = 'not measured'
+  "Q3  verdict      : not measured - an instance this script did not start is running, so 'exactly one process left' is not this run's question; the hand-off observations above stand"
 } else {
   $verdicts['Q3'] = if ($q3ok) { 'pass' } else { 'fail' }
   "Q3  verdict      : $(if ($q3ok) { 'pass - one process left, its window visible again' } else { 'fail - expected: first instance alive and visible, second gone, exactly one process' })"
@@ -248,7 +281,23 @@ if ($verdicts['Q2'] -ne 'pass') {
 
 "--- stderr of the last instance ---"
 Get-Content "$sandbox\stderr.log" -ErrorAction SilentlyContinue | Select-Object -First 12
-Get-Process GoonFlow -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+# ---- cleanup: only what this script started (#114) ---------------------------
+# Stopping GoonFlow by image name is what this line used to do, and the repo forbids it
+# (tools\probe-guard.js): a green reading may not be bought by closing a process the check
+# never opened. Own pids by number go; anything else is named and left running.
+$stopped = 0
+foreach ($id in $script:mine) {
+  if (Get-Process -Id $id -ErrorAction SilentlyContinue) {
+    Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+    $stopped++
+  }
+}
+$left = @(Get-Process GoonFlow -ErrorAction SilentlyContinue | Where-Object { $script:mine -notcontains $_.Id })
+"cleanup: stopped $stopped of $($script:mine.Count) process(es) this script started"
+foreach ($l in $left) {
+  $lpath = try { $l.Path } catch { 'path not reported' }
+  "  left alone (not started here): pid $($l.Id) $lpath"
+}
 ""
 $passed = @($verdicts.GetEnumerator() | Where-Object { $_.Value -eq 'pass' }).Count
 $failed = @($verdicts.GetEnumerator() | Where-Object { $_.Value -eq 'fail' }).Count
@@ -258,5 +307,5 @@ $perQuestion = ($verdicts.GetEnumerator() | ForEach-Object { $_.Key + '=' + $_.V
 "close-exit checks: $passed passed, $failed failed, $unmeasured not measured"
 if ($failed) { exit 1 }
 if ($unmeasured) { exit 4 }
-"done (everything stopped, all three questions passed)"
+"done (all three questions passed; every process this script started is stopped)"
 exit 0

@@ -5211,4 +5211,57 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | a full `SMOKE OK` on a clean session | the smoke run needs a session with no GoonFlow instance up so its copy becomes the primary; queued with #114's and #115's demos |
           | a real `SMOKE OK` crediting the right process, side by side with a foreign instance | same reason — with an instance up, this run's copy cannot be a primary |
 
+85. **Does the close-and-exit check stop only the processes it started?** (#114: *"a green
+          reading may not be bought by closing a process the check never opened"*).
+
+          **What shipped** (`tools\close-exit-test.ps1`).
+
+          | change | what it does |
+          | --- | --- |
+          | `$script:mine` filled inside `StartOne` | every pid this run launches is recorded at launch time |
+          | the end of the run | stops those pids by number and prints `cleanup: stopped <n> of <m> process(es) this script started`; anything else still running is printed as `left alone (not started here): pid <n> <path>` and survives |
+          | the line that used to be there | `Get-Process GoonFlow \| Stop-Process` — GoonFlow **by image name**, which `tools\probe-guard.js` forbids and which `verify-artifact.ps1` already refuses |
+          | Q3's verdict | judged on this run's own pids. A foreign instance no longer makes `exactly one process left` this run's question, and the row prints `not measured` with the hand-off observations kept as observations |
+          | Q1's no-window branch | was `Stop-Process -Id $p.Id -Force` unguarded; it now tests the pid first and prints `NO titled window - Q1 not measured (the copy handed off to an instance already running, then exited)` and carries on |
+
+          **Why the start-time refusal is not enough.** It runs once, before anything launches.
+          An instance that appears after it is alive when the cleanup runs — and `verify-artifact`
+          has printed foreign pids in the middle of a verification round (`not started here:
+          5424`, `7604`, `3184`), which is exactly when step 2 runs this script.
+
+          **Measured, and it corrected this card's own claim.** The card body said an instance
+          that appears after the refusal "is alive when line 251 executes, and dies". Measured
+          instead of assumed, and it does not work that way: the app is single-instance **by
+          identifier, not by folder**, so a scratch copy launched next to a running instance hands
+          off and exits on its own. That run instead died at line 185 —
+
+          ```
+          Stop-Process : Cannot find a process with the process identifier 8076.
+          ```
+
+          with `$ErrorActionPreference = Stop`, **exit `1`, and not one verdict line printed**. So
+          the exposure is narrower than the body claimed, and a second defect came out of the same
+          test: with an instance already up, the check did not report `not measured`, it crashed.
+          That crash is what Q1's branch above fixes, and it is the measured half of this card.
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | PowerShell parse + working-copy LF | **passed** — 0 parse errors, CR bytes 0 |
+          | the start-time refusal | **passed** — refuses while an instance it did not start is up, exit `4` (`m114-refusal2.log`). And its message was **a lie after this fix**: it still said *"this test stops every GoonFlow process it finds at the end"*, which is the line this card deleted. It now states the real reason — single-instance hand-off, plus the panic key being global — and the header note above it is marked as history instead of a promise |
+          | `node tools\char-audit.js` after this doc insert | **passed** — exit `0`, **162 file(s), CLEAN** (`m114-charaudit2.log`), run after the insert rather than before it, which is the rule #110 had to learn; the re-run after this row was filled is clean too (`m114-charaudit3.log`) |
+          | `tools\run-test.ps1 -tag m114` (workspace) | **passed** — exit `0`, **460 passed / 0 failed / 16 ignored** (`tools\cargo-test-m114.log`) |
+
+          **Not measured, said out loud — and all of it needs a session with no GoonFlow
+          instance running**, because a scratch copy only becomes a real second instance when
+          nothing is already up.
+
+          | not measured | why |
+          | --- | --- |
+          | a foreign instance surviving the honest cleanup | needs a scratch copy that stays alive as a second instance; queued |
+          | the ownership filter injected away killing that instance — the proof the filter is load-bearing | same, and it cannot be simulated against a real person's instance |
+          | Q1's new `not measured` path, end to end | reaching it means disabling the start-time refusal, and the run then taps the **global** panic hotkey, which hides whichever GoonFlow window is focused — someone else's window included. That is what the guard prevents, and it happened once today before the rule was written down here |
+          | Q3's foreign-instance gate shown able to fail | same reason |
+
 ## 4. House rules that prevent whole classes of damage
