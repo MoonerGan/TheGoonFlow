@@ -228,7 +228,7 @@ mod tests {
     /// decoder at all, so if the Shell gives nothing back for *this*, the claim on
     /// this card is about the handler, not about exotic codecs.
     fn avi(w: u32, h: u32, frames: u32) -> Vec<u8> {
-        let stride = ((w * 3 + 3) / 4) * 4;
+        let stride = (w * 3).div_ceil(4) * 4;
         let frame_len = (stride * h) as usize;
 
         let mut movi = Vec::new();
@@ -241,9 +241,7 @@ mod tests {
                     px.push((y * 5) as u8);
                     px.push(128);
                 }
-                for _ in (w * 3)..stride {
-                    px.push(0);
-                }
+                px.resize(px.len() + (stride - w * 3) as usize, 0);
             }
             // Index offsets count from the 'movi' fourcc, so the first chunk's
             // header sits at 4.

@@ -460,8 +460,15 @@ mod tests {
     /// (`media::the_addressing_wall_is_behind_every_ceiling_we_set`).
     #[test]
     fn a_stored_video_stays_inside_the_range_addressing_wall() {
-        assert!(
+        // Both sides are constants, so the compiler answers this one at build time
+        // rather than at run time — the same shape `archive.rs` and `media.rs` use for
+        // the ceilings they pin. Moving the guard to compile time is what makes it a
+        // guard: a test row only says the truth after the build already succeeded.
+        const _: () = assert!(
             STORE_CAP < goon_core::media::RANGE_ADDRESS_LIMIT,
+            "STORE_CAP has to stay inside SQLite's positioned-read wall"
+        );
+        println!(
             "STORE_CAP is {} MiB and SQLite's positioned read stops at {} MiB",
             STORE_CAP / (1024 * 1024),
             goon_core::media::RANGE_ADDRESS_LIMIT / (1024 * 1024),

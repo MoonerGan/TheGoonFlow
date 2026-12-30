@@ -41,21 +41,21 @@ struct Shared {
 }
 
 // ---------- #66 one-click pairing ----------
-///
-/// The paste flow (Settings → copy port, copy token, find the extension's
-/// options page, paste both — again after every launch) is the one place where
-/// the app makes the user do the app's work. One-click pairing replaces it:
-/// the app mints a **single-use, 60-second code**, opens
-/// `http://127.0.0.1:<port>/pair/<code>` in the default browser, the page —
-/// served here, not by the extension — is answered by the extension's content
-/// script, and the extension exchanges the code for the session token over
-/// `POST /api/pair/<code>`. The token never appears on the page; the code is
-/// a handle, and one spent handle cannot be spent twice.
-///
-/// What is deliberately *not* here: the token never rotates because of
-/// pairing (it still rotates because the app restarted — same invariant 4
-/// session as always), and nothing about a pairing is written to disk. The
-/// offers live in this map only, and they die with the process.
+//
+// The paste flow (Settings → copy port, copy token, find the extension's
+// options page, paste both — again after every launch) is the one place where
+// the app makes the user do the app's work. One-click pairing replaces it:
+// the app mints a **single-use, 60-second code**, opens
+// `http://127.0.0.1:<port>/pair/<code>` in the default browser, the page —
+// served here, not by the extension — is answered by the extension's content
+// script, and the extension exchanges the code for the session token over
+// `POST /api/pair/<code>`. The token never appears on the page; the code is
+// a handle, and one spent handle cannot be spent twice.
+//
+// What is deliberately *not* here: the token never rotates because of
+// pairing (it still rotates because the app restarted — same invariant 4
+// session as always), and nothing about a pairing is written to disk. The
+// offers live in this map only, and they die with the process.
 
 /// How long an offer stays spendable. Long enough to alt-tab to a browser,
 /// short enough that a forgotten tab is dead by the time you find it again.
