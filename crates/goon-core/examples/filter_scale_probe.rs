@@ -202,6 +202,23 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
 
+    // #110: the meta tags the dropdown now offers. Its own gate because the rest of the
+    // file is minutes of machine time and none of it is the card's question — which is
+    // what the counted rows cost to open, and whether they tell the truth. Read-only.
+    if std::env::var("GOON_SCALE_META_TAG_ONLY").is_ok() {
+        meta_tag_ship_costs(&conn).map_err(|e| format!("the meta tag dropdown: {e}"))?;
+        println!("\nNOT MEASURED in this run: the worked-example table, the fact-key columns,");
+        println!("the #104 column-vs-walk read, #97's fact-order index study, #109's tag count,");
+        println!("#111's length read, the index and cursor forms, the descending pair, the tag");
+        println!("predicate shape, the typed orders, the typed prefix read, paging, the");
+        println!("cardinality crossover and the delete shift — GOON_SCALE_META_TAG_ONLY asked");
+        println!("for the #110 dropdown read only. Same fixture, same machine, same shipping");
+        println!("statements as a full run. Also not measured here: the running app.");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(());
+    }
+
     // Every number below comes out of stage S3's own functions, not out of a
     // copy of their SQL: a probe that rebuilt the statements by hand would be
     // timing something that never runs in production. `search_items` is the one
@@ -263,6 +280,10 @@ fn main() -> Result<(), String> {
     // #95: what one keystroke of the query box pays for now that the typed prefix runs
     // inside the SQL. Read-only, so it sits with the other read-only sections.
     suggest_costs(&conn).map_err(|e| format!("the typed prefix read: {e}"))?;
+
+    // #110: the meta-tag rows the dropdown added to that keystroke read — their honesty
+    // checks first, then their cost, in the section right after the read they extend.
+    meta_tag_ship_costs(&conn).map_err(|e| format!("the meta tag dropdown: {e}"))?;
 
     // Last of the read-only sections, because it ends by deleting rows: decision 10
     // (plan §9), measured instead of argued.
@@ -2072,6 +2093,239 @@ fn length_filter_ship_costs(conn: &Connection) -> rusqlite::Result<()> {
                 sofar, suggest.0, suggest.1, offered
             ),
         }
+    }
+    Ok(())
+}
+
+/// #110: the meta tags the dropdown now offers — `type:video`, `size:>100mb`, `has:tags` —
+/// priced, and checked for honesty **before** any number is quoted. The card's whole claim
+/// is one number: the figure beside a row is the figure pressing Enter prints (invariant
+/// 27), so a cost table standing on a wrong count would be pricing fiction. Every check
+/// prints its own `passed`/`failed` line before asserting, #111's pattern, so the log says
+/// which check stopped a run rather than leaving that to be inferred from an exit code.
+///
+/// Every read goes through the shipping functions — `db::suggest` builds the list and
+/// `db::count_matches` is what the grid's count line answers — never a hand-written copy.
+fn meta_tag_ship_costs(conn: &Connection) -> rusqlite::Result<()> {
+    const REPS: usize = 5; // same budget as `suggest_costs`: this is the same heavy read.
+    let boxes: &[&str] = &[
+        "type:",
+        "has:",
+        "stored:",
+        "size:",
+        "length:",
+        "width:",
+        "-type:",
+        "-size:",
+        "sort:",
+        "big_br",
+        "big_breasts size:",
+        "big_breasts type:",
+        "type:video length:",
+    ];
+    let check = |label: &str, held: bool, detail: String| {
+        println!(
+            "    {:<12} {label} — {detail}",
+            if held { "passed" } else { "failed" }
+        );
+        assert!(held, "{label} — {detail}");
+    };
+
+    // The fixture's fact shape before any timing: a dropdown over a library that measured
+    // nothing answers nothing, and every millisecond below would then measure an empty list.
+    let facts: (i64, i64, i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(items.fact_bytes IS NOT NULL), 0), \
+                COALESCE(SUM(items.fact_duration_ms IS NOT NULL), 0), \
+                COALESCE(SUM(items.fact_width IS NOT NULL), 0), \
+                COUNT(*) \
+         FROM items WHERE items.kind IN ('gallery','post')",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    println!(
+        "the fixture's measured facts, over {} media items: {} with a size, {} with a \
+         duration, {} with a width",
+        facts.3, facts.0, facts.1, facts.2
+    );
+
+    // The card's first set, as the code names it, printed at its own answers — this is
+    // what each row will claim at the top of an empty box, library-wide.
+    println!("\nwhat each named predicate answers on its own:");
+    for band in query::COMPUTED_SET.iter() {
+        let plan = query::parse(band, Scope::Media)
+            .unwrap_or_else(|e| panic!("`{band}` must parse for the probe: {}", e.message))
+            .plan();
+        let n = db::count_matches(conn, Scope::Media, &plan)?;
+        println!("    {band:<14} {n}");
+    }
+
+    // The honesty check, run rather than promised, at every box the card's rows can open:
+    // a counted row must equal Enter on the completed query, and no row may wear a 0.
+    println!("\nhonesty check — every counted row against Enter's own answer:");
+    let mut checked = 0_i64;
+    for box_text in boxes {
+        let ctx = query::parse_suggestion(box_text, Scope::Media)
+            .unwrap_or_else(|| panic!("{box_text:?} must have a token to complete"));
+        let base = box_text.rsplit_once(' ').map_or("", |(b, _)| b);
+        for row in db::suggest(conn, Scope::Media, &ctx, 12)? {
+            if row.count == Some(0) {
+                check(
+                    "no row wears a zero",
+                    false,
+                    format!("{box_text:?} offers {} with 0", row.token),
+                );
+            }
+            let Some(count) = row.count else { continue };
+            let full = if base.is_empty() {
+                row.token.clone()
+            } else {
+                format!("{base} {}", row.token)
+            };
+            let plan = query::parse(&full, Scope::Media)
+                .unwrap_or_else(|e| panic!("{full:?} must parse: {}", e.message))
+                .plan();
+            let enter = db::count_matches(conn, Scope::Media, &plan)?;
+            check(
+                "row count is Enter's answer",
+                enter == count,
+                format!(
+                    "{box_text:?} → {} shows {count}, Enter answers {enter}",
+                    row.token
+                ),
+            );
+            checked += 1;
+        }
+    }
+    check(
+        "the check ran at all",
+        checked > 0,
+        format!("the boxes above offered {checked} counted rows in total"),
+    );
+
+    // The card's set, discoverable: a predicate that answers something must **be on** the
+    // list at its own box wearing that number, and under a base query at the narrowed
+    // number. A zero-answer predicate must not be on it at all — the dead-end chip rule.
+    println!("\ndiscoverability — the set is on the list, scoped, when it answers:");
+    for band in query::COMPUTED_SET.iter() {
+        let key = band.split(':').next().unwrap_or("");
+        let box_text = format!("{key}:");
+        let ctx = query::parse_suggestion(&box_text, Scope::Media)
+            .unwrap_or_else(|| panic!("{box_text:?} must have a token to complete"));
+        let n = db::count_matches(
+            conn,
+            Scope::Media,
+            &query::parse(band, Scope::Media)
+                .unwrap_or_else(|e| panic!("`{band}` must parse: {}", e.message))
+                .plan(),
+        )?;
+        let rows = db::suggest(conn, Scope::Media, &ctx, 12)?;
+        let shown = rows.iter().find(|r| r.token == *band).and_then(|r| r.count);
+        check(
+            "the set is offered, counted, when it answers",
+            if n > 0 {
+                shown == Some(n)
+            } else {
+                shown.is_none()
+            },
+            format!("{box_text} → {band} answers {n}, the list shows {shown:?}"),
+        );
+    }
+    for band in ["size:>100mb", "size:<1mb", "length:>1m", "length:<10s"] {
+        let base = "big_breasts";
+        let key = band.split(':').next().unwrap_or("");
+        let box_text = format!("{base} {key}:");
+        let scoped = format!("{base} {band}");
+        let n = db::count_matches(
+            conn,
+            Scope::Media,
+            &query::parse(&scoped, Scope::Media)
+                .unwrap_or_else(|e| panic!("{scoped:?} must parse: {}", e.message))
+                .plan(),
+        )?;
+        let ctx = query::parse_suggestion(&box_text, Scope::Media)
+            .unwrap_or_else(|| panic!("{box_text:?} must have a token to complete"));
+        let rows = db::suggest(conn, Scope::Media, &ctx, 12)?;
+        let shown = rows.iter().find(|r| r.token == *band).and_then(|r| r.count);
+        check(
+            "a scoped band wears the scoped number, not the library's",
+            if n > 0 {
+                shown == Some(n)
+            } else {
+                shown.is_none()
+            },
+            format!("{box_text} → {band} answers {n} under {base:?}, the list shows {shown:?}"),
+        );
+    }
+
+    // Grammar checks: the bands complete nothing that is half-typed, and the Games view
+    // — which has no originals to size, length or widen — gets none of them.
+    println!(
+        "\ngrammar — nothing completes a typed value, and the Games view gets no media bands:"
+    );
+    for mid in ["size:>1", "size:100", "length:>1m", "width:19", "type:v"] {
+        let ctx = query::parse_suggestion(mid, Scope::Media)
+            .unwrap_or_else(|| panic!("{mid:?} must have a token to complete"));
+        let rows = db::suggest(conn, Scope::Media, &ctx, 12)?;
+        check(
+            "a half-typed value is left alone",
+            rows.iter().all(|r| r.kind != "computed"),
+            format!(
+                "{mid} offers {:?}",
+                rows.iter().map(|r| &r.token).collect::<Vec<_>>()
+            ),
+        );
+    }
+    for gbox in ["size:", "length:", "width:", "type:", "has:"] {
+        let rows = match query::parse_suggestion(gbox, Scope::Games) {
+            Some(ctx) => db::suggest(conn, Scope::Games, &ctx, 12)?,
+            None => Vec::new(),
+        };
+        check(
+            "the Games view offers no media band",
+            rows.iter().all(|r| r.kind != "computed"),
+            format!(
+                "{gbox} in Games offers {:?}",
+                rows.iter().map(|r| &r.token).collect::<Vec<_>>()
+            ),
+        );
+    }
+
+    // The cost, once the checks above say the numbers mean what they say. This is the
+    // dropdown-open read, the only tick #110 added work to; every other keystroke takes
+    // the old path (#111's ladder above times those).
+    println!("\nthe dropdown-open cost, {REPS} reps per box (same budget as the #95 prefix read):");
+    for box_text in boxes {
+        match query::parse_suggestion(box_text, Scope::Media) {
+            Some(ctx) => {
+                let (p50, p95) = timed_n(REPS, || {
+                    db::suggest(conn, Scope::Media, &ctx, 12).expect("the dropdown runs")
+                });
+                let offered = db::suggest(conn, Scope::Media, &ctx, 12)?.len();
+                println!("    {box_text:<24} p50 {p50} ms (p95 {p95}), {offered} offered");
+            }
+            None => println!("    {box_text:<24} the box does not open a dropdown at all"),
+        }
+    }
+
+    // Typing `size:` one character at a time, the way a hand does it: the ticks that
+    // count nothing must not pay for the ones that count, and the ladder shows which
+    // tick the whole bill actually sits on.
+    println!("\nthe keystroke path, typing `size:` one character at a time:");
+    for n in 1..="size:".chars().count() {
+        let sofar: String = "size:".chars().take(n).collect();
+        let ctx = query::parse_suggestion(&sofar, Scope::Media);
+        let (p50, p95) = timed_n(REPS, || match &ctx {
+            Some(ctx) => db::suggest(conn, Scope::Media, ctx, 12).expect("the autocomplete runs"),
+            None => Vec::new(),
+        });
+        let offered = match &ctx {
+            Some(ctx) => db::suggest(conn, Scope::Media, ctx, 12)?.len(),
+            None => 0,
+        };
+        println!(
+            "    typed {:>6}  p50 {p50} ms (p95 {p95}), {offered} offered",
+            sofar
+        );
     }
     Ok(())
 }

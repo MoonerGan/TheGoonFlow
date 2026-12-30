@@ -839,6 +839,53 @@ pub fn closed_values(key: &str) -> &'static [&'static str] {
 /// from the field list at compile time, so the parser and the suggester cannot drift.
 pub const SORT_FIELDS: &[&str] = &SortField::NAMES;
 
+/// #110: the fixed comparison bands offered when a numeric keyword is typed with no value
+/// yet (`size:`). These are the card's meta tags for the open-ended facts: named spellings
+/// of things the box can already ask, chosen to be few so their cost is a measurement and
+/// not a hope. They **complete nothing** — a number the person started typing stays their
+/// number (#76's ruling stands: once digits are typed, nothing follows them); a band is a
+/// whole alternative predicate, named, not a completion of the caret's token. Like every
+/// meta tag these are parsed and evaluated, never written to `tags` (plan §3.3), and each
+/// row's count is one read against the query already typed — the honest-count rule
+/// (invariant 27) applies to every number on the list.
+///
+/// The Media view only: the Games view has no originals to size, length or widen, and
+/// inventing a band there would be a row about a fact that view cannot answer.
+pub fn computed_bands(key: &str, scope: Scope) -> &'static [&'static str] {
+    if scope != Scope::Media {
+        return &[];
+    }
+    match key {
+        "size" => &[">100mb", "<1mb"],
+        "length" => &[">1m", "<10s"],
+        "width" => &[">1920"],
+        _ => &[],
+    }
+}
+
+/// #110's complete offered set, in one list: every token the dropdown's computed group can
+/// wear a fact count with — the closed values of `type:`/`has:`/`stored:` (all four spellings
+/// of where an item lives, which the grammar always had; #110 only gives them numbers) and
+/// the bands of `size:`/`length:`/`width:`. The scale probe prices **this** list, and a unit
+/// test pins it against `closed_values` and `computed_bands`, so the probe measures what the
+/// box actually offers and the two cannot drift.
+pub const COMPUTED_SET: &[&str] = &[
+    "type:video",
+    "type:image",
+    "type:gif",
+    "has:thumb",
+    "has:tags",
+    "stored:vault",
+    "stored:disk",
+    "stored:local-only",
+    "stored:link",
+    "size:>100mb",
+    "size:<1mb",
+    "length:>1m",
+    "length:<10s",
+    "width:>1920",
+];
+
 /// The keywords a view accepts, in the order the autocomplete should show them.
 pub fn keywords(scope: Scope) -> Vec<&'static str> {
     KEYWORDS

@@ -324,14 +324,16 @@ export type SearchPage = {
  *  including the minus already typed — so clicking it replaces the token instead
  *  of appending to it. `count` is the number of items the candidate matches **on
  *  top of the query already typed**, or `null` for a candidate that is grammar
- *  rather than a fact about this vault.
+ *  rather than a fact about this vault — or a fact this vault has not measured yet.
  *
  *  `field` is a colon the vault's own tags spell but no keyword owns (`sub:`): the
  *  typing has named a field, and its count would need a second statement, so it
- *  carries no number (#95). The box must not close that token with a space. */
+ *  carries no number (#95). The box must not close that token with a space.
+ *  `computed` is #110's named band (`size:>100mb`): a whole predicate of a measured
+ *  fact, offered before any value is typed, counted like every other row. */
 export type Suggestion = {
   token: string;
-  kind: "keyword" | "value" | "tag" | "site" | "field";
+  kind: "keyword" | "value" | "tag" | "site" | "field" | "computed";
   count: number | null;
 };
 

@@ -1056,6 +1056,17 @@ textarea:focus {
   font-size: 0.78rem;
 }
 
+/* #110: the caption over the computed rows. A caption, not a row — a group with a count
+   of its own would be the second wire the dropdown ruling (`lib.rs`) refuses. */
+.suggest-group {
+  margin: 0;
+  padding: 0.2rem 0.5rem 0;
+  color: var(--muted);
+  font-size: 0.66rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
 .query-chips {
   display: flex;
   flex-wrap: wrap;

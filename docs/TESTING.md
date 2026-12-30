@@ -4949,4 +4949,116 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | *Store selected* actually getting the picture faster or cheaper for an imported row | the card's promise is that Store has something to act on; the acting is #73's download path, unchanged here |
           | a live f95 page | the adapter runs against the fixture host, as every test in this module does; a live page's attachment shape is not measurable from this box |
 
+81. **Do the meta tags show as named predicates with real numbers, at a measured cost**
+          (#110: *"a meta-tag surface — the same computed predicates shown where tags are
+          shown, each with the number of items it matches, each clickable into the query
+          box"*).
+
+          **What shipped.** No new spelling and no new wire: every row is a term the query box
+          already parses, and every number rides the same `filter_suggest` path the tag rows
+          ride — the standing ruling at `lib.rs:1741-1746` (*"a second wire carrying the same
+          five numbers would be a facet badge under another name"*) is why there is no chips
+          panel and no rail.
+
+          | piece | what it is |
+          | --- | --- |
+          | `query::computed_bands` | the fixed bands `size:>100mb` `size:<1mb` `length:>1m` `length:<10s` `width:>1920` — Media view only; the Games view has no originals to size, length or widen |
+          | `query::COMPUTED_SET` | the whole offered set in one list: the nine closed values of `type:`/`has:`/`stored:` plus the five bands. The scale probe prices **this** list and a unit test pins its agreement with `closed_values` and `computed_bands`, so the probe cannot quietly price a set the box stopped offering |
+          | `db::count_candidates` | the whole box in **one grouped read** — `SUM(CASE WHEN (candidate) THEN 1 ELSE 0 END)` over the same `planned_where` fragments the grid runs, `status_counts_matching`'s shipped pattern applied to the parser's own fragments. Enter runs `WHERE scope AND (base) AND (candidate)`; this runs `CASE WHEN (candidate)` over exactly those rows, so the row's number is Enter's number by construction (invariant 27) |
+          | `db::suggest` arms | `type:`/`has:`/`stored:` values and the three band keywords count while the value is still untyped; a half-typed number keeps its owner's digits (#76's ruling stands — bands complete nothing); a zero-answer row drops (the dead-end-chip rule); minus keeps every row through the grammar's contrary arm |
+          | the dropdown | `Suggestion` kind `"computed"`; a caption "computed — facts of this vault" before the first group row; click and keyboard rules unchanged (`completeToken` closes the token with a space, like every other kind) |
+
+          **The cost story is why the read is grouped.** The first probe run priced the honest
+          but naive shape — one `count_matches` per row — and said `big_breasts type:` opened
+          the dropdown at **1 087 ms**: the base query scanned three times for three rows. The
+          grouped read does the same agreement in one scan; the before/after table is under the
+          cost heading below, both halves measured on the same 100 k fixture and machine.
+
+          **The checks, and what they pin** (`db.rs` tests; the fixture answers
+          `type:video`=1 `type:image`=1 `type:gif`=1 `size:>100mb`=1 `size:<1mb`=2 `length:>1m`=1
+          `has:tags`=2 `width:>1920`=0):
+
+          | test | what that means |
+          | --- | --- |
+          | `the_meta_tag_bands_are_whole_predicates_named_once` | every band parses to a selecting term with no sort attached; `height:` and `ratio:` get **no** band because no fact column backs them — inventing a band would be inventing a fact; the Games view gets none |
+          | `the_computed_set_is_what_the_box_offers_and_nothing_else` | `COMPUTED_SET` equals `closed_values` ∪ `computed_bands` both ways — nothing measured that the box never offers, nothing offered that the probe never measured |
+          | `a_box_with_no_value_typed_offers_the_facts_with_real_numbers` | every row wears the fixture's real number; `width:` answers **none** here, so the honest list is empty, not a row wearing a 0 |
+          | `every_number_on_the_candidate_list_is_the_number_enter_prints` | nine boxes, every counted row retyped as base+token and counted through `count_matches` — two code paths, one agreement per row (invariant 27 run, not promised) |
+          | `a_band_counts_the_query_typed_and_not_the_library` | under `female:big_breasts` only `size:>100mb` survives at its scoped 1; `size:<1mb` is gone because its scoped count is 0 |
+          | `the_games_view_gets_no_bands_and_only_facts_it_can_answer` | the media boxes are empty in Games; `stored:link` answers a real 1 there — the same honesty rule, applied to the facts that view actually holds |
+          | `minus_keeps_the_meta_tags_and_their_numbers_countable` | `-type:` offers all three values with the minus and a number each, through the grammar's contrary arm |
+
+          Three first-run assertions were **failed** by measured reality and then fixed *to* the
+          measurement: `size:<1mb` answers 2, not 1 (the clip's 900 KB container is a measured
+          size and the band counts it like any other row); `Plan::sort` always carries the
+          grid's newest-first order, so the band test dropped its "`plan.sort` is empty" assert
+          as testing the API rather than the band; and `stored:link` honestly answers 1 in the
+          Games view, so the empty-Games assertion shrank to the facts that view cannot answer.
+
+          **Scale probe** — `filter_scale_probe.rs` has a gated section,
+          `GOON_SCALE_META_TAG_ONLY`, whose honesty checks run **before** any cost is quoted,
+          each printing its own `passed`/`failed` line: 27 counted rows across 13 boxes equal
+          Enter's own answer; no row wears a 0; every set member is on the list with its own
+          number when it answers and absent when it answers none; four scoped bands wear the
+          scoped number; a half-typed value is left alone; the Games view offers no media band.
+          All **passed** on the 100 k fixture (80 000 media items: 70 000 with a size,
+          62 501 with a duration, 65 000 with a width). Cost, p50 (p95) over 5 reps:
+
+          | box | one read per row | grouped | rows |
+          | --- | --- | --- | --- |
+          | `sort:` — grammar, no number | 0 ms | 0 ms | 9 |
+          | `width:` | 30 ms (36) | 31 ms (31) | 1 |
+          | `has:` | 209 ms (219) | 180 ms (183) | 2 |
+          | `size:` | 338 ms (339) | 320 ms (324) | 2 |
+          | `length:` | 338 ms (362) | 320 ms (344) | 2 |
+          | `-size:` | 331 ms (358) | 310 ms (312) | 2 |
+          | `type:` | 432 ms (462) | 356 ms (357) | 3 |
+          | `-type:` | 473 ms (485) | 350 ms (353) | 3 |
+          | `stored:` | 570 ms (597) | 468 ms (483) | 4 |
+          | `big_br` — #95's prefix read, the box's old bill | 320 ms (326) | 326 ms (331) | 1 |
+          | `big_breasts size:` | 762 ms (767) | 572 ms (577) | 2 |
+          | `type:video length:` | 326 ms (338) | 207 ms (215) | 2 |
+          | `big_breasts type:` | **1 087 ms (1 092)** | **592 ms (647)** | 3 |
+
+          p50, p95 in brackets; 5 reps per box, the same budget #95's section uses
+          (`m110-metaprobe.log`, `m110-metaprobe2.log`). The grouped read did **not** reach the
+          `sort:`/`width:` floor — the `EXISTS` walk over `media` is the same work either way,
+          one pass instead of three — so the worst box open on a 100 k-item library is
+          **592 ms**, of the same size as the 326 ms the box already pays for `big_br` today.
+          Any call that a real vault feels fast is a different claim: see *Not measured*.
+
+          The keystroke ladder keeps the bill honest about *when* it is paid: typing `size:`
+          costs **11 ms** for `s`, `si`, `siz` and `size`, and **336 ms** on the colon — the box
+          open — where the grouped read lives. The running app is **not** measured in this
+          section and says so in its own log.
+
+          **Shown able to fail.** Three buffer-level breaks, each restored byte for byte:
+
+          | break | what fired |
+          | --- | --- |
+          | A — the grouped read replaced by `vec![None; …]` (no numbers) | `a_box_with_no_value_typed…`, `minus_keeps…`, `the_games_view…` **failed**, exit `101` (`m110-injA.log`); file restored byte for byte, digest `289204f1bd8f` identical before and after (the doc-comment fix to 592 ms landed after this round, so the file's digest moved once, on purpose, after the restore) |
+          | B — `size` bands emptied in `query.rs` | `the_meta_tag_bands…`, `the_computed_set…`, `a_box…`, `a_band_counts…` **failed**, exit `101` (`m110-injB.log`); digest `5d65877e9c65` identical before and after |
+          | C — the grouped sum off by one (`Some(n + 1)`) | `every_number_on_the_candidate_list_is_the_number_enter_prints` **failed** with three others, exit `101` (`m110-injC.log`) — the invariant-27 equality fires on a *lying* number, not just a missing one; digest `289204f1bd8f` identical before and after |
+          | C again, under the gated probe | the honesty check's **first** line printed its own `failed` — `type: → type:video shows 15605, Enter answers 15604` — and the run stopped before quoting any cost, exit `101` (`m110-metaprobe-inj.log`) |
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | `cargo test -p goon-core --lib` | **passed** — 236 passed / 0 failed / 3 ignored (`m110-core3.log`), the seven #110 tests among them, re-run after the clippy fix and the formatting pass |
+          | `tools\run-test.ps1 -tag m110` (workspace) | **passed** — exit `0`, **460 passed / 0 failed / 16 ignored** (`tools\cargo-test-m110.log`): #111's tree had 453, plus exactly this card's seven tests |
+          | `cargo clippy --workspace --all-targets` | **passed** — exit `0`; the only warnings are the **pre-existing four** desktop lines (`m110-clippy2.log`). The first gate run caught **one new warning in this card's code** (a collapsible `if`); it was fixed by folding the guard into the match arm, and `goon-core` then answered warning-free |
+          | `rustfmt --edition 2021 --check` over `query.rs`, `db.rs` and `filter_scale_probe.rs` | **passed** — exit `0`, **0 hunks** (`m110-fmt2.log`). The first run found 10 hunks, all in this card's new code; they were formatted, and the suite above re-run over the formatted tree |
+          | `npm run build`, then `npx svelte-check` | **passed** — build exit `0`; svelte-check **0 errors and 0 warnings** (`m110-webbuild.log`, `m110-sveltecheck.log`) |
+          | `node tools\char-audit.js` | **passed** — exit `0`, **161 file(s), CLEAN** (`m110-charaudit.log`) |
+          | `node tools\plan-refs.js` | exit `1`, as it is at HEAD by design: **354** citations — 15 definition-in-range, 17 name-in-range, 113 failed, 209 not measured (`m110-planrefs.log`). Nothing here was repaired |
+
+          **Not measured, said out loud.**
+
+          | not measured | why it stays open |
+          | --- | --- |
+          | the dropdown in the running app (keystroke feel, caption pixels, click path on screen) | this card measured the SQL and the wire halves; the screen half needs the live build, and saying "the box feels fast" without measuring it is the claim this repo refuses |
+          | real-vault fact density | the fixture answers every fact on most rows; a vault where 90 % of items are unprobed will answer the same *honest* numbers (NULLs match neither end, #111's shape), but the p50 table is the fixture's, not that vault's |
+          | `circle:` and `rating:` counts | not in the shipped set — `circle:` is an open set discoverable by typing and `rating:` has no fixed band the card named; neither got an invented row |
+
 ## 4. House rules that prevent whole classes of damage

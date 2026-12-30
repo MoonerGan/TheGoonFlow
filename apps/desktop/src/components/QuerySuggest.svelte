@@ -49,6 +49,17 @@
   const open = $derived(!hidden && rows.length > 0);
   const empty = $derived(!hidden && typing && rows.length === 0 && prefix !== "");
 
+  /** #110's computed group: the named fact predicates a person cannot discover by typing —
+   *  the bands (`size:>100mb`) and the closed fact values (`type:video`). Rows that already
+   *  arrive counted (`tag`, `site`, `ext:`) are not in it: typing finds those on their own. */
+  function computedRow(s: Suggestion): boolean {
+    return (
+      s.kind === "computed" ||
+      (s.kind === "value" && /^-?(type:|has:|stored:)/.test(s.token))
+    );
+  }
+  const groupStart = $derived(rows.findIndex((s) => computedRow(s)));
+
   let inputEl: HTMLInputElement | undefined = $state(undefined);
   /** The room the window has under the box, in px. A list drawn past the bottom of the window it
    *  hangs in shows options no hand can reach (measured at a 420px window: 3 of 12 options and
@@ -186,6 +197,9 @@
         <p class="suggest-none">nothing starts with <code>{prefix}</code></p>
       {:else}
         {#each rows as s, i (s.token)}
+          {#if i === groupStart}
+            <p class="suggest-group" role="presentation">computed — facts of this vault</p>
+          {/if}
           <button
             class="suggest"
             id={`query-completion-${i}`}

@@ -2,7 +2,9 @@
 //! DB (whole-vault nuke stays trivial); content-hash keyed for dedup.
 
 use crate::model::{Item, ItemKind, Status};
-use crate::query::{closed_values, keywords, Dir, Plan, Scope, Sort, SortField, SuggestCtx, Value};
+use crate::query::{
+    closed_values, computed_bands, keywords, Dir, Plan, Scope, Sort, SortField, SuggestCtx, Value,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -2433,6 +2435,81 @@ pub fn count_matches(conn: &Connection, scope: Scope, plan: &Plan) -> rusqlite::
     stmt.query_row(rusqlite::params_from_iter(plan.params.iter()), |r| r.get(0))
 }
 
+/// The numbers autocomplete candidates match **on top of the query already typed** (#110):
+/// each token is parsed as its own term, and the whole box is then read as **one grouped
+/// statement** — `SUM(CASE WHEN (candidate) THEN 1 ELSE 0 END)` over the same
+/// `planned_where` fragments the grid reads. One scan of the base for the box, not one per
+/// row: measured on the 100 k fixture, `big_breasts type:` cost 1 087 ms as three separate
+/// `count_matches` reads and 592 ms grouped (same fixture, same machine, both runs in
+/// `m110-metaprobe*.log`). The number beside a row is the number pressing
+/// Enter prints (invariant 27) by construction: Enter runs `WHERE scope AND (base) AND
+/// (candidate)` and this runs `CASE WHEN (candidate)` over exactly those rows — the fragment
+/// comes from the same parse, so the agreement is built, not promised. It is
+/// [`status_counts_matching`]'s shipped pattern, applied to the parser's own fragments.
+///
+/// * parsing the tokens instead of spelling SQL here is what keeps negation honest:
+///   `-type:video` counts the grammar's **contrary measurement**, the same term the box
+///   will run, and a hand-written `NOT (…)` here would be a second dialect to drift;
+/// * the number is answerable even while a fact is unmeasured, and it is the same number
+///   the grid prints: an unmeasured row holds NULL and matches neither end (#111's shape
+///   check pinned that). `Plan::unmeasured` is a *static* property of the term — every
+///   term over a fact column carries it, probed vault or not — so gating on it would
+///   silence every count and say nothing true; the "not measured yet" note belongs to
+///   the facts status, not to this number;
+/// * a token that does not parse answers `None`, never a number: the suggester owns
+///   these words, so an unparsable one is a bug in this file, and the honest symptom of
+///   a bug is a missing number, not a wrong one. A term that selects no rows at all
+///   (`sort:` — it orders, it does not filter) likewise answers `None`: the whole library
+///   would be the number, and that is a number nobody asked for.
+pub fn count_candidates(
+    conn: &Connection,
+    scope: Scope,
+    base: &Plan,
+    stats: &VaultStats,
+    tokens: &[String],
+) -> rusqlite::Result<Vec<Option<i64>>> {
+    let mut answers: Vec<Option<i64>> = vec![None; tokens.len()];
+    let mut cols: Vec<String> = Vec::new();
+    let mut slot_of: Vec<usize> = Vec::new();
+    // Params follow the order the SQL **text** runs: the candidate fragments sit in the
+    // `SELECT` list ahead of the base's `WHERE`, so the binds go in that order too.
+    let mut params: Vec<Value> = Vec::new();
+    for (slot, token) in tokens.iter().enumerate() {
+        let Ok(query) = crate::query::parse(token, scope) else {
+            continue;
+        };
+        let plan = query.plan_with(stats);
+        if plan.sql.is_empty() {
+            continue;
+        }
+        cols.push(format!(
+            "COALESCE(SUM(CASE WHEN ({}) THEN 1 ELSE 0 END), 0)",
+            plan.sql
+        ));
+        params.extend(plan.params.iter().cloned());
+        slot_of.push(slot);
+    }
+    if cols.is_empty() {
+        return Ok(answers);
+    }
+    let mut where_sql = format!(" WHERE {}", scope_sql(scope));
+    if !base.sql.is_empty() {
+        where_sql.push_str(&format!(" AND ({})", base.sql));
+        params.extend(base.params.iter().cloned());
+    }
+    let sql = format!("SELECT {} FROM items{where_sql}", cols.join(", "));
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let sums = stmt.query_row(rusqlite::params_from_iter(params.iter()), |r| {
+        (0..cols.len())
+            .map(|c| r.get::<_, i64>(c))
+            .collect::<Result<Vec<i64>, rusqlite::Error>>()
+    })?;
+    for (&slot, n) in slot_of.iter().zip(sums) {
+        answers[slot] = Some(n);
+    }
+    Ok(answers)
+}
+
 /// Every id the predicate matches, in grid order, with no `LIMIT`: what "select
 /// all" has to mean once the grid is a query instead of a capped page (plan §9,
 /// rulings C). Same `planned_where` as the page and the count, so the header
@@ -2777,7 +2854,9 @@ pub struct Suggestion {
     pub token: String,
     /// `keyword` (a word of the grammar), `value` (a keyword's legal value),
     /// `tag` (a tag in this vault), `site` (a site this vault has seen), `field` (a
-    /// `ns:` a tag in this vault is spelled with, offered before the value is typed).
+    /// `ns:` a tag in this vault is spelled with, offered before the value is typed),
+    /// `computed` (#110's named comparison bands — whole predicates of a measured fact,
+    /// offered before any value is typed).
     pub kind: &'static str,
     /// Items this candidate matches **on top of the query already typed** — plan
     /// §5's "counts scoped to the query minus the token being typed". `None` means
@@ -2801,7 +2880,12 @@ pub struct Suggestion {
 /// The counts come from the same SQL the query itself would run
 /// ([`counts_by_site_matching`] for `source:`, [`status_counts_matching`] for
 /// `status:`, [`tags_matching_prefix`] for `ext:` and for a bare word), so the number
-/// beside a row is the number pressing Enter would print. `tag:` is not completed: the
+/// beside a row is the number pressing Enter would print. #110's rows — the closed
+/// values of `type:`/`has:`/`stored:` and the bands of `size:`/`length:`/`width:` — are
+/// counted by [`count_candidates`], which parses each candidate as its own term and runs
+/// the whole box against the query already typed **in one grouped statement**: the
+/// agreement is built, not
+/// promised. `tag:` is not completed: the
 /// bare-word read returns the **folded** family name (`big_breasts` for
 /// `female:big_breasts`), while `tag:` matches the site's own spelling exactly, so
 /// completing `tag:bi` from that read would offer a word that selects nothing. `sub:ta`
@@ -2825,7 +2909,10 @@ pub fn suggest(
     // `source:ehentai bi` still offers `big_breasts`. Shaped like every other query, for
     // the same reason: this statement runs on every keystroke, and a base query holding a
     // tag a quarter of the library carries is 148 ms in the semi-join and 15 ms as a probe.
-    let base = ctx.base.plan_with(&VaultStats::new(conn));
+    // One `VaultStats` for the whole call: it is lazy and memoized, and every candidate
+    // counted below plans against the same numbers the base did (#110).
+    let stats = VaultStats::new(conn);
+    let base = ctx.base.plan_with(&stats);
     let typed = ctx.value.to_lowercase();
     let completes = |name: &str| name.to_lowercase().starts_with(&typed);
     let mut rows: Vec<Suggestion> = Vec::new();
@@ -2837,6 +2924,16 @@ pub fn suggest(
         // arm offers the same five words *with* the count the current query answers,
         // and emitting them twice would be two autocomplete rows per stage.
         if key != "status" {
+            // #110: the three closed keywords whose values **are** facts about this
+            // vault get the number the fact answers — the whole box in ONE grouped
+            // read over the fragments the grid runs (see `count_candidates`), so the
+            // number beside a row is the number Enter prints. `sort:` and any other
+            // grammar value keep no number: there is no fact to ask, and a made-up one
+            // is refused (invariant 27). A fact that answers *none* here is the
+            // dead-end chip the old rails were known for, so the row goes; a fact
+            // nobody measured stays, because "not yet" is not "nothing".
+            let fact_key = matches!(key, "type" | "has" | "stored");
+            let mut values: Vec<String> = Vec::new();
             for value in closed_values(key) {
                 // `sort:status` is the one value the grammar knows and this view does
                 // not: a media item has no pipeline stage to order by (D14), so the
@@ -2845,12 +2942,23 @@ pub fn suggest(
                     continue;
                 }
                 if completes(value) {
-                    rows.push(Suggestion {
-                        token: format!("{minus}{key}:{value}"),
-                        kind: "value",
-                        count: None,
-                    });
+                    values.push(format!("{minus}{key}:{value}"));
                 }
+            }
+            let counts = if fact_key {
+                count_candidates(conn, scope, &base, &stats, &values)?
+            } else {
+                vec![None; values.len()]
+            };
+            for (token, count) in values.into_iter().zip(counts) {
+                if count == Some(0) {
+                    continue;
+                }
+                rows.push(Suggestion {
+                    token,
+                    kind: "value",
+                    count,
+                });
             }
         }
         // A keyword whose vocabulary is the vault's.
@@ -2894,7 +3002,28 @@ pub fn suggest(
                     }
                 }
             }
-            // `size:`, `added:`, `circle:` … have no enumerable value set, and
+            // #110: the numeric keywords the box can **band**. The bands are whole
+            // predicates named once in `query::computed_bands`, offered only while the
+            // value is still untyped: `size:>1` keeps the digits the person typed, and
+            // #76's ruling stands — once a number has started, nothing completes it.
+            "size" | "length" | "width" if typed.is_empty() => {
+                let tokens: Vec<String> = computed_bands(key, scope)
+                    .iter()
+                    .map(|band| format!("{minus}{key}:{band}"))
+                    .collect();
+                let counts = count_candidates(conn, scope, &base, &stats, &tokens)?;
+                for (token, count) in tokens.into_iter().zip(counts) {
+                    if count == Some(0) {
+                        continue;
+                    }
+                    rows.push(Suggestion {
+                        token,
+                        kind: "computed",
+                        count,
+                    });
+                }
+            }
+            // `rating:`, `added:`, `circle:` … have no enumerable value set, and
             // inventing one is not on the table (invariant 27).
             _ => {}
         }
@@ -6548,25 +6677,20 @@ mod tests {
     #[test]
     fn the_suggestion_for_a_closed_keyword_is_grammar_and_never_a_made_up_number() {
         let conn = query_fixture();
-        assert_eq!(
-            suggestions(&conn, "type:", Scope::Media),
-            [
-                ("type:video".to_string(), "value", None),
-                ("type:image".to_string(), "value", None),
-                ("type:gif".to_string(), "value", None),
-            ],
-            "exactly the grammar's list, in its order"
-        );
-        // `size:` has no enumerable values. Bare, the keyword itself is the right
-        // suggestion; once the operator is typed, nothing may follow it. Offering
-        // `size:1` would be inventing a fact, the same lie invariant 27 refuses.
+        // #110 changed what a closed value row *may* carry: `type:video` is a fact this
+        // vault can answer, so its number is now read from the vault — the #110 tests
+        // below pin those numbers. What this test still owns is the grammar half: a
+        // keyword word is never a number, and a **typed number is never completed**.
         assert_eq!(
             suggestions(&conn, "size", Scope::Media),
-            [("size:".to_string(), "keyword", None)]
+            [("size:".to_string(), "keyword", None)],
+            "the bare word is grammar: it gets its colon, and no number"
         );
         assert!(
             suggestions(&conn, "size>10", Scope::Media).is_empty(),
-            "a half-typed number stays a half-typed number"
+            "a half-typed number stays a half-typed number: completing `size>10` to any
+             band would be inventing the rest of the person's own number (#76's ruling,
+             kept whole by #110 — bands appear only while *nothing* is typed)"
         );
         let games = suggestions(&conn, "status:", Scope::Games);
         assert!(games.len() >= 5, "the Games pipeline's own states");
@@ -6874,6 +6998,228 @@ mod tests {
         assert!(
             suggestions(&conn, "ext:big", Scope::Media).is_empty(),
             "big_breasts is a content tag, not a file name"
+        );
+    }
+
+    // ---------- #110: the meta tags — named predicates with real numbers ----------
+
+    #[test]
+    fn the_meta_tag_bands_are_whole_predicates_named_once() {
+        // Every band is a term the grammar already accepts — no new spelling exists to
+        // drift — and the list is closed: only the three keywords the card's first set
+        // names, and nothing for the view that has no originals to measure.
+        for (key, bands) in [
+            ("size", computed_bands("size", Scope::Media)),
+            ("length", computed_bands("length", Scope::Media)),
+            ("width", computed_bands("width", Scope::Media)),
+        ] {
+            assert!(!bands.is_empty(), "{key} has bands to offer");
+            for band in bands {
+                let token = format!("{key}:{band}");
+                let plan = query::parse(&token, Scope::Media).unwrap().plan();
+                assert!(
+                    !plan.sql.is_empty(),
+                    "{token} must select rows, not order them"
+                );
+            }
+        }
+        // The set is fixed, not derived from the vault: `height:` has no band because
+        // no fact column backs it, and inventing a band for it is inventing a fact.
+        assert!(computed_bands("height", Scope::Media).is_empty());
+        assert!(computed_bands("ratio", Scope::Media).is_empty());
+        // And the Games view has no originals to size, length or widen.
+        for key in ["size", "length", "width"] {
+            assert!(
+                computed_bands(key, Scope::Games).is_empty(),
+                "{key}: in the Games view is a row about a fact that view cannot answer"
+            );
+        }
+    }
+
+    #[test]
+    fn the_computed_set_is_what_the_box_offers_and_nothing_else() {
+        // `filter_scale_probe` prices `COMPUTED_SET`, so the measured list must be exactly
+        // what the box wears numbers with: `closed_values` of the three fact keywords plus
+        // `computed_bands`, nothing added and nothing left out. One list, two readers —
+        // the probe cannot quietly measure a set the box stopped offering.
+        for key in ["type", "has", "stored"] {
+            for v in closed_values(key) {
+                let token = format!("{key}:{v}");
+                assert!(
+                    query::COMPUTED_SET.contains(&token.as_str()),
+                    "{token} is counted at the box but missing from the measured set"
+                );
+            }
+        }
+        for key in ["size", "length", "width"] {
+            for b in computed_bands(key, Scope::Media) {
+                let token = format!("{key}:{b}");
+                assert!(
+                    query::COMPUTED_SET.contains(&token.as_str()),
+                    "{token} is offered with a number but missing from the measured set"
+                );
+            }
+        }
+        for token in query::COMPUTED_SET {
+            let (key, rest) = token
+                .split_once(':')
+                .unwrap_or_else(|| panic!("{token} is keyword:value, or it does not belong"));
+            let offered = (matches!(key, "type" | "has" | "stored")
+                && closed_values(key).contains(&rest))
+                || computed_bands(key, Scope::Media).contains(&rest);
+            assert!(offered, "{token} is measured but the box never offers it");
+        }
+    }
+
+    #[test]
+    fn a_box_with_no_value_typed_offers_the_facts_with_real_numbers() {
+        // `query_fixture` in numbers: q_big is a 5 GB animated gif 400 px wide, q_small
+        // a 1 024 B still png 1 200 px, q_video a 240 s 900 KB 720 px video, q_unprobed
+        // holds nothing measured, q_disk is a bare file source. Every number asserted
+        // here is the number the card says the row must wear.
+        let conn = query_fixture();
+        assert_eq!(
+            suggestions(&conn, "type:", Scope::Media),
+            [
+                ("type:video".to_string(), "value", Some(1)),
+                ("type:image".to_string(), "value", Some(1)),
+                ("type:gif".to_string(), "value", Some(1)),
+            ],
+            "the grammar's list, in its order, each wearing its fact's real count"
+        );
+        assert_eq!(
+            suggestions(&conn, "size:", Scope::Media),
+            [
+                ("size:>100mb".to_string(), "computed", Some(1)),
+                ("size:<1mb".to_string(), "computed", Some(2)),
+            ],
+            "the two named bands: q_big over 100 MB; under 1 MB are q_small (1 024 B) **and** \
+             the clip — its 900 KB container is a size the vault measured, and the band counts \
+             it like any other row"
+        );
+        assert_eq!(
+            suggestions(&conn, "length:", Scope::Media),
+            [("length:>1m".to_string(), "computed", Some(1))],
+            "q_video runs 240 s; the under-10-s band answers **none** here — the two \
+             pictures hold no duration at all — and a zero row is the dead-end chip, so it goes"
+        );
+        assert!(
+            suggestions(&conn, "width:", Scope::Media).is_empty(),
+            "the widest thing this vault measured is 1 200 px: `width:>1920` answers \
+             none, and the honest list is empty, not a row wearing a 0"
+        );
+        assert_eq!(
+            suggestions(&conn, "has:", Scope::Media),
+            [("has:tags".to_string(), "value", Some(2))],
+            "two items carry tags; no item carries a thumb, so that row is dropped"
+        );
+    }
+
+    #[test]
+    fn every_number_on_the_candidate_list_is_the_number_enter_prints() {
+        // Invariant 27, run rather than promised: for every counted row of every box
+        // below, retype the box the way the click leaves it — base plus the row's own
+        // token — and count what Enter would answer. Same fixture, same connection,
+        // two code paths, one agreement per row.
+        let conn = query_fixture();
+        for box_text in [
+            "type:",
+            "size:",
+            "length:",
+            "has:",
+            "stored:",
+            "-type:",
+            "big_breasts type:",
+            "source:ehentai size:",
+            "female:big_breasts length:",
+        ] {
+            let rows = suggestions(&conn, box_text, Scope::Media);
+            let base = box_text.rsplit_once(' ').map_or("", |(b, _)| b);
+            for (token, _kind, count) in rows {
+                let Some(c) = count else { continue };
+                let full = if base.is_empty() {
+                    token.clone()
+                } else {
+                    format!("{base} {token}")
+                };
+                let plan = query::parse(&full, Scope::Media).unwrap().plan();
+                assert_eq!(
+                    count_matches(&conn, Scope::Media, &plan).unwrap(),
+                    c,
+                    "row `{token}` of box {box_text:?} promises {c}, Enter answers otherwise"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_band_counts_the_query_typed_and_not_the_library() {
+        // The base is the whole point of #110's numbers: the same box narrowed by a tag
+        // loses the row that tag leaves empty, and keeps only the band the narrowed
+        // query really answers.
+        let conn = query_fixture();
+        let open = suggestions(&conn, "size:", Scope::Media);
+        assert_eq!(
+            open.len(),
+            2,
+            "both bands answer something in the whole library"
+        );
+        let scoped = suggestions(&conn, "female:big_breasts size:", Scope::Media);
+        assert_eq!(
+            scoped,
+            [("size:>100mb".to_string(), "computed", Some(1))],
+            "under `female:big_breasts` only q_big answers, only the big band survives, \
+             and `size:<1mb` is gone — its scoped count is 0: {}",
+            count_matches(
+                &conn,
+                Scope::Media,
+                &query::parse("female:big_breasts size:<1mb", Scope::Media)
+                    .unwrap()
+                    .plan()
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn the_games_view_gets_no_bands_and_only_facts_it_can_answer() {
+        // Every row this card adds is a read over the vault. In the Games view the
+        // media facts (type, thumbs, size, length, width) answer nothing about a game
+        // directory — those lists are empty, not rows wearing zeros. What survives is
+        // the one fact the view does hold: where the entry lives. `q_game` is an f95
+        // link with no local copy, so `stored:link` wears a real 1 — the same honest
+        // rule as the Media view, applied to the facts this view actually has.
+        let conn = query_fixture();
+        for box_text in ["size:", "length:", "width:", "type:", "has:"] {
+            let rows = suggestions(&conn, box_text, Scope::Games);
+            assert!(
+                rows.is_empty(),
+                "{box_text} in the Games view answers none of the one game's facts: {rows:?}"
+            );
+        }
+        assert_eq!(
+            suggestions(&conn, "stored:", Scope::Games),
+            [("stored:link".to_string(), "value", Some(1))],
+            "the fact the Games view does hold, counted like any other row"
+        );
+    }
+
+    #[test]
+    fn minus_keeps_the_meta_tags_and_their_numbers_countable() {
+        // Typing `-` is how exclusions are written (#89); the bands and values must stay
+        // on offer with the minus, counted through the grammar's own contrary arm — the
+        // equality with Enter is pinned by the invariant-27 test above, this one pins
+        // the shape: the minus on every token, a number on every row.
+        let conn = query_fixture();
+        let rows = suggestions(&conn, "-type:", Scope::Media);
+        assert_eq!(
+            rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["-type:video", "-type:image", "-type:gif"],
+            "the minus survives into every completion"
+        );
+        assert!(
+            rows.iter().all(|r| matches!(r.2, Some(n) if n > 0)),
+            "every excluded row is countable through the contrary arm: {rows:?}"
         );
     }
 
