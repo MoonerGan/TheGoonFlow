@@ -749,6 +749,12 @@ textarea:focus {
   align-items: center;
 }
 
+/* Rows used to sit flush against each other: `.row` only has a horizontal gap, so
+   three recipes stacked into one block with no line between them. */
+.mod-row + .mod-row {
+  margin-top: 0.45rem;
+}
+
 .mod-kind {
   text-transform: uppercase;
   font-size: 0.7rem;

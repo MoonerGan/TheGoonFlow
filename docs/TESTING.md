@@ -5145,7 +5145,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
           | --- | --- |
           | honest guard, fixture attached | **fired** — exit `1`, one line printed, no process started (`instances after: 8024`, unchanged from before) (`m115-guard.log`) |
           | guard injected away (`if ($false)`) | the same invocation **walked past it** into the next refusal: `NOT MEASURED: GoonFlow already running (pid 8024) …`, exit `4` — so the guard, not luck, was what stopped demo 1 (`m115-inj.log`). Restored byte for byte, digest `e9a9848db4b2` identical before and after |
-          | guard not over-firing on a clean scratch copy | **not measured yet** — a clean scratch copy still needs a session with no GoonFlow instance running, or the copy hands off to the running one and the tap check refuses on its other guard. Queued with #114's two demos |
+          | guard not over-firing on a clean scratch copy | **measured 2026-12-30, passed** — a session with no GoonFlow instance up, a copy of the release exe in `%TEMP%\goon-115-tap` with no `flow.cfg` and no `goonflow-vault` beside it: `PANIC TAP OK (tap hides the window, second tap shows it again)`, exit `0`, and `hotkey : landed`. Its stderr is the part worth keeping: `panic tap: locking + hiding` then `panic tap: revealing 1 window(s)` — the lock path ran in full against a folder holding no vault, which is why the guard sits in front of it |
 
           **Gates.**
 
@@ -5208,8 +5208,8 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
 
           | not measured | why it stays open |
           | --- | --- |
-          | a full `SMOKE OK` on a clean session | the smoke run needs a session with no GoonFlow instance up so its copy becomes the primary; queued with #114's and #115's demos |
-          | a real `SMOKE OK` crediting the right process, side by side with a foreign instance | same reason — with an instance up, this run's copy cannot be a primary |
+          | a full `SMOKE OK` on a clean session | **measured 2026-12-30, passed** — `smoke-release.ps1` bare with nothing up: `companion port: 62616`, `handshake: {"app":"TheGoonFlow","companion":1,"locked":true,…}`, `SMOKE OK`, exit `0` |
+          | a real `SMOKE OK` crediting the right process, side by side with a foreign instance | **not measurable, and the row was wrong to ask** — with any instance up this run's copy hands off and exits, so there is no process of the run's to measure. What *was* measured instead, and is the point: with a scratch instance F up and the start-time refusal cut, the shipped code printed `NOT MEASURED: pid 8108 exited right after launching` and left **F alive** (exit `4`); the pre-#116 pid choice, same conditions, printed `SMOKE OK` exit `0` off **F's** listener (63055) and then **stopped F** (pid 12444). Two earlier attempts at that second half are **not measured** — one injection had a `-replace` parse bug, one left a stray brace, and neither printed a verdict |
 
 85. **Does the close-and-exit check stop only the processes it started?** (#114: *"a green
           reading may not be bought by closing a process the check never opened"*).
@@ -5259,9 +5259,68 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
 
           | not measured | why |
           | --- | --- |
-          | a foreign instance surviving the honest cleanup | needs a scratch copy that stays alive as a second instance; queued |
-          | the ownership filter injected away killing that instance — the proof the filter is load-bearing | same, and it cannot be simulated against a real person's instance |
-          | Q1's new `not measured` path, end to end | reaching it means disabling the start-time refusal, and the run then taps the **global** panic hotkey, which hides whichever GoonFlow window is focused — someone else's window included. That is what the guard prevents, and it happened once today before the rule was written down here |
-          | Q3's foreign-instance gate shown able to fail | same reason |
+          | a foreign instance surviving the honest cleanup | **measured 2026-12-30, passed** — a session with nothing up, so the demo could start its own scratch instance F (`%TEMP%\goon-114-own\f`, no `flow.cfg`, pid 2640) and then run the check with its start-time refusal cut. `cleanup: stopped 0 of 3 process(es) this script started` and `left alone (not started here): pid 2640 …`. F was alive afterwards and only the demo stopped it |
+          | the ownership filter injected away killing that instance — the proof the filter is load-bearing | **measured 2026-12-30, fired** — the same loop fed by image names instead of `$script:mine`, same conditions: **F was dead afterwards**. What was tried and is **not measured**: the first injection put the check copy in %TEMP% without the helper it dot-sources, so both halves exited `1` on `The term '…\panic-key-landing.ps1' is not recognized` and printed no verdict |
+          | Q1's new `not measured` path, end to end | **measured 2026-12-30, passed** — `NO titled window - Q1 not measured (the copy handed off to an instance already running, then exited)`, printed and the run carried on instead of crashing. The global-hotkey risk below is real, which is why this ran only against an instance the demo started itself, never against a person's |
+          | Q3's foreign-instance gate shown able to fail | **measured 2026-12-30, passed** — `Q3 verdict : not measured - an instance this script did not start is running, so 'exactly one process left' is not this run's question`, plus `Q3 not started here : pid 2640 … - counted, never stopped`. In the same conditions Q2 read `not measured - the keystroke never reached the app`, which is #113's rule doing its job |
+          | the honest run end to end, with nothing else up | **measured 2026-12-30, passed** — `close-exit checks: 3 passed, 0 failed, 0 not measured`, exit `0`, `cleanup: stopped 1 of 3 process(es) this script started` |
+
+86. **Does the MTool recipe hand the game to the tool, or just open the tool?** (#118:
+          *"a recipe that opens the tool and hands it nothing reads as success while starting
+          nothing"*).
+
+          **What shipped** (`apps\desktop\src-tauri\src\mods.rs`,
+          `apps\desktop\src\components\ItemEditor.svelte`, `apps\desktop\src\app.css`).
+
+          | change | what it does |
+          | --- | --- |
+          | `MtoolHandoff` + `write_pending_cli_launch` | writes the quoted game path + CRLF into `loaders\pendingCliLaunch.tmp`, then renames it onto `pendingCliLaunch.txt` — the order MTool's own bat uses, so the tool never reads a half-written path. The write runs **before** the spawn, and a failed write is an error rather than an empty tool |
+          | the NW.js branch of `recipe` | starts `MTool.exe <tool dir> --launch=<game exe>` — the same two arguments, in the same order, as the bat MTool generates for a game it knows |
+          | the clipboard path | kept only for a game with no resolvable launcher exe, and its note now says that instead of claiming the tool takes no command line at all |
+          | `is_nwjs_build`'s doc comment | #33's conclusion is recorded as **wrong**, with the evidence that corrected it, so the next reader does not re-derive it |
+          | `KIND_HINT.mtool` | said *"this game's exe passed to it (MTool's inject flow)"* while the code passed nothing. Now: *"starts MTool with this game; MTool does the injecting"* |
+          | `.mod-row + .mod-row { margin-top: 0.45rem }` | `.row` (`app.css:121`) carries only a horizontal `gap`, so stacked recipe rows sat flush against each other |
+
+          **Why the earlier fix was the regression, measured rather than argued.**
+
+          | measurement | value |
+          | --- | --- |
+          | the installed tool | `…\Documents\Software\MTool\Tool` — `nw.dll` **present**, `package.json` **present**, so `is_nwjs_build` is true and the shipped branch ran |
+          | the shipped branch, before this card | `args: Vec::new()`, `clipboard: Some(game_exe)` — the tool opened, the path went to the clipboard, and nothing was handed over |
+          | the tool's own generated launcher | `StartWithTool.bat`, **1 251 bytes**, written next to a game MTool has started: `@> "…\Tool\loaders\pendingCliLaunch.tmp" echo "%~dp0Game.exe"`, then `@move /y … pendingCliLaunch.txt`, then `@start "" "…\Tool\MTool.exe" "…\Tool" --launch="%~dp0Game.exe"` |
+          | why #33 could not see it | it inspected `package.json` and searched for `process.argv` / `App.argv`. The tool reads a **file**, not argv, so argv inspection could not find the flow |
+          | its game list | `Tool\gameLib` — **114** `.gljson` entries. Across the game folders those entries name, exactly two tool-named scripts exist: `StartWithTool.bat`, which the app's matcher finds, and `Remove Tool files from game.bat`, which it does not — correctly, since that one removes rather than launches |
+          | the tool's own record | `gameLib\00fa3110….launchdiag.json` — `stage: "connected"`, `launchSource: "ui"`, `dllPath: "loaders\mzHook.dll"`, `2026-12-25T06:10:46Z`. That game does start under this tool |
+
+          **Falsification — the new test must be able to fail.** (`inj118.js`, log
+          `m118-modstest.log`)
+
+          | injection | state |
+          | --- | --- |
+          | none (the shipped code) | **passed** — `cargo test -p goonflow-desktop --lib mods::`: **9 passed / 0 failed**, exit `0` |
+          | the shipped behaviour put back: no arguments, `handoff: None` | **fired** — `FAILED. 8 passed; 1 failed`, exit `101`, `assertion left == right failed` at `mods.rs:682` |
+          | the hand-off file written unquoted | **fired** — `FAILED. 8 passed; 1 failed`, exit `101`, at `mods.rs:709`. So the file's exact shape is pinned too, not just its existence |
+          | the file after both injections | digest `a34e67b96846` identical before and after; `.keep118a` / `.keep118b` deleted on restore, no `.keep*` left in the tree |
+
+          **Gates.**
+
+          | check | state |
+          | --- | --- |
+          | `cargo test -p goonflow-desktop --lib mods::` | **passed** ? 9 passed / 0 failed, exit `0` |
+          | `npx svelte-check --tsconfig ./tsconfig.json --output human` | **passed** ? 0 errors, 0 warnings, exit `0` |
+          | `cargo fmt --all -- --check` | **passed** ? exit `0`. It was **exit `1` at HEAD**, in `lib.rs` and `media_serve.rs`, both unmodified by this card; the drive-by is 382 lines of wrapping and no behaviour, committed on its own so the fix stays readable |
+          | `cargo clippy --workspace --all-targets -- -D warnings` | **failed, and not from this change** ? exit `101`, **5 errors in 4 files**: `companion.rs:58`, `video.rs:463`, `videothumb.rs:231`, `videothumb.rs:245`. `git status` shows all four **unmodified**, so HEAD is red on the gate `docs/DEVELOPMENT.md:2198-2199` asks for. Raised as a card rather than quietly folded in |
+          | `cargo test --workspace` (the workspace suite) | **passed** ? exit `0`, **460 passed / 0 failed / 16 ignored**, the same totals every earlier run reports. Logged to `%TEMP%\goon-dev\m118-suite.log` rather than a new 235 MB file in `tools\`, because that cost is what #117 is about. It took two tries to get a verdict at all: the first run was killed at the 10-minute command limit mid-compile and printed nothing, which is **not measured**, not a pass |
+          | PowerShell parse + working-copy LF of the check scripts | **not measured** ? no `.ps1` file is touched by this change |
+          | `node tools\char-audit.js` after this insert | **passed** — exit `0`, **162 file(s), CLEAN** (`m118-charaudit6.log`). It ran *after* the insert rather than before it, which is the rule #110 had to learn the hard way; the re-run after filling this row is clean too (`m118-charaudit7.log`) |
+
+          **Not measured, said out loud.**
+
+          | not measured | why |
+          | --- | --- |
+          | MTool starting a game end to end | that needs the recipe clicked in a live session against a real install. The file it is handed, the arguments, and the order of the write are measured; the tool **accepting** the hand-off is not |
+          | which channel the tool reads - the file, or `--launch=` | the bat passes both; nothing here instruments the tool, so only one of them may be load-bearing |
+          | a second launch while MTool is already running | untested. The tool may focus its own window and not re-read the file |
+          | that the Mods block now reads well, and the new note text | svelte-check proves it compiles, not that it reads |
 
 ## 4. House rules that prevent whole classes of damage

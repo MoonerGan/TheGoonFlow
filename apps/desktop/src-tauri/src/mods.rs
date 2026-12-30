@@ -6,8 +6,10 @@
 //! The app never injects, wraps or patches anything.
 //!
 //! Recipe kinds:
-//! - `mtool`: start the tool with the *game's* resolved exe as its argument
-//!   (MTool's "pass the game to inject" flow).
+//! - `mtool`: hand the game to the tool. A game that ships its own MTool launcher
+//!   is started through it; an NW.js MTool gets MTool's own hand-off
+//!   (`loaders\pendingCliLaunch.txt` + `--launch=`), which is what its generated
+//!   `StartWithTool.bat` does; any other build gets the game exe as an argument.
 //! - `cheat`: start Cheat Engine; attaching stays inside CE (its CLI is
 //!   unreliable, so we don't pretend otherwise).
 //! - `other`: start the tool with the stored args; `{game}` inside an arg is
@@ -23,6 +25,29 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// MTool's own command-line hand-off, read off the `StartWithTool.bat` that MTool
+/// generates for a game it knows (field report #33's claim that this build takes no
+/// command line at all was measured from `package.json` / `process.argv`, and is
+/// wrong — the bat is the tool's own proof of the flow):
+///
+/// ```bat
+/// @> "…\Tool\loaders\pendingCliLaunch.tmp" echo "%~dp0Game.exe"
+/// @move /y "…\loaders\pendingCliLaunch.tmp" "…\loaders\pendingCliLaunch.txt"
+/// @start "" "…\Tool\MTool.exe" "…\Tool" --launch="%~dp0Game.exe"
+/// ```
+///
+/// So the game path reaches the tool twice: once in a file it reads on start, and
+/// once as `--launch=`. The file is written as `.tmp` and moved, so the tool never
+/// reads a half-written path.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MtoolHandoff {
+    /// `<tool dir>\loaders` — created if the install has no `loaders` folder yet
+    pub loaders_dir: String,
+    /// the game exe, exactly as it goes in the file and in `--launch=`
+    pub game_exe: String,
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ModLaunch {
@@ -31,9 +56,13 @@ pub struct ModLaunch {
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub note: Option<String>,
-    /// text to place on the clipboard when the tool is started (NW.js MTool
-    /// has no CLI target — the game path has to reach it by drag-and-drop)
+    /// text to place on the clipboard when the tool is started. Only the fallback
+    /// uses it: an NW.js MTool with no resolvable game exe, where the path has to
+    /// reach the tool by drag-and-drop
     pub clipboard: Option<String>,
+    /// written just before the tool is spawned (MTool's `pendingCliLaunch.txt`);
+    /// nothing is written by the plan itself, which never touches the disk
+    pub handoff: Option<MtoolHandoff>,
     /// filled only after a successful spawn
     pub pid: Option<u32>,
 }
@@ -79,12 +108,16 @@ fn expand_game(args: Vec<String>, game_exe: Option<&str>) -> Vec<String> {
 
 /// True when a folder is an NW.js MToolClient install (MTool 0.6x).
 ///
-/// Field report #33: that build has no command-line target at all — its
 /// `package.json` is a NW.js app manifest and there is no `process.argv` /
-/// `App.argv` handling anywhere, so the game list is filled by drag-and-drop
-/// (`gameLib/*.gljson`). Passing the game exe as an argument can never work,
-/// and pretending it does would be a lie the user finds out about by the game
-/// not starting.
+/// `App.argv` handling in it, which is what field report #33 read — and #33 then
+/// concluded the build takes no game on the command line and removed the
+/// hand-off. That conclusion is wrong: the `StartWithTool.bat` MTool generates for
+/// a game it knows starts itself with `--launch="<game exe>"` after writing the
+/// same path into `loaders\pendingCliLaunch.txt`. The tool reads its own file, not
+/// argv, so argv inspection could not see the flow.
+///
+/// So this tells the two flows apart: an NW.js build gets MTool's own hand-off,
+/// anything older gets the game exe as a plain argument.
 pub fn is_nwjs_build(tool_dir: &Path) -> bool {
     tool_dir.join("nw.dll").exists()
 }
@@ -130,6 +163,7 @@ pub fn recipe(m: &ModRow, game: &LaunchPlan) -> ModLaunch {
         cwd: path.parent().map(|p| p.display().to_string()),
         note,
         clipboard: None,
+        handoff: None,
         pid: None,
     };
 
@@ -161,12 +195,13 @@ pub fn recipe(m: &ModRow, game: &LaunchPlan) -> ModLaunch {
     let stored = split_args(&m.args);
     match m.kind.as_str() {
         "mtool" => {
-            // #33, layered — never pretend the tool takes a target it cannot
-            // read, and never invent behaviour for it:
-            //   1. the game's own MTool launcher (repacks ship one) — starts
-            //      the game under MTool exactly the way the user does by hand;
-            //   2. NW.js MToolClient: no CLI target, so start the tool and put
-            //      the game path on the clipboard for the drop box;
+            // layered — never invent behaviour for the tool:
+            //   1. the game's own MTool launcher (MTool writes one next to a
+            //      game it has started) — exactly the flow the user uses by
+            //      hand, so it cannot drift from what the tool expects;
+            //   2. NW.js MToolClient with no such launcher: MTool's own
+            //      hand-off, `loaders\pendingCliLaunch.txt` + `--launch=`,
+            //      which is what its generated bat does;
             //   3. anything else: pass the game exe as an argument (the old
             //      native MTool flow).
             let game_dir = game.cwd.clone().map(PathBuf::from).or_else(|| {
@@ -190,31 +225,52 @@ pub fn recipe(m: &ModRow, game: &LaunchPlan) -> ModLaunch {
                                 .into(),
                         ),
                         clipboard: None,
+                        handoff: None,
                         pid: None,
                     };
                 }
             }
             let tool_dir = path.parent().unwrap_or(Path::new("."));
             if is_nwjs_build(tool_dir) {
-                let note = match &game_exe {
-                    Some(_) => {
-                        "this MTool build (NW.js) takes no game on the command line — \
-                                the tool is opening and the game's path is on your clipboard: \
-                                drag it into MTool's window"
-                    }
-                    None => {
-                        "this MTool build (NW.js) takes no game on the command line, and the \
-                            game has no resolvable launcher exe to hand over — open the game \
-                            folder and drag its exe into MTool"
-                    }
-                };
+                // The tool's own bat proves this build does take a target: the
+                // game path in `loaders\pendingCliLaunch.txt` plus `--launch=`.
+                // Field report #33 said otherwise and removed the hand-off, which
+                // is why the recipe stopped starting the game.
+                if let Some(g) = &game_exe {
+                    return ModLaunch {
+                        ok: true,
+                        exe: Some(m.path.clone()),
+                        // the same two arguments, in the same order, as the bat:
+                        // the tool folder, then --launch="<game exe>"
+                        args: vec![tool_dir.display().to_string(), format!("--launch={g}")],
+                        cwd: Some(tool_dir.display().to_string()),
+                        note: Some(
+                            "starting MTool with this game handed over the way MTool's own \
+                             StartWithTool.bat does (pendingCliLaunch.txt + --launch). If MTool \
+                             opens without the game, drag the exe into it once: MTool then writes \
+                             that launcher, and the recipe uses it directly from then on"
+                                .into(),
+                        ),
+                        clipboard: None,
+                        handoff: Some(MtoolHandoff {
+                            loaders_dir: tool_dir.join("loaders").display().to_string(),
+                            game_exe: g.clone(),
+                        }),
+                        pid: None,
+                    };
+                }
                 return ModLaunch {
                     ok: true,
                     exe: Some(m.path.clone()),
                     args: Vec::new(),
                     cwd: Some(tool_dir.display().to_string()),
-                    note: Some(note.into()),
-                    clipboard: game_exe,
+                    note: Some(
+                        "this game has no resolvable launcher exe, so there is nothing to hand to \
+                         MTool — open the game folder and drag its exe into MTool"
+                            .into(),
+                    ),
+                    clipboard: None,
+                    handoff: None,
                     pid: None,
                 };
             }
@@ -238,6 +294,19 @@ pub fn recipe(m: &ModRow, game: &LaunchPlan) -> ModLaunch {
             None,
         ),
     }
+}
+
+/// Writes the file MTool reads for a command-line launch, the way its own bat
+/// does: the quoted path into `pendingCliLaunch.tmp`, then a move onto
+/// `pendingCliLaunch.txt` so the tool never reads a half-written path.
+///
+/// The line ends CRLF and the path keeps its quotes — `echo "%~dp0Game.exe"` is
+/// what MTool writes for itself, and that is the shape it parses.
+fn write_pending_cli_launch(loaders_dir: &Path, game_exe: &str) -> io::Result<()> {
+    fs::create_dir_all(loaders_dir)?;
+    let tmp = loaders_dir.join("pendingCliLaunch.tmp");
+    fs::write(&tmp, format!("\"{game_exe}\"\r\n"))?;
+    fs::rename(&tmp, loaders_dir.join("pendingCliLaunch.txt"))
 }
 
 /// Puts `text` on the Windows clipboard. clip.exe reads the console codepage,
@@ -271,6 +340,13 @@ pub fn launch(l: &ModLaunch) -> Result<ModLaunch, String> {
         return Err(l.note.clone().unwrap_or_else(|| "nothing to launch".into()));
     }
     let exe = l.exe.as_ref().ok_or("nothing to launch")?;
+    if let Some(h) = &l.handoff {
+        // Before the spawn: the tool reads this file when it starts, so a launch
+        // that could not write it would start MTool with no target and read as a
+        // success. Better to say so than to open an empty tool.
+        write_pending_cli_launch(Path::new(&h.loaders_dir), &h.game_exe)
+            .map_err(|e| format!("could not hand the game to MTool: {e}"))?;
+    }
     let mut cmd = std::process::Command::new(exe);
     cmd.args(&l.args);
     if let Some(cwd) = &l.cwd {
@@ -568,12 +644,14 @@ mod tests {
         std::fs::remove_dir_all(&b).unwrap();
     }
 
-    /// Field report #33: the shipped MTool 0.6x is an NW.js app that accepts no
-    /// game on the command line. The recipe must stop lying about it: prefer the
-    /// game's own MTool launcher, otherwise open the tool and hand the path over
-    /// through the clipboard.
+    /// MTool 0.6x is an NW.js app — but "it takes no game on the command line"
+    /// (the conclusion of field report #33) is wrong. The `StartWithTool.bat` that
+    /// MTool generates for its own games hands the game over twice: the quoted
+    /// path in `loaders\pendingCliLaunch.txt`, and `--launch=` on the command
+    /// line. The recipe does the same, and only falls back to drag-and-drop when
+    /// there is no game exe to name.
     #[test]
-    fn nwjs_mtool_recipe_never_fakes_a_target() {
+    fn nwjs_mtool_recipe_hands_the_game_over_the_way_mtool_does() {
         let b = crate::Scratch::named("goon-mods-nwjs");
         let _ = std::fs::remove_dir_all(&b);
         let tool_dir = b.join("Tool");
@@ -598,7 +676,8 @@ mod tests {
         assert!(r.args.is_empty());
         assert!(r.note.unwrap().contains("game's own MTool launcher"));
 
-        // 2. no game-side launcher → tool opens, path goes to the clipboard
+        // 2. no game-side launcher → MTool's own CLI hand-off, same two arguments
+        //    in the same order as its bat: the tool folder, then --launch=<exe>
         std::fs::remove_file(game_dir.join("StartWithTool.bat")).unwrap();
         let r = recipe(
             &row("mtool", &tool, ""),
@@ -606,9 +685,47 @@ mod tests {
         );
         assert!(r.ok);
         assert_eq!(r.exe.as_deref(), Some(tool.to_str().unwrap()));
-        assert!(r.args.is_empty(), "the NW.js build gets no arguments");
-        assert_eq!(r.clipboard.as_deref(), game_exe.to_str());
-        assert!(r.note.unwrap().contains("clipboard"));
+        assert_eq!(
+            r.args,
+            vec![
+                tool_dir.display().to_string(),
+                format!("--launch={}", game_exe.display())
+            ]
+        );
+        let h = r
+            .handoff
+            .expect("the game is handed over, not just mentioned");
+        assert_eq!(
+            h.loaders_dir,
+            tool_dir.join("loaders").display().to_string()
+        );
+        assert_eq!(h.game_exe, game_exe.to_str().unwrap());
+        assert_eq!(
+            r.clipboard, None,
+            "no clipboard detour when the tool can be told directly"
+        );
+
+        // 3. the file MTool reads: quoted path, CRLF, and no half-written .tmp
+        write_pending_cli_launch(&tool_dir.join("loaders"), &game_exe.display().to_string())
+            .expect("the hand-off file is written");
+        assert_eq!(
+            std::fs::read_to_string(tool_dir.join("loaders").join("pendingCliLaunch.txt")).unwrap(),
+            format!("\"{}\"\r\n", game_exe.display())
+        );
+        assert!(
+            !tool_dir
+                .join("loaders")
+                .join("pendingCliLaunch.tmp")
+                .exists(),
+            "the .tmp is moved, not left behind"
+        );
+
+        // 4. nothing to name → the tool opens and says why the game cannot follow
+        let r = recipe(&row("mtool", &tool, ""), &plan(false, None));
+        assert!(r.ok);
+        assert!(r.args.is_empty());
+        assert!(r.handoff.is_none());
+        assert!(r.note.unwrap().contains("no resolvable launcher"));
 
         // `_LAA_BAK` backups are not launchers
         std::fs::write(game_dir.join("MTool_Game.exe_LAA_BAK"), b"MZ").unwrap();

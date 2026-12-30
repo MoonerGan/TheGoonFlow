@@ -542,7 +542,7 @@
   }
 
   const KIND_HINT: Record<string, string> = {
-    mtool: "starts the tool with this game's exe passed to it (MTool's inject flow)",
+    mtool: "starts MTool with this game; MTool does the injecting",
     cheat: "starts the tool; attach to the game inside it (Cheat Engine)",
     other: "starts the tool with the arguments below ({game} = the game's exe)",
     dll: "deployed into the game folder on Apply — originals kept as .flowbak, one-click Revert",
