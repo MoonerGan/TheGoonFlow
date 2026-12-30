@@ -17,6 +17,13 @@
 // folder, or whether anything is still using it. Nothing here is deleted — deleting
 // someone else's scratch is the exact damage #83 is about.
 //
+// Age is the entry's **write** time, not its last access. Access time is refreshed by
+// simply looking: `fs.readdirSync` on a leftover folder moves that folder's own atime
+// (measured on this box, 2026-12-30: `05:16:02` -> `05:27:23` from one listing), and a
+// directory walk touches everything under it — including this tool's own walk. Dated by
+// access time, every entry reads as fresh however old it is: 3 101 entries whose write
+// time was more than a week old, the oldest 52.2 d, printed as "older than 7 d: 0".
+//
 // Exit code: 0 measured, 1 counting failed, 4 refused (no temp folder to read).
 
 const fs = require("node:fs");
@@ -105,6 +112,8 @@ let bytes = 0;
 let files = 0;
 let unreadable = 0;
 let oldestDays = 0;
+let freshestTouchedDays = 0;
+let touched1d = 0;
 let stale1d = 0;
 let stale7d = 0;
 
@@ -123,8 +132,15 @@ for (const name of names) {
   unreadable += size.unreadable;
   files += size.files;
   bytes += size.bytes;
-  const ageDays = (now - Math.max(st.mtimeMs, st.atimeMs, st.ctimeMs)) / 86400000;
+  // Write time, not access time. `walk` above has just read every folder in scope, which
+  // moves each of their access times, so an access-dated entry cannot be old: the same
+  // folder tree read 3 101 entries over a week old by write time and reported all of them
+  // as fresh. `ctimeMs` is the creation time on Windows, so it cannot carry age either.
+  const ageDays = (now - st.mtimeMs) / 86400000;
+  const touchedDays = (now - Math.max(st.mtimeMs, st.atimeMs, st.ctimeMs)) / 86400000;
   if (ageDays > oldestDays) oldestDays = ageDays;
+  if (entries === 1 || touchedDays < freshestTouchedDays) freshestTouchedDays = touchedDays;
+  if (touchedDays <= 1) touched1d += 1;
   if (ageDays > 1) stale1d += 1;
   if (ageDays > 7) stale7d += 1;
   const f = family(name);
@@ -150,6 +166,8 @@ if (asJson) {
         files,
         unreadable,
         oldestDays: Number(oldestDays.toFixed(1)),
+        freshestTouchedDays: Number(freshestTouchedDays.toFixed(1)),
+        touchedWithin1d: touched1d,
         olderThan1d: stale1d,
         olderThan7d: stale7d,
         families: Object.fromEntries(sorted.map(([k, v]) => [k, v])),
@@ -164,14 +182,19 @@ if (asJson) {
 console.log(`temp folder: ${root}  prefix: ${prefix}*`);
 console.log(
   `entries: ${entries}  files: ${files}  bytes: ${bytes} (${mib(bytes)} MiB)  ` +
-    `unreadable: ${unreadable}  oldest: ${oldestDays.toFixed(1)} d  ` +
+    `unreadable: ${unreadable}  oldest by write time: ${oldestDays.toFixed(1)} d  ` +
     `older than 1 d: ${stale1d}  older than 7 d: ${stale7d}`,
+);
+console.log(
+  `freshest access time among them: ${freshestTouchedDays.toFixed(1)} d  ` +
+    `(${touched1d} of ${entries} touched within 1 d — access time moves when anything lists ` +
+    `the folder, including this walk, so it is not used to age an entry)`,
 );
 console.log(`families (top ${Math.min(top, sorted.length)} of ${sorted.length}, by bytes):`);
 for (const [name, v] of sorted.slice(0, top)) {
   console.log(
     `  ${name.padEnd(34)} ${String(v.entries).padStart(6)} entr ${mib(v.bytes).padStart(9)} MiB  ` +
-      `oldest ${v.oldestDays.toFixed(1)} d`,
+      `oldest write ${v.oldestDays.toFixed(1)} d`,
   );
 }
 if (unreadable) {
