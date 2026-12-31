@@ -716,7 +716,7 @@ tools/
    on re-import; re-imports key off `source_exists(site, url)`.
 8. **Jobs, not modal blocking**: anything that can outlive a click (bookmark /
    game / image import, update check) runs as a job (`jobs.rs`) — the command
-   grabs a `JobHandle` via `Jobs::start(kind, label)` (refuses a second job of
+   grabs a `JobHandle` via `Jobs::start(kind)` (refuses a second job of
    the same kind), the work loop calls `set_progress(done, total, current)` and
    checks `job.cancelled()` **per item**, and the command calls `job.finish()`.
    Long loops take the vault `Mutex` **per item, never for the whole batch**, so
@@ -1924,6 +1924,7 @@ Set-Location apps\desktop
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\query-suggest-check.js  # query box completion arithmetic
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\slide-pace-check.js     # #123: the slide pace is a value the field writes, read inside the timer's own effect, and the bar's keymap yields to a focused field
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\command-readers.js      # #119: every command the page calls exists, and every command that exists has a reader
+& "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\job-kind-check.js       # #60: every job kind the crate starts has its own strip label, and an unknown kind prints its own name
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\extension-check.js      # the two clip trees are still one program (#70)
 & "$env:ProgramFiles\nodejs\npm.cmd" run build                        # vite: types + bundle
 & "$env:ProgramFiles\nodejs\npm.cmd" exec --yes svelte-check -- --threshold warning
@@ -1935,6 +1936,12 @@ Set-Location apps\desktop
   a byte count — belongs in a pure module with a check like this one: the reported
   `NaN%` came from `mediaEl` written without its `()`, i.e. dividing by a function
   reference (`undefined`).
+- `tools\job-kind-check.js` (#60) owns the activity strip's job words: every kind the crate starts
+  has a row in `JOB_LABELS`, no row names a job nothing starts, and an unknown kind prints **its
+  own name** rather than another job's label. It reads the shipped `activity.svelte.ts` instead of
+  importing it — that module holds module-level `$state` and imports `@tauri-apps/api/core`, so
+  node cannot load it — cuts the pure helpers out, strips their type annotations and calls them,
+  so the table under test is the one that ships.
 - `tools\extension-check.js` (#70) owns the two clip extension trees: every shared file is
   byte-identical or differs only by a delta the tool names, both sides must call the same
   context-menu ids, route names, `fetch` call sites and host grants, and every route and cookie
@@ -2093,10 +2100,12 @@ Set-Location apps\desktop
   parent's counts (#49: batch re-enrich showed `0/1` forever because
   `ingest::reenrich_item` set progress per *source*). The job's owner is the only
   caller of `set_progress`; anything working *inside* the current item takes
-  `job.child()`, which writes `sub_done`/`sub_total`/`sub_current` instead and
-  shares the cancel flag. The owner's next `set_progress` clears the nested detail
-  (it belonged to the previous item), and a nested `set_note` is ignored so a
-  worker cannot rewrite the job's summary line.
+  `job.child()`, which shares the cancel flag and writes **nothing else**. What it
+  used to publish — `sub_done`/`sub_total`/`sub_current` — is out of the wire (#60:
+  no reader drew it), so a nested `set_progress` and a nested `set_note` are both
+  ignored rather than moved somewhere else. The strip has two lines per row,
+  `current` (the item the run is on) and `note` (the sentence about it), and both
+  belong to the owner; they are what carries what those three fields said twice.
 - **Thumbnails**: always through `goon_core::media::put_thumbnail` (hash,
   dedup, size cap in one place).
 - **Probe the site, then write the parser.** Every ingest bug so far came from

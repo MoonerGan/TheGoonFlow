@@ -967,7 +967,7 @@ pub async fn run_work(
 }
 
 /// The command behind *Store selected*. The examination comes first and is **a job**:
-/// `core.jobs.start("store", …)` happens before the first hold, so the strip carries the
+/// `core.jobs.start("store")` happens before the first hold, so the strip carries the
 /// pass with real done/total and a working Stop, and one row is carried into the fetch
 /// phase. The measured reason: the pass over 100 000 ids costs tens of seconds in **both**
 /// profiles (TESTING item 54), and a window that long with no strip row and no Stop is a
@@ -985,7 +985,7 @@ pub async fn store_selected(core: &Core, ids: Vec<String>) -> Result<BulkStoreRe
     // views' labels read (`examining the selection first` -> the button says `Examining…`).
     let job = core
         .jobs
-        .start("store", &format!("{} selected", ids.len()))
+        .start("store")
         .ok_or("a bulk store is already running — see the activity strip")?;
     job.set_note(PHASE_EXAMINING);
     let mut exam = Examination::new(core, &ids, &job);
@@ -1689,7 +1689,7 @@ mod tests {
     async fn refetch(core: &Core, id: &str) -> ingest::EnrichReport {
         let job = core
             .jobs
-            .start("enrich", "re-fetch one item")
+            .start("enrich")
             .expect("no other enrich job is running in this scratch core");
         let report = ingest::reenrich_item(core, id, &job)
             .await
@@ -1991,10 +1991,7 @@ mod tests {
     /// tests that compare *answers*; the tests below drive it hold by hold so they can
     /// stop it in the middle.
     fn drive_to_end(core: &Core, ids: &[String]) -> Selection {
-        let job = core
-            .jobs
-            .start("store", "examination")
-            .expect("the store lane is free");
+        let job = core.jobs.start("store").expect("the store lane is free");
         let mut exam = Examination::new(core, ids, &job);
         loop {
             match exam.next_hold() {
@@ -2024,10 +2021,7 @@ mod tests {
     fn a_vault_that_closes_between_holds_reports_the_selection_as_not_examined() {
         let (core, tmp) = crate::scratch_core("bulk-midlock", true);
         let ids = mid_pass_set(&core, "bmid", 5);
-        let job = core
-            .jobs
-            .start("store", "500 selected")
-            .expect("the store lane is free");
+        let job = core.jobs.start("store").expect("the store lane is free");
         let mut exam = Examination::new(&core, &ids, &job);
         assert!(matches!(exam.next_hold(), Some(Ok(()))));
         assert!(matches!(exam.next_hold(), Some(Ok(()))));
@@ -2116,10 +2110,7 @@ mod tests {
     fn a_stop_during_the_examination_names_the_rows_it_had_examined() {
         let (core, tmp) = crate::scratch_core("bulk-midstop", true);
         let ids = mid_pass_set(&core, "bmsp", 5);
-        let job = core
-            .jobs
-            .start("store", "500 selected")
-            .expect("the store lane is free");
+        let job = core.jobs.start("store").expect("the store lane is free");
         let mut exam = Examination::new(&core, &ids, &job);
         assert!(matches!(exam.next_hold(), Some(Ok(()))));
         assert!(matches!(exam.next_hold(), Some(Ok(()))));
@@ -2187,7 +2178,7 @@ mod tests {
                         .find(|j| j.kind == "store" && !j.finished);
                     if let Some(j) = row {
                         if j.done > 0 {
-                            seen = Some((j.done, j.total, j.label, j.note));
+                            seen = Some((j.done, j.total, j.note));
                             break;
                         }
                     }
@@ -2198,8 +2189,10 @@ mod tests {
             })
         };
         let report = store_selected(&core, ids.clone()).await.unwrap();
-        let (done, total, label, note) = closer.await.unwrap();
+        let (done, total, note) = closer.await.unwrap();
 
+        // #60 took the row's `label` ("20 selected") out of the wire — nothing drew it.
+        // The count a person reads is the denominator printed here, `store {done}/{total}`.
         assert_eq!(
             total,
             ids.len(),
@@ -2209,7 +2202,6 @@ mod tests {
             done > 0 && done < ids.len(),
             "caught mid-pass: {done}/{total}"
         );
-        assert_eq!(label, format!("{} selected", ids.len()), "{label}");
         assert_eq!(note, PHASE_EXAMINING, "{note}");
 
         assert!(report.stopped, "{:?}", report.summary);
@@ -2309,8 +2301,10 @@ mod tests {
         // with nothing examined yet. This is the whole point of starting the job first.
         assert!(!row.finished, "the run is on the strip, unfinished");
         assert_eq!(row.done, 0, "and it has not examined a single row yet");
+        // #60: the row used to carry `label` = "600 selected" beside these numbers, and
+        // nothing drew it. The denominator is the carrier of that count: the strip
+        // prints `store 0/600`, so the selection's size is still on screen.
         assert_eq!(row.total, want, "{:?}", row.total);
-        assert_eq!(row.label, format!("{want} selected"), "{row:?}");
         assert_eq!(row.note, PHASE_EXAMINING, "{row:?}");
         assert_eq!(row.current, "", "{row:?}");
         // Let the pass through, and wait for the holder to finish so the mutex is genuinely
@@ -3255,10 +3249,7 @@ mod tests {
         // **hold**, never on the pass total: a ceiling on the total would be a ceiling on
         // how many rows the action may cover, which is exactly the paging bug rulings C
         // closed. The pass total is stated in TESTING item 54 instead.
-        let job = core
-            .jobs
-            .start("store", &format!("{N} selected"))
-            .expect("the store lane is free");
+        let job = core.jobs.start("store").expect("the store lane is free");
         let mut exam = Examination::new(&core, &ids, &job);
         let chunked_at = std::time::Instant::now();
         let mut worst_hold_ms = 0u128;
@@ -3751,7 +3742,7 @@ mod tests {
 
         let job = core
             .jobs
-            .start("bookmarks", "bookmarks.html")
+            .start("bookmarks")
             .expect("no other bookmark job is running in this scratch core");
         let report =
             crate::bookmarks::import_bookmarks(&core, bm_file.display().to_string(), true, &job)
@@ -4473,7 +4464,7 @@ mod tests {
         point_at_api(&core);
         let job = core
             .jobs
-            .start("store", "stopped before the api")
+            .start("store")
             .expect("one job at a time in this scratch core");
         job.cancel();
         let (stored, v_stored, p_stored, dedup, refusals, notes, stopped, reached) =

@@ -431,7 +431,7 @@ async fn clip(
     }
 
     // Same observability as UI-initiated work: the strip shows browser clips.
-    let job = match shared.core.jobs.start("clip", &url) {
+    let job = match shared.core.jobs.start("clip") {
         Some(j) => j,
         None => {
             return (

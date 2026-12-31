@@ -2246,9 +2246,11 @@ pub struct ClipReport {
     pub stored_image: bool,
     pub thumb: bool,
     pub tags: usize,
-    /// #46: images the source page offered beyond the cover we stored. Reported,
-    /// never dropped, so "20 images on the page, 1 cover stored" is visible.
-    pub images_found: usize,
+    /// How many pictures the page offered beyond the cover we stored is a fact the
+    /// screen gets from `note`: the f95 and e-hentai fetchers write "N attachment
+    /// image(s) on the page" / "N page(s) listed under Sources" into the sentence, and
+    /// the clip's answer prints that sentence as its detail line (`announceClip`). A
+    /// separate count field was the same fact twice, and nothing read it (#60).
     pub note: Option<String>,
 }
 
@@ -2281,7 +2283,6 @@ pub async fn clip(state: &Core, url: String) -> Result<ClipReport, String> {
             stored_image: false,
             thumb: false,
             tags: 0,
-            images_found: 0,
             note: Some("already in the flow".into()),
         });
     }
@@ -2407,7 +2408,6 @@ pub async fn clip(state: &Core, url: String) -> Result<ClipReport, String> {
         stored_image,
         thumb,
         tags,
-        images_found: meta.images.len(),
         note: meta.note,
     })
 }
@@ -3855,6 +3855,13 @@ mod tests {
         let note = m.note.clone().unwrap();
         assert!(note.contains("image/avif"), "{note}");
         assert!(note.contains("15 attachment image(s)"), "{note}");
+        // #60: this sentence is the **only** carrier of that count now — `ClipReport`
+        // has no `images_found` field — so the number is read back out of the words.
+        assert_eq!(
+            named_picture_count(&note),
+            Some(15),
+            "the count must be readable out of the sentence: {note}"
+        );
         assert!(
             note.contains("listed under Sources"),
             "#53: the other attachments must be named as storable candidates, not as dead \
@@ -3888,6 +3895,78 @@ mod tests {
         assert!(
             m3.store_bytes.is_none() && m3.thumb_bytes.is_none(),
             "nothing may be stored from a rejected candidate"
+        );
+    }
+
+    /// The count in a report sentence that reads "N attachment image(s) …" or
+    /// "N page(s) …" — which is where a picture count lives now that `ClipReport` sends
+    /// no number of its own (#60). `None` when no such sentence is there: a missing
+    /// count answers as a failure, never as zero.
+    fn named_picture_count(note: &str) -> Option<usize> {
+        for phrase in ["attachment image(s)", "page(s)"] {
+            let Some(i) = note.find(phrase) else {
+                continue;
+            };
+            let head = note[..i].trim_end();
+            let end = head.len();
+            let mut start = end;
+            while start > 0 && head.as_bytes()[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            if start < end {
+                if let Ok(n) = head[start..end].parse::<usize>() {
+                    return Some(n);
+                }
+            }
+        }
+        None
+    }
+
+    /// #60's wire half, stated as the row itself: the clip report still sends the
+    /// sentence that names the page's pictures, and it sends no second copy of that
+    /// fact as a number. `api.ts` never declared the old `imagesFound` field, so this
+    /// key list is the whole proof that deleting it took nothing a screen could read.
+    #[test]
+    fn the_clip_row_sends_the_sentence_and_not_a_second_count() {
+        let report = ClipReport {
+            item_id: "c-example-1".into(),
+            title: "some item".into(),
+            site: "f95".into(),
+            created: true,
+            stored_image: true,
+            thumb: true,
+            tags: 0,
+            note: Some(
+                "cover stored from post #1 as image/avif; 15 attachment image(s) on the page"
+                    .into(),
+            ),
+        };
+        let row = serde_json::to_value(&report).expect("a clip report serialises");
+        let mut keys: Vec<&str> = row
+            .as_object()
+            .expect("a clip report is an object")
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "created",
+                "itemId",
+                "note",
+                "site",
+                "storedImage",
+                "tags",
+                "thumb",
+                "title",
+            ],
+            "every key the clip row sends"
+        );
+        assert_eq!(
+            named_picture_count(row["note"].as_str().unwrap_or_default()),
+            Some(15),
+            "the count the deleted field carried is in the sentence this row still sends"
         );
     }
 
@@ -4310,19 +4389,23 @@ mod tests {
             .await
             .expect("clip an f95 thread with a cookie");
         println!(
-            "clip     = created {} stored_image {} thumb {} tags {} images_found {}",
-            report.created, report.stored_image, report.thumb, report.tags, report.images_found
+            "clip     = created {} stored_image {} thumb {} tags {}",
+            report.created, report.stored_image, report.thumb, report.tags
         );
-        println!("clip     = note {:?}", report.note);
+        let clip_note = report.note.clone().unwrap_or_default();
+        println!("clip     = note {clip_note:?}");
         assert!(report.created, "the thread must become an item");
         assert!(report.stored_image, "the cover must be stored in the vault");
         assert!(
             report.thumb,
             "the cover must decode into a thumbnail (#52 with live bytes)"
         );
+        // The page's attachments must still be reported, not dropped. #60 took the
+        // `images_found` number out of `ClipReport`, so this reads the count where the
+        // user reads it — inside the sentence the row carries.
         assert!(
-            report.images_found >= 10,
-            "the page's attachments must be reported, not dropped"
+            named_picture_count(&clip_note).is_some_and(|n| n >= 10),
+            "the clip's note must name the page's attachments, in words: {clip_note}"
         );
 
         {
@@ -4490,8 +4573,8 @@ mod tests {
             .await
             .expect("clip an f95 thread without a cookie");
         println!(
-            "guest    = created {} stored_image {} thumb {} images_found {} note {:?}",
-            guest.created, guest.stored_image, guest.thumb, guest.images_found, guest.note
+            "guest    = created {} stored_image {} thumb {} note {:?}",
+            guest.created, guest.stored_image, guest.thumb, guest.note
         );
         assert!(guest.created, "the link must survive the login wall");
         assert!(!guest.stored_image, "a guest page has no art to store");
@@ -4570,14 +4653,11 @@ mod tests {
             .await
             .expect("clip an e-hentai gallery");
         println!(
-            "gallery  = created {} stored_image {} thumb {} tags {} images_found {}",
-            gallery.created,
-            gallery.stored_image,
-            gallery.thumb,
-            gallery.tags,
-            gallery.images_found
+            "gallery  = created {} stored_image {} thumb {} tags {}",
+            gallery.created, gallery.stored_image, gallery.thumb, gallery.tags
         );
-        println!("gallery  = note {:?}", gallery.note);
+        let gallery_note = gallery.note.clone().unwrap_or_default();
+        println!("gallery  = note {gallery_note:?}");
         assert!(gallery.created, "the gallery must become an item");
         assert!(
             gallery.stored_image,
@@ -4588,9 +4668,12 @@ mod tests {
             gallery.tags > 0,
             "the tags are on the gallery page: {gallery:?}"
         );
+        // Every page of the gallery is a candidate, none of them fetched. The count is
+        // in the sentence, which is the half that reaches a person; #60 deleted the
+        // duplicate `images_found` number rather than adding a second carrier.
         assert!(
-            gallery.images_found >= 20,
-            "every page of the gallery is a candidate, none of them fetched"
+            named_picture_count(&gallery_note).is_some_and(|n| n >= 20),
+            "the gallery note must name its page count, in words: {gallery_note}"
         );
 
         // 2. store one of those page links. It is a *page*, so the store path has
@@ -4632,8 +4715,8 @@ mod tests {
             .await
             .expect("a slideshow link must resolve through its gallery, not 404");
         println!(
-            "slideshow= created {} stored_image {} thumb {} tags {} images_found {}",
-            slide.created, slide.stored_image, slide.thumb, slide.tags, slide.images_found
+            "slideshow= created {} stored_image {} thumb {} tags {}",
+            slide.created, slide.stored_image, slide.thumb, slide.tags
         );
         println!("slideshow= note {:?}", slide.note);
         assert!(slide.created, "the same page as a link is still an item");

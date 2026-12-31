@@ -1482,10 +1482,7 @@ mod tests {
     /// The door, one file, one finished job: one job per kind runs at a time, so a
     /// second run of the same door has to wait for the first to finish.
     fn import_one(core: &Core, path: &Path) -> GameImportReport {
-        let job = core
-            .jobs
-            .start("games", &path.display().to_string())
-            .unwrap();
+        let job = core.jobs.start("games").unwrap();
         let r = import_game_archive(core, path.to_string_lossy().to_string(), &job).unwrap();
         job.finish("done");
         r

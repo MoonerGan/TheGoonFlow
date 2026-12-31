@@ -24,6 +24,7 @@ node tools\scratch-census.js                                          # #83: wha
 node tools\codec-id.js <file>                                         # #74: the codec a container declares, read from its own header, never from the extension. Read-only; exit 0 answered / 1 unreadable / 4 no file named
 node tools\query-suggest-check.js                                    # #95: the query box's completion arithmetic — what a candidate replaces in the box, the field word that must not take a space, when a token is a word at all (a comparison is not), and the arrow keys that wrap. No vault, no window; quote the count it printed ("23 arithmetic cases OK")
 node tools\command-readers.js                                          # #119: the wire and its readers — every command the UI `invoke()`s must be registered, and every registered command must have a caller in `apps\desktop\src` or in a `tools\*.js` probe. No vault, no window. Exit 0 nothing broken / 1 a command the page calls does not exist / 2 a command cannot be listed. Quote the counts ("95 commands, 0 broken") and the two it names but forgives (`close_window` is probe-only; `preview_mod` has no caller)
+node tools\job-kind-check.js                                           # #60: the activity strip's job names, run for real — every kind the backend starts has its own `JOB_LABELS` row, no row names a job nothing starts, and an unknown kind prints its own name. No vault, no window. Quote the count ("51 assertions OK"); `--self-check` doctores five copies of the shipped file under `%TEMP%` and every one of the five must answer exit 1 — a check that cannot fail is not a pass
 node tools\slide-pace-check.js                                         # #123: the slide-show pace, read off the project's own compiler — the timer's delay must be a state read inside the effect that starts the timer (so a pace changed mid-run takes effect), no literal 4000 may come back, and the viewer's bar must stand down while a field is focused. Plus the bounds run for real: `0` and `301` refused, not clamped. No vault, no window. Quote the count ("47 assertions OK"); three look-alike fixtures must stay red, so a check that stopped being able to fail shows up here
 node tools\extension-check.js                                          # #70: the two clip extension trees must still be one program - byte-identical files, or a difference the tool names; the same context-menu ids, route names, fetch call sites and host grants on both sides, and every route and cookie host also present in companion.rs. Quote both counts ("50 parity case(s), 5 documented delta(s), 0 failure(s)"). --self-check doctores copies of both trees under %TEMP% and prints "8/8 guard cases OK"; same rule as probe-guard-check - a parity check that never fired is not a pass
 ```
@@ -147,6 +148,7 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\svelte-muted-check.js` | #108, no vault and no window: it compiles **the shipped `Viewer.svelte`** with the project's own compiler and reads the emit — the mute must be written as a **property** (`video.muted = …`) *before* `$.append`, inside a reactive block that is still open, so the value is on the element before the page asks it to load. `controls` and `loop` are held to the same shape, and the look-alike `defaultMuted={…}` spelling must fail the same test. A fixture of its own is not proof: one earlier version fed the compiler `let muted = $state(false)` that nothing ever wrote, the fold turned it into a constant, and the check passed for a rule it had never measured. Exit `0` held / `1` it does not (item 77) |
 | `tools\slide-pace-check.js` | #123, no vault and no window. It compiles **the shipped `Viewer.svelte`** with the project's own compiler and reads the emit for three claims the markup cannot show: the slide show's delay is a **value** and not a literal (the app ran at a hardcoded `4000` until this card), that value is read **inside** the `$.user_effect` that owns the timer — Svelte 5 tracks `$effect` reads at run time, so there is no dependency array to read and the read's location is the only evidence that a pace changed mid-run takes effect — and the bar's keymap **stands down while a field is focused**, because every key in that bar is a shortcut (`0` is Fit, space is the slide show, ←/→ step). The bounds are also run for real against `apps\desktop\src\lib\slide-pace.ts`: `0`, `301`, `1e9`, `0x10`, `""` and `-3` refused with a message rather than clamped. Three look-alike fixtures (hardcoded delay, read outside the effect, no guard) must stay red; the good fixture has to **write** its pace or the compiler folds it away, which is the same trap item 77 records for the mute check. Measured red on the real file three ways, each restored byte-exact (item 94). Exit `0` every claim answered as asked / `1` one stopped holding / `4` not measured |
 | `tools\command-readers.js` | #119, no vault and no window: the wire and its readers. Every `invoke("name")` in `apps\desktop\src` (and in `extensions\*`) must be a command the crate registers, and every registered command must have a reader — the UI, or a `tools\*.js` probe named as such. It prints the counts and the exceptions it refuses to silently forgive: `close_window` is **probe-only** (#22 drives window commands over DevTools, which is the app's own test surface) and `preview_mod` has **no caller at all** — a dead wire entry, named rather than deleted, because deleting a wire entry is a ruling. Measured: **95 commands, 0 broken**, and the four falsifications that show it can fail — a registered command with no reader exits `4` under `--strict`, a page call with no command exits `1`, an old `lib.rs` under the new UI exits `1` naming the two missing commands, and a file whose command block cannot be parsed exits `2`. Exit codes: `0` clean / `1` a call with no command / `2` the command list could not be read / `4` a command nobody reads, when `--strict` asks for that to be a failure (item 93) |
+| `tools\job-kind-check.js` | #60, no vault and no window: the activity strip's job names, run for real. Every kind the backend starts (read out of each `.start("<kind>"` call in `apps\desktop\src-tauri\src`) must have a row of its own in `JOB_LABELS`, no row may name a job nothing starts, and an unknown kind must print **its own name** — the shipped bug this owns is the ternary chain that ended in "updates", so an extension clip printed as `updates: clipped …`. `activity.svelte.ts` cannot be imported in node (module-level `$state`, and it imports `@tauri-apps/api/core`), so the check cuts `jobKind` / `jobLabel` / `answerLine` / `isReport` out of the shipped text, strips their type annotations, refuses to run if stripping changed a body, and calls the result. `--self-check` writes five doctored copies under `%TEMP%\goon-job-kind-check` (fallback replaced by a quoted default, fallback emptied, a kind with no row, a row for a job nothing starts, `jobLabel` printing a fixed word) and every one has to answer exit `1` naming its own line. Exit `0` every case OK / `1` a case failed / `2` the shipped table or helpers could not be read / `4` no job kind found to check against (item 98) |
 | `tools\media-fixture.js` | #108: the **one copy** of the fixture bytes three probes each used to write — a 30 s PCM16 WAV, the same PCM inside an MP4 (`sniff_media` reads `ftyp`, and this WebView2 refuses `ipcm` and PCM-in-WebM, while a WAV is no `VIDEO_EXTS` entry), a bigger MP4, and the bare PCM. `webview-range-probe.js --fixtures-only` prints each file's sha256 and walks the tree for a stray copy, which is how the move is proven: byte identity, not a re-run of the slow probe (item 77) |
 | `tools\length-filter-probe.js` | #111, the running-app half of the "a length search freezes the app" report, in the shipping runtime: the exe copied into its own scratch folder (`%TEMP%\goon-length-probe`, so its `app-data` lands beside it), proved to be **this run's window** before anything is typed — `app_status.appData.path` inside the scratch folder *and* `plugin:app|identifier` naming the identifier the exe was built with, with `--probe-identifier <id>` as the only route beside an instance this probe did not start — then a throwaway vault it builds and checks twice (`app_status.vaultRoot`), 300 real 30 s MP4s it writes from bytes plus 300 real 320×200 PNGs (a tile nobody has cannot measure a tile read), `import_video_files` / `import_image_files` / `measure_files` through the app's own commands, and the same six predicates (`length:>1s`, `type:video length:>1s`, `length:<1s`, `width:>1`, `ext:png`, `has:thumb`) measured twice: once as the commands the view calls (page alone, page+total, the tiles that page asks for with their byte count, *select all* over the same predicate) and once typed into the real box with the view's own debounce and Enter, read back out of `.query-count`, the grid and the empty line. The freeze question is answered by a **20 ms heartbeat** the probe installs in the page, with its `requestAnimationFrame` arm kept separate and the page's own `visibilityState` printed with every gap, and the runtime arguments that would otherwise throttle that timer; `FREEZE_MS` is stated before any number is taken, so the verdict cannot be picked to fit them. The tile *paint* is printed and not judged, because the grid lazy-loads its `<img>`s and "300 of 300" is not what the view promises. Prints one line per verdict in the house's three states and exits `0` all held / `1` one broke / `3` the probe itself failed / `4` something was not measured; it stops only the pid it spawned and deletes only the folder it made (`--keep` leaves it) (item 79) |
 
@@ -6444,5 +6446,174 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
              Nothing was committed by the author of this item: the tree was left dirty with the files
              this item names, on top of `d1cefed`, and the review round above is what committed and
              pushed them. The commit hash is in the card's comment.
+
+98. **Can four wire fields that nothing reads be deleted without losing anything a person
+              can see?** (#60: `JobInfo.label`, the nested `sub_done`/`sub_total`/`sub_current`,
+              `ClipReport.images_found` and the site-settings copy of the login fact come out of
+              the wire with their `api.ts` mirrors; the operator's ruling of 2026-12-31 — "a
+              field nothing reads gets deleted, not wired up to look used" — overrules the
+              2026-12-22 comment that asked for the nested counts to be drawn)
+
+              The card was written against a tree that no longer exists. It names
+              `crates\goon-core\src\jobs.rs` and `ingest.rs`; both files have lived under
+              `apps\desktop\src-tauri\src\` since the desktop crate absorbed the core, and the
+              line numbers it quotes for the clip path and the settings commands are four to
+              eight hundred lines off. Two of its names are wrong in the other direction too: the Rust row
+              behind `get_site_settings` is `SiteRow`, not `SiteSetting`, and `ClipReport` never
+              had an `imagesFound` mirror in `api.ts` at all — so the clip count was already
+              invisible to the UI before this card, and deleting it took no type away. Every
+              claim below was measured on the tree this card changed, not on the card's copy of
+              it.
+
+              **Each deleted field was a second copy of a fact the screen already drew.** The
+              first column is the field, the second is what a `git grep` over the whole tree found
+              reading it, the third is the carrier that stays:
+
+              | field | who read it | where that fact still reaches a person |
+              | --- | --- | --- |
+              | `JobInfo.label` ("20 selected", "bookmarks.html") | nothing in `apps\desktop\src` — `ActivityBar.svelte` builds the row's words in `jobLabel`, never from a wire label. Its two test readers (`assert_eq!(label, "600 selected")`) were re-pointed at `total` | `done`/`total`: the strip prints `bulk store 0/600`, so the size of the selection is on screen as the denominator. The *name of the thing the run was started on* is what `current` says once the run starts |
+              | `JobInfo.sub_done` / `sub_total` | nothing; the pair existed for #49 and no reader ever drew it | the batch's own `done`/`total`. The nested pair was the #49 bug's shape, not its fix |
+              | `JobInfo.sub_current` | nothing | `current`, which `ActivityBar.svelte` draws as the item line — the same "which item" fact |
+              | `ClipReport.images_found` | nothing in the app; `api.ts` never declared the key, so the UI could not have read it. Only the two `#[ignore]`d live rehearsals asserted on it | the sentence in `note`: `keep_f95_cover` writes "…{n} attachment image(s) on the page…" and the e-hentai fetcher writes "{n} page(s) listed under Sources", and `LibraryView.svelte::announceClip` prints that sentence as the clip's detail line |
+              | `SiteRow.needs_cookie` (the card's `SiteSetting.needs_cookie`) | nothing. `SettingsPanel.svelte` gates the cookie box on `SiteInfo.needsCookie`, which comes from `known_sites`, and it does that in both places it draws a site row | `SiteInfo.needsCookie`, untouched, is the one carrier. The box and its tooltip behave exactly as they did |
+
+              **The nested handle writes nothing at all now.** `JobHandle::child()` shares the
+              cancel flag and stops there: `set_progress` and `set_note` on a nested handle return
+              without touching the row. The card's 2026-12-22 wording ("draw `sub_done`/`total`")
+              is overridden by the newer ruling; the alternative reading — route the nested detail
+              into `note` instead — was rejected, and this is the one place this card does not do
+              what the card's prose says. Why: `note` and `current` are the **two lines the strip
+              draws**, and three workers take a child handle today —
+              `bulkstore.rs::run_work` (the video branch), `bulkstore.rs:869` (one source's hold)
+              and `lib.rs::re_enrich_items` (`let scope = job.child()`). Any one of them writing
+              `note` would replace the batch's sentence mid-run and `current` would name whichever
+              source a worker happened to be reading, which is #49 again in a smaller shape. A
+              nested write is therefore ignored rather than moved, and the surviving carriers are
+              the owner's `current` and `note`. The no-op is asserted, not assumed:
+              `a_batch_re_fetch_names_the_item_it_is_on_while_its_worker_runs` runs the
+              `re_enrich_items` shape (item 2 of 85, a worker inside it) and reads back the item
+              line, the sentence and the counts.
+
+              `Jobs::start` lost the argument with the field: `start(kind)` instead of
+              `start(kind, label)`, because an unused parameter is a `-D warnings` failure and a
+              parameter nobody passes is a second copy of the same dead fact. Counted by script
+              rather than by eye: the crate now holds **52** `.start("<kind>")` calls (**53**
+              counting the one inside a doc comment), all 13 kinds among them, and a grep for a
+              call that still passes a second argument answers **0** across the whole workspace.
+              `cargo check -p goonflow-desktop --all-targets` is what proved no call site was
+              missed, and the row itself is unchanged in every other respect.
+
+              **The job-kind half of the card (#5) had already shipped** in `b5042bb`; this card
+              verified it and made it a check. Every kind this app starts was listed by reading
+              each `.start("<kind>"` call in `apps\desktop\src-tauri\src`: **13** —
+              `bookmarks, clip, enrich, extract, facts, games, image, images, matches, store,
+              updates, video, videos` — and `JOB_LABELS` has **13** rows, so nothing falls through
+              to a borrowed word. `tools\job-kind-check.js` is new and owns two things that rot
+              without a compile error: a kind added in Rust with no row, and the fallback
+              (`JOB_LABELS[kind] ?? kind`) replaced by a quoted default, which is the original
+              #60 bug wearing a hat — an extension clip printed as `updates: clipped …` because
+              the ternary chain ended in "updates". `activity.svelte.ts` cannot be imported in
+              node (module-level `$state`, and it imports `@tauri-apps/api/core`), so the check
+              cuts the pure helpers out of the shipped file, strips their type annotations,
+              refuses to run if the strip changed a body, and **calls** the result.
+
+              | gate | state |
+              | --- | --- |
+              | `powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -tag m60` | **passed** — `cargo test --workspace --all-targets` exit `0`, **540 passed / 0 failed / 16 ignored** across the ten test binaries (goon-core **245**, goonflow-desktop **246**, the other eight **49**), `compile errors: none`. The log filter answered exit `0` too: **3 113 480** raw lines / 298 920 423 bytes, **3 108 000** standing-noise lines dropped, **6 016 bytes** kept of a 5 242 880 budget. Verdict log `tools\cargo-test-m60.log`, counts copied into `tools\last-test-summary.txt`; both are gitignored artifacts. The desktop binary alone ran **211.79 s** under `--all-targets`; its 13 ignored tests are the live rehearsals, so nothing on the network ran. The run's wall clock was not timed as one number, so none is quoted. Re-run as **`-tag m60ship`** once this item's text was in the tree — the privacy guard reads tracked `.md` files, so a doc round has to be gated too — and it answered the same: cargo exit `0`, filter exit `0`, **540 / 0 / 16**, `compile errors: none`, desktop binary **215.23 s**, verdict log `tools\cargo-test-m60ship.log` |
+              | `cargo test -p goonflow-desktop --lib` | **passed** — exit `0`, **246 passed / 0 failed / 13 ignored** in 91.27 s. Four tests are new (`jobs::tests::a_batch_re_fetch_names_the_item_it_is_on_while_its_worker_runs`, `jobs::tests::the_job_row_carries_no_second_copy_of_a_fact`, `ingest::tests::the_clip_row_sends_the_sentence_and_not_a_second_count`, `integration_tests::the_cookie_box_gates_on_one_row_and_not_two`); 242 → 246 is those four. The `sqlcipher_mlock: VirtualLock() … LastError=1453` lines between test names are the standing noise in `tools\test-noise.txt`, not failures |
+              | `cargo test -p goon-core --lib` | **passed** — exit `0`, **245 passed / 0 failed / 3 ignored** in 6.64 s. Nothing in this crate changed; it ran because the card's field names live in its history |
+              | `cargo clippy --workspace --all-targets -- -D warnings` | **passed twice**, and both runs are named because a warm cache is not evidence. First run on these bytes: exit `0`, **4.18 s**, three log lines — one `Compiling goonflow-mcp`, one `Compiling goonflow-desktop`, `Finished` — and **0 error / 0 warning** lines, so the one crate this card changed was linted. Forced run: the eight touched `.rs` files had their mtimes set forward and the same command re-ran — exit `0`, **2.47 s**, `Checking goonflow-desktop`, again **0 / 0**. Neither run is whole-workspace-fresh: `goon-core` and `goon-vault` answered from cache because nothing in them changed |
+              | `cargo fmt --all --check` | **passed** — exit `0`. It did **not** pass first: exit `1`, **9** diffs in **6** files, all of them this card's own new or rewritten lines. `cargo fmt --all` was applied, the check re-run green, and the diff after it is the shipped one |
+              | `npx.cmd svelte-check --threshold error` (in `apps\desktop`) | **passed** — exit `0`, "found 0 errors and 0 warnings". `api.ts` lost `JobInfo.label` and `SiteSetting.needsCookie`, and no component was reading either |
+              | `npm.cmd run build` (in `apps\desktop`) | **passed** — exit `0`, 140 modules, `index-CFXvh6o0.js` 179.81 kB, `index-CxDroCQS.css` 18.17 kB, 1.10 s. Both output names are the same digest item 97 recorded, which is the measured proof that two type-only deletions changed nothing in what ships |
+              | `node tools\job-kind-check.js` | **passed** — exit `0`, **51 assertions OK**: 26 for the 13 kinds (a row, and a row that says something), 13 for a row naming a job the app never starts, and the unknown-kind cases run for real |
+              | `node tools\job-kind-check.js --self-check` | **passed** — exit `0`, **5/5 breaks fired**, each naming its own line: the fallback replaced by `"updates"`, the fallback emptied, a kind with no row, a row for a job nothing starts, and `jobLabel` printing a fixed word. `%TEMP%\goon-job-kind-check` removed afterwards (`removed: true`), and the shipped tree answered `0` in the same run |
+              | `node tools\char-audit.js` | **passed** — exit `0` twice: `12 file(s) audited, CLEAN` with every path this card touched named as an argument (eight `.rs`, `api.ts`, the two docs, and `job-kind-check.js` — which is new and untracked, and `char-audit` enumerates `git ls-files`, so a new file is invisible to a bare run), and `184 file(s) audited, CLEAN` for the full tracked tree. Every file here is UTF-8 without a BOM and holds no CR byte; the deltas are em dashes, ellipses and one `·`, all characters the rest of the repo already uses |
+              | `cmd /c "cargo test -p goon-core audit -- --nocapture"` | **passed** — exit `0`, **4 passed / 0 failed** with the coverage line `fixture audit: 181 tracked text files, 141 content-shaped urls, 0 not obviously fake`. This is the guard that reads every tracked `.md` too, so the text of this item is itself what was scanned for real ids and real local paths — including the four sha-256 fragments in the table below, which are truncated with an ellipsis rather than written whole |
+              | `node tools\plan-refs.js` | **failed, and unchanged by this card** — exit `1`, **354 citations: 14 definition-in-range, 16 name-in-range, 115 failed, 209 not measured**. The same tool in a clean worktree of `2edd63f` answered the same four numbers, so nothing this card wrote moved a citation and none of the 115 names a file this card edited; they are the plan documents quoting line numbers from before the files moved into the desktop crate |
+              | `node tools\command-readers.js` | **passed** — exit `0`, 95 registered commands, `invoke()` naming an unregistered command: **0**. No command was added, renamed or removed — #60 deleted *fields*, not commands — so the same two known rows are all it names (`probe-only close_window`, `unreached preview_mod`) |
+              | `node tools\extension-check.js` | **passed** — exit `0`, "all cases OK"; `--self-check` **passed**, exit `0`, **11/11 guard cases OK**. It needed no edit: it compares the two extension trees with each other and against `cookies.rs` keys, and the deleted `SiteRow.needs_cookie` is not a cookie *key*. `extension-check.js` also never reads `api.ts` shapes, so the TS mirror deletions are outside its reach — that is why the wire key lists below are in Rust instead |
+
+              **Every new assertion was shown able to fail.** Seven breaks, each one a byte edit
+              made and undone outside the shell (Node reads the file as a buffer and writes the
+              buffer back), each checked by sha-256 before and after, each re-run green afterwards.
+              The hash is the whole file, so "restored" means byte-identical rather than "looks
+              the same":
+
+              | break | what it pretends | broken | the assertion that fired | restore |
+              | --- | --- | --- | --- | --- |
+              | drop the `if self.nested { return; }` guard from `set_progress` | a child handle is back on the batch counts (#49) | exit `101` | `nested_worker_cannot_destroy_the_owner_counts` **and** `a_batch_re_fetch_names_the_item_it_is_on_while_its_worker_runs` | byte-exact, `9525f0f3e79da410…bc5ae237`, then exit `0` |
+              | `set_progress` stops writing `current` | the run stops saying which item it is on | exit `101` | `a_batch_re_fetch_names_the_item_it_is_on_while_its_worker_runs` (plus the two #49 tests that also read the item line) | byte-exact, same hash, then exit `0` |
+              | put `sub_total` back on `JobInfo` | the deleted nested count returns to the wire | exit `101` | `the_job_row_carries_no_second_copy_of_a_fact` — the key list comes back holding `subTotal` | byte-exact, same hash, then exit `0` |
+              | remove "…{n} attachment image(s) on the page…" from the f95 sentence | the surviving prose loses the number the deleted field carried | exit `101` | `f95_covers_keep_the_original_and_the_tile` | byte-exact, `d81f61808da3b627…b9364faf`, then exit `0` |
+              | put `images_found` back on `ClipReport` | the same fact in the row twice | exit `101` | `the_clip_row_sends_the_sentence_and_not_a_second_count` — the key list comes back holding `imagesFound` | byte-exact, same hash, then exit `0` |
+              | put `needs_cookie` back on `SiteRow` | the settings row carries the login fact a second time | exit `101` | `the_cookie_box_gates_on_one_row_and_not_two` | byte-exact, `c07f34a278fbbe50…9ab7181e`, then exit `0` |
+              | `JOB_LABELS[kind] ?? "updates"` | the shipped #60 bug: an unknown kind borrows the update check's word | exit `1` | `an unknown kind prints its own name`, and three more lines with it | byte-exact, `87d7c0838b52f8ac…9191de7b`, then exit `0` |
+
+              **The key lists are the wire half.** `the_job_row_carries_no_second_copy_of_a_fact`,
+              `the_clip_row_sends_the_sentence_and_not_a_second_count` and
+              `the_cookie_box_gates_on_one_row_and_not_two` serialise the real rows with
+              `serde_json` and assert the **whole sorted key set**, so a re-added field is a failed
+              assertion and not a silent return; the cookie one asserts both sides — `SiteInfo`
+              still sends `needsCookie` (the box needs it) and `SiteRow` does not. Grepped the
+              same way, the tree after this card:
+
+              | name searched | where | hits |
+              | --- | --- | --- |
+              | `sub_done`, `sub_total`, `sub_current` | `apps\desktop\src-tauri\src` | **0** code lines — the only two hits are this card's own doc comment and the test that names the four deleted fields |
+              | `subDone`, `subTotal`, `subCurrent`, `imagesFound` | `apps\desktop\src`, `extensions\` | **0** |
+              | `.label` on a job row | `apps\desktop\src` | **0**. The `.label` hits that remain are other shapes: window labels (`lib.rs`, `LibraryView.svelte`), a mod's attachment label (`ItemEditor.svelte`), and suggestion rows (`api.ts`, `QuerySuggest.svelte`) |
+              | `images_found` | `apps\desktop\src-tauri\src` | **3** production lines, all `EnrichReport`, which this card does not touch (see below), plus this card's comments |
+              | `needs_cookie` | `apps\desktop\src-tauri\src` | the function in `cookies.rs`, its uses in the paste guards and in `companion.rs`, and `SiteInfo.needs_cookie` — one carrier, read twice by the panel |
+              | `.start("<kind>", …)` | the whole workspace | **0** — every call passes the kind alone |
+
+              **What this card deliberately left alone.** `EnrichReport.images_found`
+              (`ingest.rs`) is a *different* field that the card's name matches loosely; it is
+              still written by the re-enrich loop (`report.images_found += meta.images.len()`) and
+              still asserted by four tests, and it is **not read by any screen either**. Deleting
+              it is the same ruling applied to a field the card does not name, so it stays, named
+              here rather than quietly kept: a sweep for unread wire fields has found more. The
+              dated live transcript at the top of this file (`images_found 15`, 2026-11-11) is
+              history and is not rewritten — the field it names no longer exists, and this item is
+              where that is recorded. `SiteInfo.needsCookie`, `cookies::needs_cookie`, the
+              SourcesPanel and SettingsPanel cookie box, and the two live `#[ignore]`d clip
+              rehearsals' *behaviour* are untouched; the rehearsals now read the picture count out
+              of the sentence (`named_picture_count`) instead of out of a number that is gone.
+
+              | not measured | why |
+              | --- | --- |
+              | the strip, on screen, during a real 85-item re-fetch | no probe ran against a live batch this round. `a_batch_re_fetch_names_the_item_it_is_on_while_its_worker_runs` measures the row the strip would draw, and `tools\bulk-store-probe.js` is the tool that would watch a real run — it was not run |
+              | a real clip through the browser extension | the companion clip path still starts a `clip` job and the note still carries the sentence, but no live clip was made; both rehearsals that fetch f95 and e-hentai stay `#[ignore]`d, and 13 ignored tests are reported as 13 ignored, not as green |
+              | the settings and pairing pages rendering | `svelte-check` proves the types and `npm run build` the bundle; nobody opened the panel to watch the cookie box appear for f95 and stay away for dlsite |
+              | whether one carrier is enough for "which source" inside an item | the fact is gone from the wire. If it turns out someone needs it back, it comes through `current` from the owner, and that is a new card, not a leftover of this one |
+              | whether the strip looks right, not just reads right | the row's `current`/`note`/counts are asserted in Rust, and `ActivityBar.svelte` is unchanged, so the drawing code is the one that shipped before this card. No live session was opened to look at it |
+
+              **Review round.** The reviewer read the diff line by line and re-ran the gates on the
+              restored tree: the whole workspace again as `-tag m60rev` (exit `0`, 823 s, the same
+              **540 / 0 / 16**, `compile errors: none`), a fresh whole-workspace clippy (exit `0`,
+              461 s, 0 error and 0 warning lines, 19 `Checking`/`Compiling` lines), `goon-core` and
+              `goonflow-desktop` separately (245 / 0 / 3 and 246 / 0 / 13), `audit::` (4 / 0),
+              `svelte-check`, the build, `char-audit` and the control-byte scan. Three of the seven
+              falsifications were re-run there from separate backups, each file back byte-identical:
+              the `if self.nested { return; }` guard gone (exit `101`, 2 failed —
+              `nested_worker_cannot_destroy_the_owner_counts` and
+              `a_batch_re_fetch_names_the_item_it_is_on_while_its_worker_runs`; `jobs.rs`
+              `9525F0F3E79D…DBC5AE237` before and after), the f95 sentence losing its count (exit
+              `101`, 1 failed — `ingest::tests::f95_covers_keep_the_original_and_the_tile` at
+              `ingest.rs:3857`; `ingest.rs` `D81F61808DA3…B9364FAF`), and `JOB_LABELS[kind] ?? kind`
+              replaced by `"updates"` (the new check answered exit `1` with 5 of its 51 assertions
+              failing; `activity.svelte.ts` `87D7C0838B52…9191DE7B`). The counted claims were also
+              verified by a second script rather than trusted: **53** `.start("<kind>")` call sites
+              across **13** kinds, **0** of them passing a second argument, **13** `JOB_LABELS` rows
+              with none missing and none naming a job nothing starts. No code changed in review; four
+              doc fixes did — the `start(kind)` sentence was missing its second half, two rows of the
+              grep table had been joined onto one line, the closing line counted nine files where the
+              tree holds twelve, and §4 had lost its blank line.
+
+              Nothing was committed by the author of this item: the tree was left dirty on top of
+              `2edd63f` ("Games remember their last launch") with the **twelve** files this item
+              names — nine under `apps\desktop\` (eight `.rs` and `api.ts`), the two docs, and the new
+              `tools\job-kind-check.js` — and the review round above is what committed and pushed
+              them. The commit hash is in the card's comment.
 
 ## 4. House rules that prevent whole classes of damage

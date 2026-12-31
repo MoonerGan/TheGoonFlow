@@ -494,7 +494,7 @@ mod tests {
         drop(f);
 
         // fetch_online = false: local files still resolve, CDN links stay bare.
-        let job = state.jobs.start("bookmarks", "bookmarks.html").unwrap();
+        let job = state.jobs.start("bookmarks").unwrap();
         let report = import_bookmarks(&state, bm_file.display().to_string(), false, &job)
             .await
             .unwrap();
@@ -557,7 +557,7 @@ mod tests {
         let bm_file = tmp.join("bm.html");
         fs::write(&bm_file, netscape(&body)).unwrap();
 
-        let job = state.jobs.start("bookmarks", "bm.html").unwrap();
+        let job = state.jobs.start("bookmarks").unwrap();
         let id = state
             .jobs
             .snapshot()

@@ -2285,7 +2285,7 @@ async fn store_source_image(
     if url.is_empty() {
         return Err("url is empty".into());
     }
-    let job = state.jobs.start("image", &url).ok_or(
+    let job = state.jobs.start("image").ok_or(
         "a picture fetch is still running \u{2014} the activity strip shows where it got to",
     )?;
     let report = ingest::store_picture(&state, item_id, url).await;
@@ -2379,7 +2379,7 @@ async fn clip_url(
     }
     let job = state
         .jobs
-        .start("clip", &url)
+        .start("clip")
         .ok_or("a clip is still running \u{2014} the activity strip shows where it got to")?;
     let report = ingest::clip(&state, url).await;
     match &report {
@@ -2508,6 +2508,10 @@ fn known_sites() -> Vec<SiteInfo> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+/// The stored settings row (`get_site_settings`). #60 left one fact out of it: whether
+/// a site asks for a login at all. `SiteInfo` — the `known_sites` row — carries that,
+/// and it is the shape the cookie box gates on; this row's copy of the same boolean had
+/// no reader.
 struct SiteRow {
     site: String,
     enabled: bool,
@@ -2517,9 +2521,6 @@ struct SiteRow {
     /// never been checked. Unknown must not be drawn as a failure.
     cookie_ok: Option<bool>,
     cookie_checked_at: Option<String>,
-    /// Whether this site asks for a login at all, so the UI does not offer a
-    /// cookie box for a site that would only store junk.
-    needs_cookie: bool,
 }
 
 #[tauri::command]
@@ -2539,7 +2540,6 @@ fn get_site_settings(state: tauri::State<'_, AppState>) -> Result<Vec<SiteRow>, 
                 cookie_ok: verdict.as_ref().map(|(ok, _)| *ok),
                 cookie_checked_at: verdict
                     .and_then(|(_, at)| if at.is_empty() { None } else { Some(at) }),
-                needs_cookie: cookies::needs_cookie(&r.site),
             }
         })
         .collect())
@@ -2651,7 +2651,7 @@ async fn clear_site_cookie(
 async fn check_updates(state: tauri::State<'_, AppState>) -> Result<ingest::UpdateReport, String> {
     let job = state
         .jobs
-        .start("updates", "tracked games")
+        .start("updates")
         .ok_or("an update check is already running")?;
     let report = ingest::check_updates(&state, &job).await;
     match &report {
@@ -2841,7 +2841,7 @@ fn open_game_folder(
 async fn find_matches(state: tauri::State<'_, AppState>) -> Result<ingest::MatchReport, String> {
     let job = state
         .jobs
-        .start("matches", "online match search")
+        .start("matches")
         .ok_or("a match search is already running — see the activity strip")?;
     let report = ingest::find_matches(&state, &job).await;
     match &report {
@@ -2905,7 +2905,7 @@ async fn store_video(
 ) -> Result<video::VideoStoreReport, String> {
     let job = state
         .jobs
-        .start("video", &item_id)
+        .start("video")
         .ok_or("another video store is running — see the activity strip")?;
     let report = video::store_video(&state, &item_id, &job).await;
     match &report {
@@ -2952,7 +2952,7 @@ async fn extract_game(
 ) -> Result<extract::ExtractReport, String> {
     let job = state
         .jobs
-        .start("extract", &item_id)
+        .start("extract")
         .ok_or("another extraction is running — see the activity strip")?;
     let report = extract::extract_for_item(&state, &item_id, &job);
     match &report {
@@ -3332,7 +3332,7 @@ async fn import_game_folder(
 ) -> Result<importer::GameImportReport, String> {
     let job = state
         .jobs
-        .start("games", &dir)
+        .start("games")
         .ok_or("a game import is already running — see the activity strip")?;
     let report = importer::import_game_folder(&state, dir, &job);
     match &report {
@@ -3354,7 +3354,7 @@ async fn import_game_exe(
 ) -> Result<importer::GameImportReport, String> {
     let job = state
         .jobs
-        .start("games", &exe)
+        .start("games")
         .ok_or("a game import is already running — see the activity strip")?;
     let report = importer::import_game_exe(&state, exe, &job);
     match &report {
@@ -3371,7 +3371,7 @@ async fn import_game_archive(
 ) -> Result<importer::GameImportReport, String> {
     let job = state
         .jobs
-        .start("games", &archive_path)
+        .start("games")
         .ok_or("a game import is already running — see the activity strip")?;
     let report = importer::import_game_archive(&state, archive_path, &job);
     match &report {
@@ -3388,7 +3388,7 @@ async fn import_image_files(
 ) -> Result<importer::ImageImportReport, String> {
     let job = state
         .jobs
-        .start("images", &format!("{} images", paths.len()))
+        .start("images")
         .ok_or("an image import is already running — see the activity strip")?;
     let report = importer::import_image_files(&state, paths, &job);
     match &report {
@@ -3410,7 +3410,7 @@ async fn import_bookmarks(
 ) -> Result<bookmarks::BookmarkReport, String> {
     let job = state
         .jobs
-        .start("bookmarks", &path)
+        .start("bookmarks")
         .ok_or("a bookmark import is already running — see the activity strip")?;
     job.set_note(if fetch_online {
         "storing links, then fetching art politely"
@@ -3437,7 +3437,7 @@ async fn import_video_files(
 ) -> Result<importer::VideoImportReport, String> {
     let job = state
         .jobs
-        .start("videos", &format!("{} videos", paths.len()))
+        .start("videos")
         .ok_or("a video import is already running — see the activity strip")?;
     let report = importer::import_video_files(&state, paths, &job);
     match &report {
@@ -3464,7 +3464,7 @@ async fn import_video_files(
 async fn measure_files(state: tauri::State<'_, AppState>) -> Result<facts::FactsReport, String> {
     let job = state
         .jobs
-        .start("facts", "measure my files")
+        .start("facts")
         .ok_or("a measurement is already running — see the activity strip")?;
     job.set_note("reading what each file says about itself");
     let report = facts::measure(&state, &job).await;
@@ -3509,7 +3509,7 @@ async fn re_enrich_item(
 ) -> Result<ingest::EnrichReport, String> {
     let job = state
         .jobs
-        .start("enrich", &item_id)
+        .start("enrich")
         .ok_or("an enrichment is already running — see the activity strip")?;
     job.set_note("re-fetching every source");
     let report = ingest::reenrich_item(&state, &item_id, &job).await;
@@ -3549,7 +3549,7 @@ async fn re_enrich_items(
     }
     let job = state
         .jobs
-        .start("enrich", &format!("{n} items"))
+        .start("enrich")
         .ok_or("an enrichment is already running — see the activity strip")?;
     let mut sum = RefetchSummary {
         items: n,
@@ -4164,7 +4164,7 @@ mod integration_tests {
         // nothing from the folder after this: its whole job is the teardown.
         let _scratch = tmp.holding_vault(&state);
 
-        let job = state.jobs.start("games", "games folder").unwrap();
+        let job = state.jobs.start("games").unwrap();
         let report =
             importer::import_game_folder(&state, games.display().to_string(), &job).unwrap();
         job.finish("done");
@@ -4682,6 +4682,68 @@ mod integration_tests {
         assert!(
             got.muted,
             "mute did not survive reopening the vault: {got:?}"
+        );
+    }
+
+    /// #60: the cookie box gates on **one** row. `SiteInfo.needsCookie` is what
+    /// `SettingsPanel.svelte` reads before it draws the box, and `get_site_settings`
+    /// no longer sends the same boolean on its own row, where nothing read it. Both key
+    /// lists are pinned here, so a second carrier comes back as a failing test.
+    #[test]
+    fn the_cookie_box_gates_on_one_row_and_not_two() {
+        let site = serde_json::to_value(SiteInfo {
+            site: "f95".into(),
+            kind: "game",
+            mirror: false,
+            default_rate_ms: 10_000,
+            needs_cookie: cookies::needs_cookie("f95"),
+        })
+        .expect("a known-site row serialises");
+        let mut site_keys: Vec<&str> = site
+            .as_object()
+            .expect("a known-site row is an object")
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        site_keys.sort_unstable();
+        assert_eq!(
+            site_keys,
+            vec!["defaultRateMs", "kind", "mirror", "needsCookie", "site"],
+            "every key the known-site row sends"
+        );
+        assert_eq!(
+            site["needsCookie"],
+            serde_json::json!(true),
+            "f95 asks for a login — the one fact the box gates on"
+        );
+
+        let row = serde_json::to_value(SiteRow {
+            site: "f95".into(),
+            enabled: true,
+            cookie_set: true,
+            rate_ms: 10_000,
+            cookie_ok: Some(true),
+            cookie_checked_at: None,
+        })
+        .expect("a site-settings row serialises");
+        let obj = row.as_object().expect("a site-settings row is an object");
+        let mut row_keys: Vec<&str> = obj.keys().map(|k| k.as_str()).collect();
+        row_keys.sort_unstable();
+        assert_eq!(
+            row_keys,
+            vec![
+                "cookieCheckedAt",
+                "cookieOk",
+                "cookieSet",
+                "enabled",
+                "rateMs",
+                "site",
+            ],
+            "every key the settings row sends"
+        );
+        assert!(
+            !obj.contains_key("needsCookie"),
+            "the settings row must not carry the login fact a second time: {row}"
         );
     }
 }

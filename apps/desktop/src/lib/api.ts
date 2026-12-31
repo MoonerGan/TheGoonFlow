@@ -187,7 +187,6 @@ export type EnrichReport = {
 export type JobInfo = {
   id: number;
   kind: string;
-  label: string;
   done: number;
   total: number;
   current: string;
@@ -244,8 +243,6 @@ export type SiteSetting = {
    * must show as unknown rather than as a failure. */
   cookieOk: boolean | null;
   cookieCheckedAt: string | null;
-  /** Whether this site asks for a login at all (f95, e-hentai, exhentai). */
-  needsCookie: boolean;
 };
 
 /** #38: one named yes/no about a pasted cookie, plus the overall verdict. */

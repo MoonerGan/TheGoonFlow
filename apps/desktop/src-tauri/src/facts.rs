@@ -1493,7 +1493,7 @@ mod tests {
         let host = serve(Host::HonoursRange, body.clone());
         let (core, _vault) = opened_core("job");
         let seed_dir = seed(&core, &host.url);
-        let job = core.jobs.start("facts", "measure my files").unwrap();
+        let job = core.jobs.start("facts").unwrap();
         let rep = measure(&core, &job).await;
         job.finish(&rep.summary());
 
@@ -1633,7 +1633,7 @@ mod tests {
         // First run: interrupted. A job that is cancelled before its first batch is
         // the honest way to test "stopped early leaves the next run complete work",
         // because every row is still un-measured.
-        let first = core.jobs.start("facts", "measure").unwrap();
+        let first = core.jobs.start("facts").unwrap();
         first.cancel();
         let rep1 = measure(&core, &first).await;
         first.finish(&rep1.summary());
@@ -1643,7 +1643,7 @@ mod tests {
         // Second run: the whole library, in batches. Each row is read exactly once,
         // so the totals have to match the rows that exist - no double counting, no
         // row left behind.
-        let second = core.jobs.start("facts", "measure").unwrap();
+        let second = core.jobs.start("facts").unwrap();
         let rep2 = measure(&core, &second).await;
         second.finish(&rep2.summary());
         assert_eq!(rep2.media_rows, 2);
@@ -1653,7 +1653,7 @@ mod tests {
 
         // Third run: stored rows are never re-read, links are never re-asked, and
         // only the disk re-stat walks again - by design, because a file can change.
-        let third = core.jobs.start("facts", "measure").unwrap();
+        let third = core.jobs.start("facts").unwrap();
         let rep3 = measure(&core, &third).await;
         third.finish(&rep3.summary());
         assert_eq!(rep3.media_rows, 0, "no stored row was opened twice");
@@ -1698,7 +1698,7 @@ mod tests {
         let clip = src.join("fixture.mp4");
         std::fs::write(&clip, fixtures::mp4_index_first()).unwrap();
 
-        let images = core.jobs.start("images", "1 image").unwrap();
+        let images = core.jobs.start("images").unwrap();
         let rep =
             crate::importer::import_image_files(&core, vec![gif.display().to_string()], &images);
         images.finish("done");
@@ -1709,7 +1709,7 @@ mod tests {
             rep.failed, rep.stopped
         );
 
-        let videos = core.jobs.start("videos", "1 video").unwrap();
+        let videos = core.jobs.start("videos").unwrap();
         let rep =
             crate::importer::import_video_files(&core, vec![clip.display().to_string()], &videos);
         videos.finish("done");
@@ -1848,7 +1848,7 @@ mod tests {
         std::fs::write(&photo, goon_core::facts::fixtures::jpeg_still())
             .expect("the fixture is writable");
 
-        let job = core.jobs.start("images", "1 image").unwrap();
+        let job = core.jobs.start("images").unwrap();
         let rep =
             crate::importer::import_image_files(&core, vec![photo.display().to_string()], &job);
         job.finish("done");
@@ -1964,7 +1964,7 @@ mod tests {
         assert!(found.is_empty(), "and neither answers the negation");
         assert!(pending);
 
-        let job = core.jobs.start("facts", "measure my files").unwrap();
+        let job = core.jobs.start("facts").unwrap();
         let rep = measure(&core, &job).await;
         job.finish(&rep.summary());
         assert!(rep.errors.is_empty(), "{:?}", rep.errors);
@@ -2059,7 +2059,7 @@ mod tests {
             Some(format!("done:{}", goon_core::db::MOTION_READER_VERSION)).as_deref(),
             "the sweep records that it finished, under the reader's own version"
         );
-        let second = core.jobs.start("facts", "measure my files").unwrap();
+        let second = core.jobs.start("facts").unwrap();
         let rep2 = measure(&core, &second).await;
         second.finish(&rep2.summary());
         assert_eq!(rep2.motion_rows, 0, "the next run reads no rows at all");
@@ -2081,20 +2081,17 @@ mod tests {
     #[test]
     fn one_facts_job_at_a_time_is_an_answer_not_a_hang() {
         let (core, _vault) = opened_core("one-kind");
-        let job = core.jobs.start("facts", "measure my files").unwrap();
+        let job = core.jobs.start("facts").unwrap();
         assert!(
-            core.jobs.start("facts", "again").is_none(),
+            core.jobs.start("facts").is_none(),
             "the command says \"already running\" instead of queueing a second sweep"
         );
         assert!(
-            core.jobs.start("images", "3 images").is_some(),
+            core.jobs.start("images").is_some(),
             "and an unrelated job still runs alongside it"
         );
         job.finish("done");
-        assert!(
-            core.jobs.start("facts", "later").is_some(),
-            "the kind frees up"
-        );
+        assert!(core.jobs.start("facts").is_some(), "the kind frees up");
     }
 
     // ---------- the stage's numbers, measured rather than estimated ----------
@@ -2317,7 +2314,7 @@ mod tests {
         let seed_ms = seed_at.elapsed().as_millis();
 
         // ---- the run the stage report quotes ----
-        let job = core.jobs.start("facts", "measure my files").unwrap();
+        let job = core.jobs.start("facts").unwrap();
         let run_at = Instant::now();
         let rep = measure(&core, &job).await;
         let run_ms = run_at.elapsed().as_millis();
@@ -2403,7 +2400,7 @@ mod tests {
         assert_eq!(pending_after, (0, 0, false), "nothing here was skipped");
 
         // ---- the resume, at the same scale ----
-        let job2 = core.jobs.start("facts", "measure my files").unwrap();
+        let job2 = core.jobs.start("facts").unwrap();
         let again_at = Instant::now();
         let rep2 = measure(&core, &job2).await;
         let again_ms = again_at.elapsed().as_millis();
