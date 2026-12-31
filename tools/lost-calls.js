@@ -20,11 +20,20 @@ const src = (rev) =>
 const calls = (s) =>
   new Set([...s.matchAll(/await ([a-zA-Z_]+)\(/g)].map((m) => m[1]));
 const btns = (s) => {
-  // every handler name invoked from a click/keydown handler, so
-  // `onclick={() => move(-1)}` counts as `move` and a dropped control shows up
+  // every handler name a click/keydown handler reaches, so `onclick={() => move(-1)}` counts
+  // as `move` and a dropped control shows up.
+  //
+  // The bare reference counts too, and did not used to: `onclick={linkGameFolder}` is the same
+  // wiring with the call left to Svelte, and #119's deleted button was written that way. The
+  // diff was run over that change and printed `lost: (none)` for a button that had just been
+  // removed, while this file's own header promised it counted `onclick={handler}`. A check that
+  // misses the exact thing it exists to catch is worse than no check, so the shape is matched.
   const out = new Set();
-  for (const m of s.matchAll(/on(?:click|keydown|change)=\{([^}]*)\}/g))
+  for (const m of s.matchAll(/on(?:click|keydown|change)=\{([^}]*)\}/g)) {
     for (const n of m[1].matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\(/g)) out.add(n[1]);
+    const bare = m[1].match(/^\s*(?:async\s*)?([a-zA-Z_][a-zA-Z0-9_]*)\s*$/);
+    if (bare) out.add(bare[1]);
+  }
   return out;
 };
 const a = src(revA), b = src(revB);
