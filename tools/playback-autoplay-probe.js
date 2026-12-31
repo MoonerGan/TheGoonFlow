@@ -61,6 +61,7 @@ const os = require('os');
 const path = require('path');
 const { assertNoForeignInstance, foreignInstances, couldNotRead, EXIT_NOT_MEASURED } = require('./probe-guard');
 const { mp4Bytes, mp4Tree, wavBytes } = require('./media-fixture');
+const { strip: noiseStrip } = require('./test-noise');
 
 const REPO = path.resolve(__dirname, '..');
 const EXE = process.env.GOON_PROBE_EXE || path.join(REPO, 'target/debug/GoonFlow.exe');
@@ -1614,9 +1615,10 @@ async function main() {
     console.log(`instances left from this probe's folder: ${left.length ? left.map((p) => p.pid).join(', ') : 'none'}`);
     if (left.length) failures += 1;
     const err = fs.existsSync(ERRLOG()) ? fs.readFileSync(ERRLOG(), 'utf8') : '';
-    // The sqlcipher_mlock line is this build's standing noise and it matched /error/ loudly enough to
-    // bury anything real, so it is dropped here. Every other line of the file is still printed.
-    const realErr = err.split(/\r?\n/).filter((l) => l && !/sqlcipher_mlock/.test(l)).join('\n');
+    // The standing noise of every scratch-vault run, dropped before matching /error/ so it
+    // cannot bury anything real. The rule is not written here: it lives in test-noise.txt and
+    // this file reads it, so the test harness and the probe cannot drift to two answers.
+    const realErr = noiseStrip(err);
     if (/panicked|error/i.test(realErr)) console.log(`app-stderr.log says: ${realErr.slice(0, 400)}`);
     if (!process.argv.includes('--keep')) {
       try {

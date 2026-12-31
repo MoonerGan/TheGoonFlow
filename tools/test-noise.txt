@@ -1,0 +1,15 @@
+# Lines a test log carries that carry no verdict. One place on purpose: run-test.ps1 drops
+# them from the verdict log it writes, and test-noise.js gives the same rule to the probes, so
+# nobody writes a fourth copy of it.
+#
+# Each rule is a JavaScript regular expression tested against the whole line. Blank lines and
+# lines starting with # are not rules. A rule that swallows a verdict row is a bug in this
+# file: the log header prints the verdict rows it kept, so that bug shows up there.
+#
+# The mlock refusal is SQLCipher's own VirtualLock failure, printed once per vault open by
+# every test that opens a scratch vault. The machine's lock quota is not raised on this box, so
+# it always fails, and docs\TESTING.md:2077-2078 already records it as noise. One workspace run
+# writes 2 577 943 copies of it (#117). Both printed shapes are listed: the prefixed line cargo
+# passes through, and the bare line a stderr file gets.
+ERROR MEMORY sqlcipher_mlock: VirtualLock\(\) returned 0 LastError=\d+
+^sqlcipher_mlock: VirtualLock\(\) returned 0 LastError=\d+
