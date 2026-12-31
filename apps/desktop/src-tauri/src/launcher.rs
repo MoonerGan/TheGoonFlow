@@ -239,8 +239,32 @@ pub fn resolve(local_path: Option<&Path>, override_path: Option<&str>) -> Launch
     }
 }
 
+/// The second a launch is recorded with (#125): whole seconds since the epoch, the shape
+/// `items.last_launched` holds. The plain wall clock, not the monotonic stamp batch the
+/// library's writes use: two launches in one second are one answer, and the games grid has
+/// an order behind the launch to fall back on, so nothing needs a sequence here.
+fn launch_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
 /// Actually start the resolved executable. Returns the plan with `pid` filled.
-pub fn launch(plan: &LaunchPlan) -> Result<LaunchPlan, String> {
+///
+/// `on_spawn` is the whole of #125's ruling, so it is a parameter and not a detail buried in
+/// here. It is called with the second the child started, on the one path where a child
+/// started, on the line after `spawn()` returns — before anything could look at the child, so
+/// a game that died in two seconds and a game that ran all night are recorded the same way,
+/// which is what the ruling asked for. A plan that never reached `spawn` (a dead path, a
+/// loose zip, a resolve that said no) calls nothing at all, so the vault never records a
+/// launch that did not happen.
+///
+/// A callback rather than a `Connection` in this module, because this file resolves and
+/// spawns and has never owned the vault: giving it one would mean every spawn it ever grows —
+/// a mod, a tool, anything — inherits a write to the game's row that nobody asked for. There
+/// is one caller, and it is the games launch command, which is the thing that knows the row.
+pub fn launch(plan: &LaunchPlan, on_spawn: impl FnOnce(i64)) -> Result<LaunchPlan, String> {
     if !plan.ok {
         return Err(plan
             .note
@@ -257,6 +281,7 @@ pub fn launch(plan: &LaunchPlan) -> Result<LaunchPlan, String> {
         .map_err(|e| format!("could not start {exe}: {e}"))?;
     let mut out = plan.clone();
     out.pid = Some(child.id());
+    on_spawn(launch_secs());
     // We intentionally do not wait on the child; the game runs independently.
     Ok(out)
 }
@@ -405,6 +430,74 @@ mod tests {
         let p = resolve(None, Some(b.join("Gone.exe").to_str().unwrap()));
         assert!(!p.ok);
         assert!(p.note.unwrap().contains("saved launcher is gone"));
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    // ---- what a launch records (#125) ----
+
+    /// A plan whose path exists and says "launchable", built here rather than through
+    /// `resolve` so the test can name an executable `resolve` has never heard of.
+    fn spawn_plan(exe: &Path) -> LaunchPlan {
+        LaunchPlan {
+            ok: true,
+            exe: Some(exe.display().to_string()),
+            cwd: None,
+            engine: None,
+            note: None,
+            pid: None,
+        }
+    }
+
+    /// The ruling of 2026-12-31, measured rather than argued: **a launch whose process died
+    /// immediately counts**. `whoami.exe` is a real Windows binary that prints one line and
+    /// exits, so the child is gone before `launch` returns — and the stamp still lands, with
+    /// the second it was supposed to. Nothing here waits on the child or stops it: exiting on
+    /// its own is the reason it was chosen.
+    #[test]
+    fn a_spawn_that_dies_at_once_is_still_recorded() {
+        let sys = std::env::var("SystemRoot").expect("Windows keeps its root in SystemRoot");
+        let exe = std::path::Path::new(&sys)
+            .join("System32")
+            .join("whoami.exe");
+        assert!(exe.is_file(), "{exe:?} is not on this machine");
+        let before = launch_secs();
+        let mut stamped: Option<i64> = None;
+        let out = launch(&spawn_plan(&exe), |s| stamped = Some(s)).expect("whoami starts");
+        let after = launch_secs();
+        assert!(out.pid.is_some(), "a process that started has a pid");
+        let at = stamped.expect("the spawn calls back with the second it started");
+        assert!(
+            at >= before - 1 && at <= after + 1,
+            "the stamp is not the second the spawn happened in: {at} against {before}..{after}"
+        );
+    }
+
+    /// The other half of the same ruling: **nothing that did not spawn is recorded**. A plan
+    /// that resolved yes but names a file which is not a program reaches `spawn()` and fails
+    /// there — the path that could leave a launch stamped that never happened — and so does a
+    /// plan `resolve` refused before any spawn was considered.
+    #[test]
+    fn a_launch_that_never_spawned_records_nothing() {
+        let b = temp_base("stamp-none");
+        std::fs::create_dir_all(&b).unwrap();
+        let text = b.join("notes.txt");
+        std::fs::write(&text, b"this is not a program").unwrap();
+        let mut stamped = 0;
+        let e = launch(&spawn_plan(&text), |_| stamped += 1)
+            .err()
+            .expect("a text file does not start");
+        assert!(e.contains("could not start"), "{e}");
+        assert_eq!(stamped, 0, "a failed spawn still recorded a launch");
+
+        let refused = resolve(Some(&b.join("no-such-folder")), None);
+        let e = launch(&refused, |_| stamped += 1)
+            .err()
+            .expect("a missing folder is nothing to launch");
+        assert!(e.contains("not reachable"), "{e}");
+        assert_eq!(
+            stamped, 0,
+            "a plan that said no before spawning still recorded one"
+        );
         std::fs::remove_dir_all(&b).unwrap();
     }
 

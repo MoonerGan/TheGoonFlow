@@ -6255,4 +6255,194 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
              | whether reading one host's jar on popup open costs anything | no timing measured. One `cookies.getAll` for a single host is the whole of it |
              | the Firefox-only root cause, if there is one | this card's fixes are in both trees. If Firefox's cookie store was the real culprit (`cookies.sqlite`, same-user access, no DPAPI), nothing here measured it, and the live run is what will say whether the chain now works |
 
+97. **Can a grid answer "what did I open last" when nothing ever recorded an opening?** (#125:
+             the Games view gets a *Last launched* value and sorts newest-launch-first by default.
+             The ruling: a game nobody launched is **never** first and never a made-up date; the new
+             order is the **Games** view's alone; only a spawn this app started counts; one date, no
+             count; a child that dies at once still counts)
+
+             The card asked for a value the vault did not hold. Nothing anywhere recorded that a game
+             had been started: `launcher::launch` took the child's pid, returned it, and forgot the
+             moment. Four things were in the way, and the `where` column below is what the code said,
+             not what the card said:
+
+             | what was wrong | where | how it reads today |
+             | --- | --- | --- |
+             | an opening was never a fact | `launcher.rs::launch` returned the plan and its pid and forgot the rest; `items` had `launch_path` (v4, *what* to run) but no record of a run | `db::mark_launched` writes the one column; `launch` now takes `on_spawn: impl FnOnce(i64)` and calls it on the line after `spawn()` returns |
+             | the card's version was stale | it says "schema v8"; `lib.rs::SCHEMA_VERSION` was **v16** | the new step is **v17**, and the version the migration tests call "the one before" moved from 16 to 17 — see the failing run below |
+             | "nothing was typed" and "the default was typed" were the same value | `Sort::for_query` answered an empty `sort:` box with `Sort::grid()`, so `Plan::sort` was never empty and no reader could tell the two states apart | `for_query` returns **only what was typed**; `Plan::order()` keeps its `GRID` fallback so every existing reader reads the same value it always read |
+             | the media view would have been moved too | one order served every view: `db::GRID_ORDER`, read directly by the page, the cursor and the select-all id list | the view's default now lives in `db::view_order(scope, plan)`; `GRID_ORDER` is what every non-Games view runs, byte for byte |
+
+             **The migration is the shape v4 used**, guarded `ALTER`, no `DEFAULT` — the last part is
+             the ruling's first sentence in SQL. A `DEFAULT 0` would have made every game in an
+             existing vault *launched on 1 January 1970*, and `sort:launched` would have ranked them
+             above nothing at all:
+
+             ```rust
+             fn migrate_v17(conn: &Connection) -> rusqlite::Result<()> {
+                 if !has_column(conn, "items", "last_launched") {
+                     conn.execute_batch(
+                         "BEGIN;
+                         ALTER TABLE items ADD COLUMN last_launched INTEGER;
+                         COMMIT;",
+                     )?;
+                 }
+                 conn.execute_batch(
+                     "BEGIN;
+                     UPDATE meta SET value = '17' WHERE key = 'schema_version';
+                     COMMIT;",
+                 )?;
+             ```
+
+             **No index ships for the new order.** `db::fact_index_ddls` builds indexes over
+             `FACT_SORT_KEYS` only, and its pin asserts the **10** indexes that ship today; a
+             launch-key index would be a new shipped index, not a side effect of this step.
+             Invariant 46 in `docs/DEVELOPMENT.md` holds the reason, including #97's measured
+             per-direction cost. The measurement that would settle it here (`filter_scale_probe`,
+             100 k items) was not run, which is in the not-measured table below rather than hidden.
+
+             **The order has two keys, and the second one is the whole point:**
+
+             ```rust
+             pub const GAMES_ORDER: &str = " ORDER BY items.last_launched IS NULL, items.last_launched DESC, \
+                                            items.updated_at DESC, items.id";
+             ```
+
+             `IS NULL` is what puts the never-launched group **last going either direction** — not
+             first, not zero (invariant 27). `updated_at DESC` behind the launch means a vault nobody
+             has launched through this app reads exactly as it read yesterday; ordered by the launch
+             alone, that same first run would fall through to the `id` tie-break, which is a hash and
+             holds no time, so a library would look shuffled by the very feature meant to organise it.
+             It is also what marks the key **nullable** (`SortField::nullable`), which is what puts
+             the `expr IS NULL` term in front of it in the generated clause — the term #97 calls
+             "unmeasured-last".
+
+             **The stamp is one write and one call site.** `launcher::launch` has no `Connection` —
+             `on_spawn` is a callback, because giving that file the vault would mean every spawn it
+             ever grows inherits a write nobody asked for. It fires on the line after `spawn()`
+             returns, so a child that dies at once is recorded and a plan that said no before
+             spawning records nothing:
+
+             ```rust
+                 let child = cmd.spawn().map_err(|e| format!("could not start {exe}: {e}"))?;
+                 let mut out = plan.clone();
+                 out.pid = Some(child.id());
+                 on_spawn(launch_secs());
+             ```
+
+             `db::mark_launched` writes **only** `last_launched` — never `updated_at` — because an
+             opening is not an edit: the moment `launch` also stamped `updated_at`, `sort:updated` and
+             every `updated:` predicate would start reporting games as changed because they were
+             played. Its falsification case is below. `launch_secs()` is whole wall-clock seconds, so
+             two launches inside one second read as one value; the ruling asks for one date, not a
+             count, so that is the accepted shape. The one writer is `launch_item`, the Games launch
+             command; a game started by hand outside the app, and a game started *through MTool*
+             (`mods.rs` spawns the tool, not the exe), stay `never`.
+
+             **`launched` is a Games word, and the refusal is one list.** Nothing but a game is ever
+             spawned, so a media grid ordered by launches is every row tied on a column that view
+             never writes — the same reason `status:` is refused there (D14). The two refused words
+             live in `query::GAMES_ONLY_SORT_FIELDS`, read by the parser (`sort_term` refuses it),
+             by the error's word list (`sort_words`) and by the dropdown (`db::suggestions`), so no
+             list offers a term the same box refuses two keystrokes later. The per-view skip is
+             what the existing pin counts: the media dropdown is **9** sort words (the nine it offered
+             before this card) and the Games dropdown **11**.
+
+             **The UI is one row** in the game editor's Launch block — `Last launched`, the date or
+             `never` with a tooltip naming why a hand-opened game says `never` — plus one behaviour
+             change: `doLaunch` re-reads the item and calls `onChanged()`, so the row and the grid
+             show the launch instead of the second before it. `TileGrid.svelte` is untouched: it is
+             shared with media, and the card rules that media order does not move.
+
+             | gate | state |
+             | --- | --- |
+             | `powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -tag m125` | **passed** — `cargo test --workspace` exit `0`, **536 passed / 0 failed / 16 ignored** across the ten test binaries (goon-core 245, goonflow-desktop 242, the rest 49), log filter exit `0` (6 101 bytes kept of 3 097 796 lines, the rest standing noise). Verdict log `tools\cargo-test-m125.log`, counts in `tools\last-test-summary.txt`; both are gitignored artifacts. The review round ran the same gate twice more — `-tag m125rev` on the tree after the falsification restores (exit `0`, 824 s) and `-tag m125ship` on the bytes this item describes (exit `0`, **816 s**) — both **536 / 0 / 16**, `compile errors: none`, verdict logs `tools\cargo-test-m125rev.log` and `tools\cargo-test-m125ship.log` |
+             | `cargo test -p goon-core --lib` | **passed** — exit `0`, **245 passed / 0 failed / 3 ignored** in 6.65 s. 7 new tests; the run before the two fixes below was exit `101` with 16 failures |
+             | `cargo test -p goonflow-desktop --lib` | **passed** — exit `0`, **242 passed / 0 failed / 13 ignored** in 96.86 s. 2 new tests, both in `launcher::tests` |
+             | `cargo clippy --workspace --all-targets -- -D warnings` | **passed** — exit `0` in **459 s** on the shipped bytes, **0 error lines, 0 warning lines**, 19 `Checking`/`Compiling` lines; `goon-core` and `goon-vault` are `Checking`, `goonflow-desktop` is `Compiling` (it has a build script), so both crates this card changed were linted. A warm run answered in 3.2 s re-checking only the touched files, which says nothing about the workspace, so the whole-workspace runs are the numbers to read. The only build warnings in the test logs are the standing `LNK4099 ossl_static.pdb` linker noise named in `tools\test-noise.txt` |
+             | `cargo fmt --all --check` | **passed** — exit `0`, 1 s. It did **not** pass first: exit `1` on two wrapped lines in the new launcher tests and the new `db.rs` import list. `cargo fmt --all` was applied, the check re-run green, and the diff after it is the shipped one |
+             | `npx.cmd svelte-check --threshold error` (in `apps\desktop`) | **passed** — exit `0`, "found 0 errors and 0 warnings" |
+             | `npm.cmd run build` (in `apps\desktop`) | **passed** — exit `0`, 140 modules, `index-CFXvh6o0.js` 179.81 kB, `index-CxDroCQS.css` 18.17 kB, 1.11 s |
+             | `node tools\char-audit.js` on the changed files | **passed** — exit `0`, `10 file(s) audited`, `CLEAN`. Every path this card touched is named as an argument: `char-audit` enumerates `git ls-files`, so a modified-but-uncommitted file is visible but a *new* one would not be. A full tracked run (`184 file(s)`, `CLEAN`) also answered exit `0` |
+             | `node tools\command-readers.js` | **passed** — exit `0`, 95 registered commands, `invoke()` naming an unregistered command: **0**. No command was added or removed by this card, so it ran for the record: the same two known rows as before (`probe-only close_window`, `unreached preview_mod`) |
+             | `node tools\query-suggest-check.js` | **passed** — exit `0`, 23 arithmetic cases OK. The suggestion lists changed size, so the box's own walk-and-highlight arithmetic was re-checked |
+
+             **Two failures that were the card, not the tests.** The first core run answered exit
+             `101` with **16 failed / 229 passed**, and the 16 split into two measured shapes:
+
+             ```text
+             db::tests::a_games_cursor_names_...  assertion `left == right` failed
+                 left: "updated:desc"            right: "launched:desc,updated:desc"
+             db::tests::schema_initializes_and_is_idempotent  assertion `left == right` failed
+                 left: 17                        right: 16
+             ```
+
+             **Twelve** asserted `17` against `16` — every test that names the version a vault
+             *predates*, eleven that already existed plus this card's own
+             `a_vault_that_predates_the_launch_gets_an_empty_one`. Bumping `SCHEMA_VERSION` moves that
+             number everywhere it is spelled, which is the pin doing its job rather than a test in the
+             way. **Four** asserted the order instead: the sort string above, and three tests where the
+             rows came back in the old order — `a_vault_nobody_has_launched_reads_the_way_it_read` got
+             `["b2", "c3", "a1"]` where it wanted `["a1", "b2", "c3"]`. That is the `for_query` bug: the
+             box's filled-in default reached the page, so no number of new tests about the Games default
+             could pass until the parse-time fill was removed. The media pin
+             `the_grid_order_is_the_generated_sort_clause` never failed in either run — the media clause
+             really did stay the same bytes.
+
+             **Shown able to fail.** Eleven deliberate breaks, each one run, each file put back
+             byte-for-byte with its SHA-256 compared before and after (`restored=True` in every row):
+
+             | case | what it breaks | what fired |
+             | --- | --- | --- |
+             | `default-0` | the new column gets `DEFAULT 0` | 3 failed, exit `101`: `a_vault_that_predates_the_launch_gets_an_empty_one`, `the_games_grid_leads_with_the_newest_launch_and_never_with_a_never_launched_one`, `a_games_cursor_names_...` |
+             | `stamp-updated` | `mark_launched` also writes `updated_at` | 2 failed, exit `101`: `a_launch_records_one_second_and_moves_nothing_else`, `a_games_cursor_names_...` |
+             | `launched-not-null` | `launched` is declared not nullable | 6 failed, exit `101`, incl. `the_games_grid_order_is_the_generated_sort_clause` and `a_launch_order_puts_the_never_launched_group_last_either_way` |
+             | `default-every-view` | the Games default is applied to every view | 2 failed, exit `101`: `the_games_grid_order_is_the_generated_sort_clause` and the media cursor test — the **media** pins are what catch this |
+             | `default-wrong-view` | the Games default is wired to the media scope | 6 failed, exit `101`, incl. `a_vault_nobody_has_launched_reads_the_way_it_read` |
+             | `launched-not-games-only` | `GAMES_ONLY_SORT_FIELDS` drops `"launched"` | 3 failed, exit `101`: `the_media_box_offers_only_the_sorts_it_accepts`, `a_launch_orders_the_games_view_and_is_refused_by_the_media_view`, `a_sort_without_a_direction_means_the_fields_own` |
+             | `plan-fills-grid` | `for_query` fills `Sort::grid()` in again (the bug this card hit) | 4 failed, exit `101`: every test about the Games default, incl. `the_games_grid_walks_every_row_once_by_cursor` |
+             | `games-one-key` | `Sort::GAMES` drops its `updated_at` second key | 5 failed, exit `101`, incl. `a_vault_nobody_has_launched_reads_the_way_it_read` — a day-one vault falls to the `id` hash |
+             | `games-order-string` | the `IS NULL` term is removed from `GAMES_ORDER` | 1 failed, exit `101`: `the_games_grid_order_is_the_generated_sort_clause` — the shipped string and the generator come apart |
+             | `stamp-before-spawn` | the stamp fires before `spawn()` is checked | exit `101`: `a_launch_that_never_spawned_records_nothing` at `launcher.rs:490` — `assert_eq!(stamped, 0, "a failed spawn still recorded a launch")` |
+             | `stamp-is-not-a-second` | the stamp fires with a placeholder instead of the spawn's own second | exit `101`: `a_spawn_that_dies_at_once_is_still_recorded` at `launcher.rs:469` — the stamp must sit inside the seconds measured around the spawn |
+
+             The first desktop attempt at `stamp-before-spawn` moved the `FnOnce` call into the
+             function's error paths and **did not compile**, which is not an answer; run 2 keeps one
+             call site and moves *when* it fires, which is what the test reads.
+
+             Three of the eleven were run a second time during review, from separate backups, on the
+             restored tree — and each file came back byte-identical to the hash it had before:
+
+             | case | what fired | file hash, before the break and after the restore |
+             | --- | --- | --- |
+             | the Games default reaches every view | exit `101`, 2 failed: `a_row_value_cursor_is_the_wrong_comparison_for_a_mixed_direction_order`, `the_games_grid_order_is_the_generated_sort_clause` | `db.rs` `47CDB8775A86…FE8DD3465` |
+             | `mark_launched` also writes `updated_at` | exit `101`, 2 failed: `a_launch_records_one_second_and_moves_nothing_else`, `a_games_cursor_names_the_launch_order_and_says_when_it_has_no_launch` | same `db.rs` hash |
+             | `for_query` fills the grid default back in | exit `101`, 4 failed, incl. `a_vault_nobody_has_launched_reads_the_way_it_read` and `the_games_grid_walks_every_row_once_by_cursor` | `query.rs` `DFC150651215…410FF46650` |
+
+             **Review round.** The reviewer read the diff line by line and re-ran the gates above on
+             the tree after the restores; no code changed in review. Four doc fixes came out of it:
+             the `last_launched` fact had been pasted twice into `docs/DEVELOPMENT.md`, the no-index
+             reason appeared in four places and now has one home (invariant 46), this item's clippy
+             row rested on a warm 3.2 s run until the whole-workspace run above replaced it, and two
+             stale schema-version numbers in `docs/DEVELOPMENT.md` headings (v8 and v12) were dropped
+             in favour of pointing at `SCHEMA_VERSION`, which is where the number lives.
+
+             **Not measured, said out loud**
+
+             | thing | why |
+             | --- | --- |
+             | a real launch through the running app | no app was started here. `launcher::launch` is tested against a real `whoami.exe` spawn and a real `Command`, and `mark_launched` against a real vault, but nothing wired the two together in a running window |
+             | the column rendered on screen, and the grid sorted by it | no screenshot, no browser. `svelte-check` type-checks `ItemEditor.svelte`; it does not read the markup, and no test asserts the row's text |
+             | v17 against a real vault that predates it | the migration tests build an old-schema vault in a scratch folder. Nobody ran v17 over the operator's own vault file, and no timing was taken on a large one |
+             | the cost of the new order at 100 k items | `filter_scale_probe` was not run. It reads `db::GRID_ORDER` as "the grid order", so even running it would not measure the Games default |
+             | whether the Games grid wants an index | not run, so none shipped. This is the one open decision on the card |
+             | `sort:launched` typed by a person in the box | the parser, the refusal and the suggestion lists are tested in code; nobody typed it |
+             | a game opened outside the app staying `never` | that is the NULL path, and it is the path the migration tests exercise — but no external process was started to check it end to end |
+             | a failed stamp write | `launch_item` prints to stderr and still returns the launch. No test drives a write that fails |
+             | two launches inside the same second | `launch_secs()` is whole seconds; the ruling wants one date and not a count, so the collision is the accepted shape rather than a measured one |
+
+             Nothing was committed by the author of this item: the tree was left dirty with the files
+             this item names, on top of `d1cefed`, and the review round above is what committed and
+             pushed them. The commit hash is in the card's comment.
+
 ## 4. House rules that prevent whole classes of damage

@@ -4,6 +4,7 @@
 use crate::model::{Item, ItemKind, Status};
 use crate::query::{
     closed_values, computed_bands, keywords, Dir, Plan, Scope, Sort, SortField, SuggestCtx, Value,
+    GAMES_ONLY_SORT_FIELDS,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -277,6 +278,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     }
     if v < 16 {
         migrate_v16(conn)?;
+    }
+    if v < 17 {
+        migrate_v17(conn)?;
     }
     Ok(())
 }
@@ -719,6 +723,35 @@ fn migrate_v16(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(&format!(
         "BEGIN;\n{body}\nUPDATE meta SET value = '16' WHERE key = 'schema_version';\nCOMMIT;"
     ))?;
+    Ok(())
+}
+
+/// #125: `items.last_launched` — the whole second this app last spawned this game, NULL
+/// until it does. The shape is #4's (`launch_path`), the earlier column added to `items`:
+/// the column is **kept out of the base `CREATE`** so the `ALTER` runs exactly once on a
+/// fresh vault and on an existing one, and it is guarded on `pragma_table_info` so a run
+/// that reached this step before the version was written comes back through it as a no-op.
+///
+/// Two of the ruling's answers are visible as schema choices, which is where they belong:
+///
+/// | choice | why |
+/// | --- | --- |
+/// | `INTEGER` of whole seconds, not TEXT | the two stamps are TEXT because the grid's order has always read them as text, and `docs/DEVELOPMENT.md` keeps them one width for exactly that reason. A launch stamp is a count of seconds, so it orders numerically: no width rule, no padding pass, and nothing that can drift out of the identity #106 had to prove |
+/// | no `DEFAULT` | every row in a vault that predates this step is **never launched** — the ruling, and `ALTER TABLE` without a default is what leaves it that way. A `DEFAULT 0` would answer 1 January 1970 for a game nobody ever opened, and that is a statement about the world the vault cannot make (invariant 27) |
+/// | no index | the order ships without one, and invariant 46 in `docs/DEVELOPMENT.md` holds the reason: #97 measured that a nullable order needs one index **per direction**, and the 100 k-item scale measurement that would settle whether the games grid wants one was not run, so the choice is written down rather than guessed |
+fn migrate_v17(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_column(conn, "items", "last_launched") {
+        conn.execute_batch(
+            "BEGIN;
+            ALTER TABLE items ADD COLUMN last_launched INTEGER;
+            COMMIT;",
+        )?;
+    }
+    conn.execute_batch(
+        "BEGIN;
+        UPDATE meta SET value = '17' WHERE key = 'schema_version';
+        COMMIT;",
+    )?;
     Ok(())
 }
 
@@ -2192,6 +2225,27 @@ pub const GRID_ORDER: &str = " ORDER BY items.updated_at DESC, items.id";
 pub const AFTER_CURSOR: &str =
     " AND ((items.updated_at < ?) OR (items.updated_at = ? AND items.id > ?))";
 
+/// The **games** grid's default order (#125), spelled out for the same reason
+/// [`GRID_ORDER`] is: the page, the cursor that walks it, and the select-all id list are
+/// three readers of one order, and a hand-written constant is what keeps them from
+/// paraphrasing it three different ways. Newest launch first; inside each group, the order
+/// this grid always had; the `id` last. A game this app never spawned comes after every
+/// game it did — `Sort::order_clause` puts `expr IS NULL` ahead of a nullable key, which is
+/// the ruling's "never first" in SQL rather than in a UI.
+///
+/// The second key is not decoration. On the first run after this migration **every** game is
+/// in the never-launched group, so an order that named only the launch would sort the whole
+/// library by the `id` tie-break — a hash that holds no time at all, which reads as a grid
+/// that shuffled itself. With `updated_at DESC` behind it, a vault nobody has ever launched
+/// from this app shows the games grid exactly as it showed it yesterday, and the games that
+/// *have* been launched lift to the top as they happen.
+///
+/// Pinned against the generated clause by `the_games_grid_order_is_the_generated_sort_clause`,
+/// which also asserts that the media view's clause is still [`GRID_ORDER`] character for
+/// character — the ruling is that no other view's order moved.
+pub const GAMES_ORDER: &str = " ORDER BY items.last_launched IS NULL, items.last_launched DESC, \
+                               items.updated_at DESC, items.id";
+
 /// The row shape of one grid page, as its own function. Public for the same reason
 /// [`planned_where`] is: `filter_scale_probe` times the `OFFSET` page this stage
 /// replaced against the shipping statement, and a counter-example that selected a
@@ -2299,6 +2353,23 @@ pub fn after_clause(sort: &[Sort], cursor: &PageCursor) -> Option<(String, Vec<V
     Some((format!(" AND ({})", arms.join(" OR ")), params))
 }
 
+/// The order one view runs a plan in. A `sort:` the box typed wins in every view (#90);
+/// with none typed, the **view** decides, the same way the view decides which kinds exist
+/// (D14): the games grid leads with the newest launch ([`Sort::GAMES`], [`GAMES_ORDER`]) and
+/// every other view keeps [`Sort::GRID`] — the clause, the cursor and the statement it builds
+/// unchanged, byte for byte, from before this card (#125's ruling).
+///
+/// Public because the page statement, the cursor riding that page, and the select-all id list
+/// all read it. That is the three-readers rule `GRID_ORDER` was written for; the way they
+/// drift is one of them asking a different question, so they ask it of this one function.
+pub fn view_order(scope: Scope, plan: &Plan) -> Vec<Sort> {
+    if plan.sort.is_empty() && scope == Scope::Games {
+        Sort::games_grid()
+    } else {
+        plan.order().to_vec()
+    }
+}
+
 /// The page statement: the one predicate, then the cursor, then the order, then the
 /// limit. Public so `filter_scale_probe` times and explains the string production runs
 /// instead of a paraphrase of it - the `OFFSET` variant the probe compares that against
@@ -2306,23 +2377,25 @@ pub fn after_clause(sort: &[Sort], cursor: &PageCursor) -> Option<(String, Vec<V
 ///
 /// The order is whatever the plan's `sort:` terms asked for (#90), and the cursor is
 /// read against that same order: a cursor from a different sort is ignored, which is
-/// the card's "changing the sort resets to page 1".
+/// the card's "changing the sort resets to page 1". With no `sort:` in the plan the order
+/// is the **view's** own ([`view_order`]) — the games grid's newest launch (#125), every
+/// other view the newest update it has always had.
 pub fn page_statement(
     scope: Scope,
     plan: &Plan,
     after: Option<&PageCursor>,
     limit: i64,
 ) -> (String, Vec<Value>) {
-    let sort = plan.order();
-    let mut sql = format!("{}{}", page_columns(sort), planned_where(scope, plan));
+    let sort = view_order(scope, plan);
+    let mut sql = format!("{}{}", page_columns(&sort), planned_where(scope, plan));
     let mut params = plan.params.clone();
     if let Some(cursor) = after {
-        if let Some((clause, cursor_params)) = after_clause(sort, cursor) {
+        if let Some((clause, cursor_params)) = after_clause(&sort, cursor) {
             sql.push_str(&clause);
             params.extend(cursor_params);
         }
     }
-    sql.push_str(&Sort::order_clause(sort));
+    sql.push_str(&Sort::order_clause(&sort));
     sql.push_str(" LIMIT ?");
     params.push(Value::Int(limit));
     (sql, params)
@@ -2348,7 +2421,10 @@ pub fn page_statement(
 /// half is expensive depends on the query, so the caller decides: a keystroke belongs
 /// on [`page_items`], and the total belongs on the committed query.
 ///
-/// `ORDER BY updated_at DESC, items.id`: the id tie-break is not decoration. An
+/// With no `sort:` typed the order is the view's own ([`view_order`]): the games grid leads
+/// with the newest launch (#125, `GAMES_ORDER`), every other view keeps
+/// `ORDER BY updated_at DESC, items.id` (`GRID_ORDER`). Either way the id tie-break is not
+/// decoration. An
 /// importer stamps a dozen items with the same second, and with no tie-break the
 /// page-1 and page-2 sorts are independent, which repeats some rows and silently
 /// drops others — and a cursor could not be built from a row whose position in the
@@ -2403,8 +2479,8 @@ pub fn page_rows(
     limit: i64,
     after: Option<&PageCursor>,
 ) -> rusqlite::Result<(Vec<ItemSummary>, Option<PageCursor>)> {
-    let sort = plan.order();
-    let spec = Sort::spec(sort);
+    let sort = view_order(scope, plan);
+    let spec = Sort::spec(&sort);
     let keys = sort.len();
     let (sql, params) = page_statement(scope, plan, after, limit);
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -2523,7 +2599,7 @@ pub fn search_item_ids(
     let sql = format!(
         "SELECT items.id FROM items{}{}",
         planned_where(scope, plan),
-        Sort::order_clause(plan.order())
+        Sort::order_clause(&view_order(scope, plan))
     );
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(plan.params.iter()), |r| {
@@ -2935,10 +3011,13 @@ pub fn suggest(
             let fact_key = matches!(key, "type" | "has" | "stored");
             let mut values: Vec<String> = Vec::new();
             for value in closed_values(key) {
-                // `sort:status` is the one value the grammar knows and this view does
-                // not: a media item has no pipeline stage to order by (D14), so the
-                // parser refuses the term and the dropdown must not offer it.
-                if key == "sort" && *value == "status" && scope == Scope::Media {
+                // The words this view cannot order by: `sort:status`, because a media item
+                // has no pipeline stage (D14), and `sort:launched`, because nothing but a
+                // game is ever spawned (#125). The parser refuses both in the media box, so
+                // the dropdown must not offer them — and both sides read the same list
+                // ([`GAMES_ONLY_SORT_FIELDS`]) rather than each keeping its own.
+                if key == "sort" && scope == Scope::Media && GAMES_ONLY_SORT_FIELDS.contains(value)
+                {
                     continue;
                 }
                 if completes(value) {
@@ -3597,6 +3676,10 @@ pub struct ItemDetail {
     /// #18: optional per-game launcher override (absolute path to the .exe
     /// to start). Empty/None = auto-detect from the engine layout.
     pub launch_path: Option<String>,
+    /// #125: the whole second this app last spawned this game. `None` is **never launched
+    /// from here** — the app records only its own spawn (see [`mark_launched`]), so a game
+    /// started by hand outside it stays `None`, and that is the truth rather than a gap.
+    pub last_launched: Option<i64>,
     pub created_at: String,
     pub updated_at: String,
     pub has_thumb: bool,
@@ -3609,7 +3692,8 @@ pub fn get_item(conn: &Connection, id: &str) -> rusqlite::Result<Option<ItemDeta
         "SELECT id, kind, title, original_title, circle, status, version, notes,
                 launch_path,
                 created_at, updated_at,
-                EXISTS (SELECT 1 FROM media m WHERE m.item_id = items.id AND m.kind = 'thumb')
+                EXISTS (SELECT 1 FROM media m WHERE m.item_id = items.id AND m.kind = 'thumb'),
+                last_launched
          FROM items WHERE id = ?1",
     )?;
     let Some(base) = stmt
@@ -3627,6 +3711,7 @@ pub fn get_item(conn: &Connection, id: &str) -> rusqlite::Result<Option<ItemDeta
                 r.get::<_, String>(9)?,
                 r.get::<_, String>(10)?,
                 r.get::<_, bool>(11)?,
+                r.get::<_, Option<i64>>(12)?,
             ))
         })
         .ok()
@@ -3661,6 +3746,7 @@ pub fn get_item(conn: &Connection, id: &str) -> rusqlite::Result<Option<ItemDeta
         created_at: base.9,
         updated_at: base.10,
         has_thumb: base.11,
+        last_launched: base.12,
         sources,
         tags: tags_for_item(conn, id)?,
     }))
@@ -3676,6 +3762,27 @@ pub fn set_launch_path(
     let n = conn.execute(
         "UPDATE items SET launch_path = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, path, updated_at],
+    )?;
+    Ok(n > 0)
+}
+
+/// #125: record that this app has just spawned this game. One INTEGER of whole seconds, and
+/// nothing else.
+///
+/// Three of these are decisions, not details — all of them the ruling of 2026-12-31:
+///
+/// | rule | how the code says it |
+/// | --- | --- |
+/// | the app's own spawn, and nothing else | the only caller is the launch command. A game started by hand in Explorer is not recorded, so the column reads *never launched from here* instead of guessing at launches the app cannot see. A mod or tool launch (`mods.rs`) is not a game launch and does not stamp |
+/// | a launch whose process died at once counts | the caller stamps the moment `spawn()` returns, before anything could look at the child, and `launcher.rs`'s own test spawns a process that exits on its own to show the stamp still lands |
+/// | `updated_at` does **not** move | a launch is not an edit. Stamping it would make every view that orders or filters by `updated` jump on a launch, and `sort:updated` and the `updated:` predicate would start reporting openings as edits — one fact, one meaning (invariant 27) |
+///
+/// Answers `false` for an id with no row: a game deleted between resolving its launch plan and
+/// starting it has nothing to record, and the caller has no use for the difference.
+pub fn mark_launched(conn: &Connection, id: &str, at: i64) -> rusqlite::Result<bool> {
+    let n = conn.execute(
+        "UPDATE items SET last_launched = ?2 WHERE id = ?1",
+        params![id, at],
     )?;
     Ok(n > 0)
 }
@@ -9844,7 +9951,10 @@ mod tests {
     }
 
     /// The dropdown must not offer a word the box would then refuse: `sort:status` is
-    /// grammar, but a media item has no pipeline stage to order by (D14).
+    /// grammar, but a media item has no pipeline stage to order by (D14), and `sort:launched`
+    /// is grammar too and a media item is never spawned (#125). Both halves read the one
+    /// list, so the count that changed is the **games** one — a new word this view takes —
+    /// while the media count is the same nine it offered before this card.
     #[test]
     fn the_media_box_offers_only_the_sorts_it_accepts() {
         let conn = query_fixture();
@@ -9854,12 +9964,21 @@ mod tests {
             "the media view refuses this term: {media_rows:?}"
         );
         assert_eq!(media_rows.len(), 9, "{media_rows:?}");
+        assert!(
+            !media_rows.iter().any(|r| r.0 == "sort:launched"),
+            "a media item is never spawned, so this view cannot order by its launch: \
+             {media_rows:?}"
+        );
         let games_rows = suggestions(&conn, "sort:", Scope::Games);
         assert!(
             games_rows.iter().any(|r| r.0 == "sort:status"),
             "the games view does have a pipeline: {games_rows:?}"
         );
-        assert_eq!(games_rows.len(), 10, "{games_rows:?}");
+        assert_eq!(games_rows.len(), 11, "{games_rows:?}");
+        assert!(
+            games_rows.iter().any(|r| r.0 == "sort:launched"),
+            "the games view is the one view with launches to order by: {games_rows:?}"
+        );
         for (token, kind, count) in &media_rows {
             assert_eq!(*kind, "value", "{token}");
             assert_eq!(
@@ -9867,5 +9986,382 @@ mod tests {
                 "a sort field is grammar, not a countable fact about this vault"
             );
         }
+    }
+
+    // ---------- #125: the launch value, and the order it makes ----------
+
+    /// A game row carrying an update stamp and no launch — the shape every game in the
+    /// library is in before its first launch through this app, and the shape an existing
+    /// vault is in the moment v17 adds the column.
+    fn game_row(conn: &Connection, id: &str, updated: &str) {
+        conn.execute(
+            "INSERT INTO items (id, kind, title, status, created_at, updated_at)
+             VALUES (?1, 'game', ?2, 'seen', '1760000000', ?3)",
+            params![id, format!("Game {id}"), updated],
+        )
+        .unwrap();
+    }
+
+    fn launch_of(conn: &Connection, id: &str) -> Option<i64> {
+        conn.query_row(
+            "SELECT last_launched FROM items WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn column(conn: &Connection, item: &str, col: &str) -> String {
+        conn.query_row(
+            &format!("SELECT {col} FROM items WHERE id = ?1"),
+            params![item],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// v17 over a vault that predates it: the column arrives, and every game already in the
+    /// library is **never launched** — not `0`, not the second the migration happened to
+    /// run. The rewind (`DROP COLUMN`, version back to 16) is the same form #109's v16 test
+    /// uses, so what is being re-opened is a vault that genuinely has no launch column.
+    ///
+    /// `0` is ruled out at the schema and not by convention: the `dflt_value` row is the
+    /// proof that a row the migration never touched — including one inserted next month —
+    /// answers NULL rather than a date in 1970 (invariant 27, and the ruling's first
+    /// sentence).
+    #[test]
+    fn a_vault_that_predates_the_launch_gets_an_empty_one() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for (id, updated) in [("g1", "1760000300"), ("g2", "1760000200")] {
+            game_row(&conn, id, updated);
+        }
+        conn.execute("ALTER TABLE items DROP COLUMN last_launched", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '16' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            !has_column(&conn, "items", "last_launched"),
+            "the rewind did not rewind, so this test would prove nothing"
+        );
+
+        init_schema(&conn).unwrap(); // the first open after this card ships
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        assert!(has_column(&conn, "items", "last_launched"));
+        for id in ["g1", "g2"] {
+            assert_eq!(launch_of(&conn, id), None, "{id} got a launch it never had");
+        }
+        let dflt: Option<String> = conn
+            .query_row(
+                "SELECT dflt_value FROM pragma_table_info('items') WHERE name = 'last_launched'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dflt, None, "a default would answer an invented date");
+
+        game_row(&conn, "g3", "1760000400");
+        assert_eq!(
+            launch_of(&conn, "g3"),
+            None,
+            "a game added after the migration is never launched either"
+        );
+        // A second open does not re-run the `ALTER`, which SQLite would refuse. The guard
+        // is what makes a run that died between the column and the version row recoverable.
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        assert_eq!(launch_of(&conn, "g1"), None);
+    }
+
+    /// What a launch writes: one INTEGER of whole seconds, and nothing else. The next
+    /// launch replaces it rather than counting, which is the ruling's *one date, no count*;
+    /// `updated_at` holds still, which is what keeps `sort:updated` and the `updated:`
+    /// predicate reporting edits instead of openings; and a row that is no longer there is
+    /// answered as `false` rather than as an error, because the caller has already started
+    /// the game and has no use for the difference.
+    #[test]
+    fn a_launch_records_one_second_and_moves_nothing_else() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        game_row(&conn, "g1", "1760000100");
+        let created = column(&conn, "g1", "created_at");
+        let updated = column(&conn, "g1", "updated_at");
+
+        assert!(mark_launched(&conn, "g1", 1760000200).unwrap());
+        assert_eq!(launch_of(&conn, "g1"), Some(1760000200));
+        assert_eq!(
+            column(&conn, "g1", "created_at"),
+            created,
+            "a launch is not a re-add"
+        );
+        assert_eq!(
+            column(&conn, "g1", "updated_at"),
+            updated,
+            "a launch is not an edit, so the updated order and the `updated:` filter do not move"
+        );
+
+        assert!(mark_launched(&conn, "g1", 1760000900).unwrap());
+        assert_eq!(
+            launch_of(&conn, "g1"),
+            Some(1760000900),
+            "the newest launch wins"
+        );
+        let kept: i64 = conn
+            .query_row(
+                "SELECT count(last_launched) FROM items WHERE id = 'g1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 1, "two launches, one value");
+        assert_eq!(
+            column(&conn, "g1", "updated_at"),
+            updated,
+            "and still no edit"
+        );
+
+        assert!(
+            !mark_launched(&conn, "no-such-item", 1760001000).unwrap(),
+            "a game deleted between its launch plan and its spawn has nothing to record"
+        );
+    }
+
+    /// The grid's new default, run over a library that has both groups in it: the games this
+    /// app launched come first, newest launch first, and the games it never opened come
+    /// **last** — in either direction, like every other unmeasured fact (invariant 27). The
+    /// never-launched games are also the newest *updates* in the library, so any order that
+    /// led with a stranger would show up on the first row.
+    #[test]
+    fn the_games_grid_leads_with_the_newest_launch_and_never_with_a_never_launched_one() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for (id, updated) in [
+            ("g1", "1760000300"),
+            ("g2", "1760000400"),
+            ("g3", "1760000100"),
+            ("g4", "1760000200"),
+        ] {
+            game_row(&conn, id, updated);
+        }
+        for (id, at) in [("g1", 1760000500_i64), ("g3", 1760000700)] {
+            mark_launched(&conn, id, at).unwrap();
+        }
+        assert_eq!(
+            matched(&conn, "", Scope::Games),
+            ["g3", "g1", "g2", "g4"],
+            "the box with nothing typed: newest launch first, then the never-launched games"
+        );
+        // A word that is typed still means the one key it names (#90), and the unlaunched
+        // group is still last going upwards — which is the case a `0` would get wrong, since
+        // a zero would lead an ascending list with a date from 1970.
+        assert_eq!(
+            matched(&conn, "sort:launched:desc", Scope::Games),
+            ["g3", "g1", "g2", "g4"]
+        );
+        assert_eq!(
+            matched(&conn, "sort:launched:asc", Scope::Games),
+            ["g1", "g3", "g2", "g4"],
+            "never launched is last, not first and not oldest"
+        );
+    }
+
+    /// The other half of the ruling, measured rather than asserted: a vault in which nothing
+    /// has ever been launched shows the games grid the order it showed before this card —
+    /// newest update first, same rows, same positions. This is why the games order carries a
+    /// second key: on that first run every row ties on the launch, and an order naming only
+    /// the launch would fall through to the `id` tie-break, which is a hash and holds no
+    /// time. The ids here are in the opposite order to the stamps, so an order that did fall
+    /// through to the id would say so.
+    #[test]
+    fn a_vault_nobody_has_launched_reads_the_way_it_read() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for (id, updated) in [
+            ("a1", "1760000100"),
+            ("b2", "1760000300"),
+            ("c3", "1760000200"),
+        ] {
+            game_row(&conn, id, updated);
+        }
+        let bare = matched(&conn, "", Scope::Games);
+        assert_eq!(
+            bare,
+            ["b2", "c3", "a1"],
+            "newest update first, as it always was"
+        );
+        assert_eq!(
+            bare,
+            matched(&conn, "sort:updated:desc", Scope::Games),
+            "and the same list a person would get by typing the order this view used to have"
+        );
+
+        // Launching one game lifts that game and moves nothing else. The launch is the
+        // oldest stamp in the fixture, so this is the strongest case: it leads on the launch
+        // alone, not by luck of its update stamp.
+        mark_launched(&conn, "a1", 1760000000).unwrap();
+        assert_eq!(matched(&conn, "", Scope::Games), ["a1", "b2", "c3"]);
+    }
+
+    /// The games default exists as a hand-written string and as a generated clause, and this
+    /// pins that they are the same text — the way
+    /// `the_grid_order_is_the_generated_sort_clause` pins the grid's own, and for the same
+    /// reason: the page statement, the cursor that walks it, and the select-all id list are
+    /// three readers of one order. The same test says the **other** view did not move: the
+    /// media clause and the tail of the media page statement are still `GRID_ORDER`,
+    /// character for character, which is the ruling's "games only" (#125).
+    #[test]
+    fn the_games_grid_order_is_the_generated_sort_clause() {
+        assert_eq!(Sort::order_clause(Sort::GAMES), GAMES_ORDER);
+        assert_eq!(
+            Sort::order_clause(&view_order(Scope::Games, &Plan::default())),
+            GAMES_ORDER
+        );
+        assert_eq!(
+            Sort::order_clause(&view_order(Scope::Media, &Plan::default())),
+            GRID_ORDER,
+            "the media grid's order did not move"
+        );
+        assert_eq!(view_order(Scope::Media, &Plan::default()), Sort::GRID);
+
+        // A word typed still wins in either view (#90).
+        let typed = query::parse("sort:title:desc", Scope::Games)
+            .unwrap()
+            .plan();
+        assert_eq!(
+            Sort::order_clause(&view_order(Scope::Games, &typed)),
+            Sort::order_clause(typed.order()),
+            "a typed sort must not be quietly widened to the view's default"
+        );
+        assert_ne!(
+            Sort::order_clause(&view_order(Scope::Games, &typed)),
+            GAMES_ORDER
+        );
+
+        // The statements production runs, not a paraphrase of them.
+        let (games_sql, _) = page_statement(Scope::Games, &Plan::default(), None, 60);
+        assert!(
+            games_sql.ends_with(&format!("{GAMES_ORDER} LIMIT ?")),
+            "{games_sql}"
+        );
+        assert!(
+            games_sql.contains("items.last_launched AS _key0"),
+            "the cursor has to be rebuilt from the column the row was ordered by: {games_sql}"
+        );
+        let (media_sql, _) = page_statement(Scope::Media, &Plan::default(), None, 60);
+        assert!(
+            media_sql.ends_with(&format!("{GRID_ORDER} LIMIT ?")),
+            "{media_sql}"
+        );
+        assert!(
+            !media_sql.contains("last_launched"),
+            "the media page does not order by, or even read, a launch: {media_sql}"
+        );
+    }
+
+    /// Every row once and none twice, walking the games grid by cursor under the new default
+    /// — the failure this pins is a page 2 that starts in the wrong place, which is what a
+    /// cursor built against one order and read against another does. Both groups are in the
+    /// library, and the interesting cursor is the one on a never-launched row: its first key
+    /// has no value, so the predicate has to fall to the second key and then the id.
+    #[test]
+    fn the_games_grid_walks_every_row_once_by_cursor() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for i in 0..7 {
+            game_row(&conn, &format!("g{i}"), &format!("{}", 1760000000 + i));
+        }
+        for (id, at) in [
+            ("g1", 1760001000_i64),
+            ("g3", 1760002000),
+            ("g5", 1760001500),
+        ] {
+            mark_launched(&conn, id, at).unwrap();
+        }
+        let plan = query::parse("", Scope::Games).unwrap().plan();
+        let whole = matched(&conn, "", Scope::Games);
+        assert_eq!(whole, ["g3", "g5", "g1", "g6", "g4", "g2", "g0"]);
+
+        let mut seen: Vec<String> = Vec::new();
+        let mut cursor: Option<PageCursor> = None;
+        for _ in 0..16 {
+            let page = search_items(&conn, Scope::Games, &plan, 2, cursor.as_ref(), false).unwrap();
+            if page.items.is_empty() {
+                break;
+            }
+            seen.extend(page.items.into_iter().map(|i| i.id));
+            cursor = page.next_cursor;
+        }
+        assert_eq!(
+            seen, whole,
+            "the pages read one after another are the whole result, in order, each row once"
+        );
+        assert_eq!(
+            seen.len(),
+            whole.len(),
+            "a repeated row would still be a shorter list than the walk claims"
+        );
+    }
+
+    /// The cursor names the order it was read from, and the games grid's default is not the
+    /// media grid's: a cursor from one cannot locate a position in the other, so the caller
+    /// starts at page 1 instead of comparing a launch stamp against an update stamp
+    /// (`a_cursor_from_another_sort_starts_at_page_one` is the same rule on the media side).
+    /// A never-launched row's cursor is spelled with a `null` first key, which is what
+    /// `after_clause` reads as "the last group".
+    #[test]
+    fn a_games_cursor_names_the_launch_order_and_says_when_it_has_no_launch() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        for (id, updated) in [("g1", "1760000200"), ("g2", "1760000100")] {
+            game_row(&conn, id, updated);
+        }
+        mark_launched(&conn, "g1", 1760000500).unwrap();
+        let plan = query::parse("", Scope::Games).unwrap().plan();
+        let (items, cursor) = page_rows(&conn, Scope::Games, &plan, 1, None).unwrap();
+        assert_eq!(items[0].id, "g1");
+        let cursor = cursor.expect("a launched row leads, and a row has a cursor");
+        assert_eq!(cursor.sort, "launched:desc,updated:desc");
+        assert_eq!(
+            cursor.keys,
+            [
+                Some(CursorValue::Int(1760000500)),
+                Some(CursorValue::Text("1760000200".into()))
+            ],
+            "the launch the row was ordered by, then the stamp, both as the row answered them"
+        );
+        assert!(
+            after_clause(Sort::GRID, &cursor).is_none(),
+            "the media grid's order must refuse this cursor, not compare a launch against a stamp"
+        );
+
+        // The never-launched row: no first key, and the predicate that walks it says
+        // `last_launched IS NULL` rather than binding anything.
+        let (items, cursor) = page_rows(&conn, Scope::Games, &plan, 2, None).unwrap();
+        assert_eq!(
+            items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["g1", "g2"]
+        );
+        let cursor = cursor.expect("the second row is the never-launched one");
+        assert_eq!(cursor.id, "g2");
+        assert_eq!(
+            cursor.keys,
+            [None, Some(CursorValue::Text("1760000100".into()))],
+            "never launched is a missing key, not a zero"
+        );
+        let (clause, params) = after_clause(&view_order(Scope::Games, &plan), &cursor)
+            .expect("a cursor from this order is a position in it");
+        assert!(
+            clause.contains("(items.last_launched IS NULL)"),
+            "the equal arm for a key with no value: {clause}"
+        );
+        assert!(!clause.contains("items.last_launched <"), "{clause}");
+        assert_eq!(
+            params.first(),
+            Some(&Value::Text("1760000100".into())),
+            "the first bind is the update stamp, since the launch key has nothing to bind"
+        );
     }
 }

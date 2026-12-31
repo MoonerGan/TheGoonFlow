@@ -233,6 +233,14 @@ pub enum SortField {
     Status,
     Added,
     Updated,
+    /// The second this app last spawned this game (#125), in `items.last_launched`. It is
+    /// the one sortable field with a **writer that is also a decision**: only
+    /// `launcher::launch` stamps, so a game started by hand outside the app stays NULL,
+    /// which is the ruling's point — a column that quietly lied about a launch nobody made
+    /// is worse than a column that says nobody launched it. NULL means never launched
+    /// through here, and it sorts **last in either direction**, like any unmeasured fact
+    /// (invariant 27); it is not zero, and a `0` would be a date in 1970.
+    Launched,
     /// The bytes of the item's biggest measured original — the same two places
     /// `size>` compares ([`fact_pair`]), so `sort:size` orders exactly the set
     /// `size>100mb` selects.
@@ -264,6 +272,7 @@ impl SortField {
         (SortField::Status, "status"),
         (SortField::Added, "added"),
         (SortField::Updated, "updated"),
+        (SortField::Launched, "launched"),
         (SortField::Size, "size"),
         (SortField::Length, "length"),
         (SortField::Width, "width"),
@@ -280,11 +289,12 @@ impl SortField {
 
     /// The same list as words, built from [`SortField::ALL`] at compile time so the
     /// vocabulary the parser reads and the vocabulary the autocomplete offers cannot
-    /// drift apart - and a length mismatch fails the build rather than a test.
-    const NAMES: [&'static str; 10] = {
-        let mut out = [""; 10];
+    /// drift apart - and a length mismatch fails the build rather than a test. The length
+    /// is `ALL`'s own, so a new word is one edit here instead of three (#125).
+    const NAMES: [&'static str; Self::ALL.len()] = {
+        let mut out = [""; Self::ALL.len()];
         let mut i = 0;
-        while i < 10 {
+        while i < Self::ALL.len() {
             out[i] = Self::ALL[i].1;
             i += 1;
         }
@@ -318,7 +328,9 @@ impl SortField {
     /// list takes, and the only source [`SortField::expr`] reads, so the two spellings
     /// cannot name different columns. The two stamps are TEXT holding epoch seconds, all
     /// one width, which `db.rs`'s stamp-width test pins — the same reason `GRID_ORDER`
-    /// has always ordered them as text.
+    /// has always ordered them as text. `last_launched` is the exception worth naming: it
+    /// is an INTEGER of whole seconds (#125), so its order is SQLite's numeric order and
+    /// the one-width rule does not reach it.
     pub fn column(self) -> &'static str {
         match self {
             SortField::Title => "title",
@@ -326,6 +338,7 @@ impl SortField {
             SortField::Status => "status",
             SortField::Added => "created_at",
             SortField::Updated => "updated_at",
+            SortField::Launched => "last_launched",
             SortField::Size => "fact_bytes",
             SortField::Length => "fact_duration_ms",
             SortField::Width => "fact_width",
@@ -334,9 +347,9 @@ impl SortField {
         }
     }
 
-    /// Whether the column can hold a NULL. The five `items` columns are `NOT NULL` in
-    /// the schema except `circle`; every fact key is unmeasured-until-probed, so it
-    /// can. This is what decides whether the `ORDER BY` needs a nulls-last arm: a
+    /// Whether the column can hold a NULL. The `items` columns are `NOT NULL` in the
+    /// schema except `circle` and `last_launched`; every fact key is unmeasured-until-probed,
+    /// so it can. This is what decides whether the `ORDER BY` needs a nulls-last arm: a
     /// column that cannot be NULL does not need one, and leaving it out is what keeps
     /// the grid's own order index-usable ([`Sort::order_clause`]).
     ///
@@ -345,6 +358,12 @@ impl SortField {
     /// measurement, so a zero-tag item sits at the top of `sort:tags:asc` rather than in
     /// the "nobody measured this" group at the end. An item with no tags has a counted
     /// answer of zero tags.
+    ///
+    /// `last_launched` is the other way round on purpose (#125, the ruling of 2026-12-31):
+    /// a game this app has never spawned has **no launch to report**, and `0` would be a
+    /// date — 1 January 1970 — so the column stays NULL and the nulls-last arm puts every
+    /// never-launched game after every dated one, in either direction. That is invariant 27
+    /// read as the card asked: unknown is not zero, and it is never first.
     pub fn nullable(self) -> bool {
         !matches!(
             self,
@@ -365,6 +384,7 @@ impl SortField {
         match self {
             SortField::Added
             | SortField::Updated
+            | SortField::Launched
             | SortField::Size
             | SortField::Length
             | SortField::Width
@@ -395,14 +415,44 @@ impl Sort {
         Sort::GRID.to_vec()
     }
 
+    /// The **games** grid's own default, for a box that spells no `sort:` (#125): newest
+    /// launch first, and inside each group the order this grid always had. Two keys, and
+    /// the second one is the whole point. Every game in a vault that has never launched
+    /// through this app is in the never-launched group, so on that first run the games grid
+    /// reads exactly as it did before this card — newest update first. Ordered by the launch
+    /// alone, that first run would fall through to the `id` tie-break, which is a hash and
+    /// holds no time at all, and a library nobody has launched would read as shuffled. The
+    /// id still closes the list, and a `sort:` the box types still means the one key it
+    /// names (#90).
+    pub const GAMES: &'static [Sort] = &[
+        Sort {
+            field: SortField::Launched,
+            dir: Dir::Desc,
+        },
+        Sort {
+            field: SortField::Updated,
+            dir: Dir::Desc,
+        },
+    ];
+
+    pub fn games_grid() -> Vec<Sort> {
+        Sort::GAMES.to_vec()
+    }
+
     /// The order for a query: the `sort:` terms in the order they were typed (left to
-    /// right is precedence, #90), or the grid's own order when the box spells none.
+    /// right is precedence, #90), and **nothing else** — an empty list is the honest answer
+    /// for a box that spelled no order (#125).
+    ///
+    /// Filling the grid's own order in here was the old shape, and it was the wrong place
+    /// for it: once a default was baked in, no reader could tell "the box said nothing"
+    /// apart from "the box typed the default", and the games grid needs exactly that
+    /// difference to lead with the newest launch while a typed `sort:updated` still means
+    /// the one key it names. So the order a plan runs in is decided by whoever runs it:
+    /// [`Plan::order`] for a reader that has no view (the media grid's newest update, as it
+    /// always was), and `db::view_order` for a grid that does — the same rule that decides
+    /// which kinds a view has (D14).
     pub fn for_query(query: &Query) -> Vec<Sort> {
-        if query.sorts.is_empty() {
-            Sort::grid()
-        } else {
-            query.sorts.clone()
-        }
+        query.sorts.clone()
     }
 
     /// The full `ORDER BY` for a list of keys: each key as written, then the id
@@ -806,6 +856,21 @@ enum Parsed {
 
 /// Keywords only the Games view may use.
 pub const GAMES_ONLY_KEYWORDS: &[&str] = &["status"];
+
+/// The `sort:` words only the Games view can order by. `status` is D14 — a media item has
+/// no pipeline stage. `launched` is #125: nothing but a game is ever spawned, so a media
+/// grid ordered by it is every row tied on a column that stays NULL for the life of the
+/// vault. A word this view refuses must appear neither in its own hint nor in the
+/// dropdown, which is the rule the `status:` half already keeps (a near-miss hint that
+/// offers a term the box refuses two keystrokes later is the failure #90 named).
+pub const GAMES_ONLY_SORT_FIELDS: &[&str] = &["status", "launched"];
+
+/// Whether this view can order by this field. `db.rs`'s dropdown and [`sort_words`] both
+/// read this, so the list a person is offered, the list an error prints, and the term the
+/// parser accepts are one rule and not three.
+pub fn sort_field_offered(field: SortField, scope: Scope) -> bool {
+    !(scope == Scope::Media && GAMES_ONLY_SORT_FIELDS.contains(&field.name()))
+}
 
 /// The file extensions that mean "video" to GoonFlow. `type:video` needs this
 /// because a `file://` video is never vaulted (D17), so the only fact about it
@@ -1343,13 +1408,13 @@ fn parse_predicate(rest: &str, token: &str, scope: Scope) -> Result<Option<Predi
 }
 
 /// The fields this view can order by, spelled the way they are typed:
-/// `sort:title sort:size …`. `status` is a Games word (D14), so the media list leaves it
-/// out: an error that told a media grid to type `sort:status` would send the reader to a
-/// term this same view then refuses.
+/// `sort:title sort:size …`. `status` and `launched` are Games words (D14, #125), so the
+/// media list leaves them out: an error that told a media grid to type `sort:status` would
+/// send the reader to a term this same view then refuses.
 fn sort_words(scope: Scope) -> String {
     SORT_FIELDS
         .iter()
-        .filter(|f| !(**f == "status" && scope == Scope::Media))
+        .filter(|f| !(scope == Scope::Media && GAMES_ONLY_SORT_FIELDS.contains(*f)))
         .map(|f| format!("sort:{f}"))
         .collect::<Vec<String>>()
         .join(" ")
@@ -1386,13 +1451,17 @@ fn sort_term(value: &str, token: &str, scope: Scope) -> Result<Sort, ParseError>
         ));
     };
     // D14 in the grammar rather than in the rails: a media item has no pipeline status
-    // to order by, which is why the media box already refuses `status:` as a filter.
-    if field == SortField::Status && scope == Scope::Media {
+    // to order by, which is why the media box already refuses `status:` as a filter, and a
+    // media item has no launch to order by either, because only a game is ever spawned
+    // (#125). The word named is the field's own, and the list beside it is the one this
+    // view takes — so the hint never offers the term it has just refused.
+    if !sort_field_offered(field, scope) {
         return Err(bad(
             token,
             format!(
-                "`status:` is a Games word, so this view cannot order by it - the fields \
-                 here are {}",
+                "`{}:` is a Games word, so this view cannot order by it - the fields here \
+                 are {}",
+                field.name(),
                 sort_words(scope)
             ),
         ));
@@ -1921,10 +1990,15 @@ pub struct Plan {
     /// probe and the UI's query diagnostic print it, which is how "the plan changed" stops
     /// being a guess (decision 13, condition 4).
     pub shapes: Vec<ShapeNote>,
-    /// The grid's order for this query: the `sort:` terms in typed order, or the grid's
-    /// own newest-first order when the box spells none (#90). It travels on the plan so
-    /// the page, its cursor and *select all* cannot each re-derive the order and drift:
-    /// one statement, three readers, the same agreement `GRID_ORDER` was written to keep.
+    /// The grid's order for this query: the `sort:` terms in typed order, and empty when the
+    /// box spells none (#90). It travels on the plan so the page, its cursor and *select all*
+    /// cannot each re-derive the order and drift: one statement, three readers, the same
+    /// agreement `GRID_ORDER` was written to keep.
+    ///
+    /// Empty is a value, not a gap: it is what lets a grid that has a default of its own tell
+    /// "nothing was typed" from "the default was typed", and that is how the games grid leads
+    /// with the newest launch while `sort:updated:desc` still means one key (#125). A reader
+    /// with no view asks [`Plan::order`], which answers the order the grid has always had.
     pub sort: Vec<Sort>,
 }
 
@@ -4873,11 +4947,12 @@ mod tests {
         }
         // Every word **this view** takes has a row above, so a field added to
         // [`SortField::ALL`] cannot ship without saying what its bare spelling means.
-        // `status` is the one exception and it is not an accident: a media item has no
-        // pipeline stage, so `media()` refuses the term, and its default is pinned in
-        // `sort_terms_are_precedence_left_to_right`, which reads a games query.
+        // The two words this view does not take are the exception, and they are not an
+        // accident: `media()` refuses both, and each one's default is pinned in a games
+        // query instead — `sort_terms_are_precedence_left_to_right` for `status`, and
+        // `sort:launched` two assertions below it (#125).
         for (field, word) in SortField::ALL {
-            if *field == SortField::Status {
+            if !sort_field_offered(*field, Scope::Media) {
                 continue;
             }
             assert!(
@@ -4927,6 +5002,17 @@ mod tests {
                     dir: Dir::Desc
                 },
             ]
+        );
+        // A launch is a magnitude of time, so its bare spelling is newest first (#125) —
+        // the same reading `sort:added` and `sort:updated` already have, and the word the
+        // games grid runs with nothing typed.
+        assert_eq!(
+            games("sort:launched").sorts,
+            [Sort {
+                field: SortField::Launched,
+                dir: Dir::Desc
+            }],
+            "`sort:launched` got the wrong default in the one view that has launches"
         );
         let plain = media("big_breasts -has:tags").plan();
         let sorted = media("big_breasts sort:size:asc -has:tags").plan();
@@ -5155,6 +5241,103 @@ mod tests {
                 .any(|term| term.contains("IS NULL")),
             "the size index lost its nulls-last term: {:?}",
             Sort::index_terms(&size)
+        );
+    }
+
+    /// #125's view rule in one place: `sort:launched` is a word the games box takes, and a
+    /// word the media box refuses — a media item is never spawned, so an order over that
+    /// column would leave every row tied on a value the vault never writes. The refusal is
+    /// the same shape as `sort:status`'s (D14), and the hint it prints does not offer the
+    /// word it has just refused.
+    #[test]
+    fn a_launch_orders_the_games_view_and_is_refused_by_the_media_view() {
+        let q = games("sort:launched:asc");
+        assert_eq!(
+            q.sorts,
+            [Sort {
+                field: SortField::Launched,
+                dir: Dir::Asc
+            }]
+        );
+        assert!(
+            SORT_FIELDS.contains(&"launched"),
+            "the word parses but is not offered"
+        );
+        assert!(
+            !sort_field_offered(SortField::Launched, Scope::Media),
+            "the media view can order by a launch"
+        );
+        assert!(sort_field_offered(SortField::Launched, Scope::Games));
+
+        let e = error("sort:launched", Scope::Media);
+        assert!(e.message.contains("Games word"), "{}", e.message);
+        assert!(
+            !e.message.contains("sort:launched"),
+            "the hint must not offer the word it just refused: {}",
+            e.message
+        );
+        // And the near-miss hint for any other word in this view leaves it out too.
+        assert!(
+            !error("sort:tile", Scope::Media)
+                .message
+                .contains("sort:launched"),
+            "the media hint offered a field this view refuses: {}",
+            error("sort:tile", Scope::Media).message
+        );
+    }
+
+    /// A launch the app has never made is **no value**, not zero, so the launch order carries
+    /// the unmeasured arm in both directions — the same rule #97 measured as the difference
+    /// between 37 ms and 186 ms, and the ruling's "never first". A `0` would sort a
+    /// never-launched game to the top of an ascending launch list with a date from 1970.
+    #[test]
+    fn a_launch_order_puts_the_never_launched_group_last_either_way() {
+        assert!(
+            SortField::Launched.nullable(),
+            "a column that cannot be NULL cannot say *never launched*"
+        );
+        for dir in [Dir::Asc, Dir::Desc] {
+            let sort = [Sort {
+                field: SortField::Launched,
+                dir,
+            }];
+            let clause = Sort::order_clause(&sort);
+            assert_eq!(
+                clause,
+                format!(
+                    " ORDER BY items.last_launched IS NULL, items.last_launched {}, items.id",
+                    dir.sql()
+                ),
+                "the launch order lost or grew a term going {}",
+                dir.sql()
+            );
+            assert!(
+                clause.starts_with(" ORDER BY items.last_launched IS NULL,"),
+                "the unmeasured arm has to come first, or an unlaunched game leads: {clause}"
+            );
+        }
+        // The games grid's default is that key, newest first, with the order this view always
+        // had behind it — and it is the only view whose default is not `Sort::GRID`.
+        assert_eq!(
+            Sort::GAMES,
+            [
+                Sort {
+                    field: SortField::Launched,
+                    dir: Dir::Desc
+                },
+                Sort {
+                    field: SortField::Updated,
+                    dir: Dir::Desc
+                },
+            ]
+        );
+        assert_ne!(Sort::GAMES, Sort::GRID);
+        assert_eq!(
+            Sort::GRID,
+            [Sort {
+                field: SortField::Updated,
+                dir: Dir::Desc
+            }]
         );
     }
 

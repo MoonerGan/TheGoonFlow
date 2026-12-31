@@ -140,6 +140,8 @@ export type ItemDetail = {
   version: string | null;
   notes: string;
   launchPath: string | null;
+  /** unix seconds of this app's own last spawn; null = never launched from here (#125) */
+  lastLaunched: number | null;
   createdAt: string;
   updatedAt: string;
   hasThumb: boolean;

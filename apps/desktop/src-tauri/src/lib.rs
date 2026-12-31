@@ -2755,13 +2755,29 @@ fn preview_launch(
 }
 
 /// Resolve and start it. Games keep running after the app closes.
+///
+/// Starting a game is also the only thing that ever records one (#125): the second the child
+/// spawned goes into `items.last_launched`, which is the value the game shows and the value
+/// the games grid now orders itself by. Nothing else writes it — not *Set launcher*, not a
+/// mod or tool launch, not a game started by hand in Explorer — so the column can say *never
+/// launched from here* about a game this app never spawned, instead of guessing at launches
+/// it cannot see.
 #[tauri::command]
 fn launch_item(
     state: tauri::State<'_, AppState>,
     item_id: String,
 ) -> Result<launcher::LaunchPlan, String> {
     let plan = plan_for(&state, &item_id)?;
-    launcher::launch(&plan)
+    let inner = state.inner.lock().unwrap();
+    let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+    launcher::launch(&plan, |secs| {
+        if let Err(e) = goon_core::db::mark_launched(&opened.conn, &item_id, secs) {
+            // The game is already running: losing its stamp is worth naming, not worth
+            // failing the launch over. This is the one place the loss can be said, because
+            // this is the only place a launch is ever recorded.
+            eprintln!("launch: could not record this launch of {item_id}: {e}");
+        }
+    })
 }
 
 #[tauri::command]

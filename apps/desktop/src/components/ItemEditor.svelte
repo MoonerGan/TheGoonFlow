@@ -476,6 +476,12 @@
     try {
       const r = await launchItem(item.id);
       launchPlan = r;
+      if (r.ok) {
+        // The launch is the value this row shows and the value the games grid now orders
+        // itself by, so both are re-read rather than left showing the second before it (#125).
+        detail = await getItem(item.id);
+        onChanged();
+      }
       toast(
         r.ok ? `launched${r.pid ? ` (pid ${r.pid})` : ""} — ${r.exe}` : (r.note ?? "the launch did not start, and gave no reason"),
         r.ok ? "info" : "warn",
@@ -801,6 +807,21 @@
             Launch
             <span class="hint">— {launchPlan?.engine ? `detected ${launchPlan.engine}` : "start it from the library"}</span>
           </div>
+          {#if detail}
+            <div class="fact-row">
+              <span class="fact-key">Last launched</span>
+              {#if detail.lastLaunched}
+                <span class="fact-val">{when(String(detail.lastLaunched))}</span>
+              {:else}
+                <span
+                  class="fact-val"
+                  title="only a launch this app started itself is recorded; one opened by hand is not"
+                >
+                  never
+                </span>
+              {/if}
+            </div>
+          {/if}
           {#if launchPlan?.note && !launchPlan?.ok}
             <p class="hint">{launchPlan.note}</p>
           {/if}

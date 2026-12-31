@@ -394,6 +394,9 @@ proxy if you set one).
   and links that folder, so **▶ Launch** lights up. **Open Folder** opens the
   folder the game's files are in — for a game still inside an archive, that is
   the folder holding the archive. The game keeps running if you close the app.
+  The editor shows **Last launched** (the date, or `never`), and the Games grid
+  leads with the newest launch — games this app has never launched sit at the
+  bottom, and one you started outside the app stays `never`.
 - **Mods & tools (game editor):** register the helper tools you already use —
   **MTool**, **Cheat Engine** (started; you attach inside it), or any patcher
   with saved arguments (`{game}` expands to the game's exe). Each row gets a ▶

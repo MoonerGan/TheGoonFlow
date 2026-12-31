@@ -231,7 +231,7 @@ crates/
   vault/        crypto core: Argon2id KDF → XChaCha20-Poly1305-wrapped data key
                 → SQLCipher PRAGMA key; nuke = shred keyfile first, then files
   locator/      flow.cfg pointer + volume-label resolution (drive-letter agnostic)
-  goon-core/    domain model, SQLite schema (v8), media pipeline (thumbnail gen,
+  goon-core/    domain model, SQLite schema, media pipeline (thumbnail gen,
                 sha256 dedup, BLOB storage)
   goonflow-mcp/ #134: the MCP sidecar as its own exe — stdio MCP, a pointer file,
                 tools/list generated from tauri::generate_handler!, every failure
@@ -287,14 +287,20 @@ tools/
   make-icon.ps1     regenerates src-tauri/icons
 ```
 
-## 3. Data model cheat sheet (schema v12, `goon-core/src/db.rs`)
+## 3. Data model cheat sheet (`goon-core/src/db.rs`)
 
 - `items` — one row per tracked thing. `kind`: game/gallery/post. `status`:
   pipeline stage (seen/tracking/wishlist/downloaded/played). `version` is a
   first-class column. **Completion is NOT a status** — it's a `user_status`
   tag (D9): exactly one per item, e.g. `complete` (green, priority 100).
   Media items never get it (D16 — enforced in the editor UI). `launch_path`
-  (v4) is the optional per-game launcher override for #18.
+  (v4) is the optional per-game launcher override for #18. `last_launched` (v17, #125) is the
+  whole second **this app** last spawned that game, NULL until it does. `db::mark_launched` is
+  its only writer, called on the line after `spawn()` returns: a child that dies at once counts,
+  a plan that never spawned records nothing, and a game opened by hand outside the app stays
+  NULL. A launch never moves `updated_at` — openings are not edits, so `sort:updated` and the
+  `updated:` predicate keep reporting edits. What the column does to the grid's order, and why
+  it has no index, is invariant 46's.
   `match_suggestions` (v5) stores proposed online matches per item:
   `(item_id, site, url)` unique, title + confidence + found_at; rows cascade
   with the item.
@@ -527,7 +533,10 @@ tools/
   `the_grid_order_is_the_generated_sort_clause` so the default cannot drift from the
   generated clause, and `AFTER_CURSOR` is the generated cursor for that same default —
   byte for byte, binds in the same order — pinned by
-  `the_default_cursor_is_what_after_clause_builds`.
+  `the_default_cursor_is_what_after_clause_builds`. #125 added a second order beside these two:
+  `db::GAMES_ORDER`, which the games grid runs. `the_games_grid_order_is_the_generated_sort_clause`
+  pins that string, the media view's unchanged `GRID_ORDER`, and the page statements production runs;
+  which order a view runs is one function's decision (`db::view_order`, invariant 46).
 
   The grid orders the stamp **as stored** (TEXT), the `added:` / `updated:` predicates
   compare `CAST(updated_at AS INTEGER)`, and the cursor compares the same TEXT the
@@ -637,7 +646,7 @@ tools/
   fields over snake_case wire arguments (invariant 6).
 
 - **Migrations**: `init_schema` seeds at v1 then runs ordered, idempotent
-  `if v < N` steps up to `SCHEMA_VERSION` (v13 today). v3 renames hosts-labeled sites
+  `if v < N` steps up to `SCHEMA_VERSION` (in `goon-core/src/lib.rs`). v3 renames hosts-labeled sites
   from early field reports (`i` → `4chan`, `wimg` → `rule34`, `booru` →
   `allthefallen`); v4 adds `items.launch_path`; v5 `match_suggestions`; v6/v7
   the `mods` table and its deploy columns; v8 `pair_dismissals`; v9
@@ -652,7 +661,13 @@ tools/
   v13 (#97) indexes each of those keys in both directions — the one step whose
   cost scales with the library (661 ms at 100 k items, `docs/TESTING.md` item 72),
   and it runs no `ANALYZE`, because the planner uses those indexes without
-  statistics. The v10 tag rebuild is
+  statistics. v14 (#106) pads every stamp to `seconds.microseconds`; v15 (#107) re-derives
+  `items.fact_source` as the item's first non-empty source URL; v16 (#109) keeps the tag count in
+  `items.fact_tags`, with the triggers that hold it and the two indexes for its order; v17 (#125)
+  adds `items.last_launched` — guarded `ALTER`, no `DEFAULT`, no index, so a game already in the
+  vault is *never launched* rather than launched on 1 January 1970 and the step costs the migration
+  nothing at any library size. Invariant 46 says why that order ships without an index. The v10 tag
+  rebuild is
   the one structural migration: it reuses every old tag id so `item_tags` never
   off for exactly the `DROP`/`RENAME` swap (a `DROP TABLE tags` would otherwise
   cascade every tag link away), followed by `PRAGMA foreign_key_check` to prove
@@ -1134,7 +1149,10 @@ tools/
     the probe's `delete shift` section (TESTING item 45). A cursor is only correct
     while it compares on exactly the key the `ORDER BY` sorts by, so the order lives
     in one string (`db::GRID_ORDER`), its cursor form in the const beside it
-    (`db::AFTER_CURSOR`), and the two are never written out separately again.
+    (`db::AFTER_CURSOR`), and the two are never written out separately again. #125 added a second
+    order (`db::GAMES_ORDER`) for the games grid without breaking that: the orders sit beside each
+    other, each pinned as its generator's output, and which one a view runs is one function's
+    decision (`db::view_order`, invariant 46).
 
 32. **Three readers treat the stamp as one order, and only its width keeps them in
     step** (#76 review). `items.updated_at` is TEXT. `db::GRID_ORDER` sorts that TEXT,
@@ -1641,9 +1659,30 @@ tools/
       error naming the words — a box reading `sort:tile` that showed the usual order would read as a
       sort that failed quietly.
     - The fields are a closed set of what this vault can already read (title, circle, status, added,
-      updated, size, length, width, source), and **one fact, one name**: duration is `length`, the
+      updated, launched, size, length, width, source), and **one fact, one name**: duration is `length`, the
       filter's word, so `sort:length` and `length>1:30` cannot be two measurements. `status:` is a
       Games word (D14), so the media view neither offers it in the dropdown nor lets the parser take it.
+      `sort:launched` is refused for the same reason (#125): nothing but a game is ever spawned, so a
+      media grid ordered by launches is every row tied on a column the view never writes. The two
+      refused words are **one list** — `query::GAMES_ONLY_SORT_FIELDS` — read by the parser, by the
+      dropdown and by the near-miss hint, so a hint cannot offer a term the same box refuses two
+      keystrokes later (#90's rule, applied to the second word).
+    - **A `sort:` typed with no direction means that field's own default, and a box that typed no
+      `sort:` at all means the view's default** — which is two different facts, so `Plan::sort` carries
+      only what was typed and leaves the list empty otherwise (#125). Filling the grid order in at
+      parse time, the old shape, made those two states read the same and left the games grid with no
+      way to have its own default at all; `a_vault_nobody_has_launched_reads_the_way_it_read` is what
+      catches it, because that vault is exactly the state where the two look alike.
+    - The **view** decides its own default order (D14 again), in one function: `db::view_order` gives
+      the games grid `Sort::GAMES` — `items.last_launched` newest first, `items.updated_at` behind it,
+      the id last (`db::GAMES_ORDER`) — and every other view `Sort::GRID`, whose clause, cursor and
+      page statement are the ones that shipped before this card, byte for byte. The page, the cursor
+      that walks it, and the select-all id list all ask that one function, because the way three
+      readers drift is three different questions. `launched` is nullable, so the never-launched group
+      carries the `expr IS NULL` term and sorts **last going either way** — never first, never zero
+      (invariant 27), which is the ruling's first sentence in SQL. No index ships for this order:
+      #97 measured that a nullable order needs one index **per direction**, and the 100 k-item
+      measurement that would say whether the games grid wants one was not run.
     - A fact nobody measured sorts **last, in both directions** — the absence of a
       measurement is not a zero — and `Plan::unmeasured` names which fact. The apology
       keeps the shipped rule: the count line says "not measured yet" only when a fact
