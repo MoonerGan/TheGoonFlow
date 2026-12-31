@@ -54,12 +54,16 @@ try {
     # something once you know which clippy was asked.
     $lintLog = "$PSScriptRoot\last-release-lint.log"
     $lintStart = Get-Date
-    cargo clippy --workspace --all-targets -- -D warnings 2>&1 | Out-File -Encoding utf8 $lintLog
+    # Redirected through cmd, not through a PowerShell pipeline. Merging stderr into the pipeline
+    # decorates the lines ("cargo :    Compiling goonflow-desktop v0.1.0 …"), and every count below
+    # is anchored at '^' - measured at the m129 release run, the crate was checked and the summary
+    # printed "0 crates checked". Raw bytes in, honest counts out.
+    cmd /c "cargo clippy --workspace --all-targets -- -D warnings > `"$lintLog`" 2>&1"
     $lintExit = $LASTEXITCODE
     $lintSeconds = [int]((Get-Date) - $lintStart).TotalSeconds
     $lintLines = @(Get-Content $lintLog -ErrorAction SilentlyContinue)
-    # Out-File -Encoding utf8 puts a BOM on line 1, which hides a '^' match there. The first line of
-    # a clippy log is a plausible place for the one error that matters, so the BOM comes off first.
+    # No BOM through this redirection, but a '^' match on line 1 is too easy to defeat silently, so
+    # the strip stays (#117 hit the same thing reading a test log written by Out-File).
     if ($lintLines.Count -gt 0) { $lintLines[0] = $lintLines[0] -replace "^\uFEFF", '' }
     $lintErr = @($lintLines | Select-String -Pattern '^error').Count
     $lintWarn = @($lintLines | Select-String -Pattern '^warning').Count
@@ -70,8 +74,11 @@ try {
     $rustcId = (@(& rustc -vV 2>&1) | Where-Object { $_ -like 'rustc *' } | Select-Object -First 1)
     $clippyId = (@(& cargo clippy --version 2>&1) | Where-Object { $_ -like 'clippy*' } | Select-Object -First 1)
     if ($lintExit -ne 0) {
-        Write-Output "ABORT: clippy exit=$lintExit with $lintErr error lines and $lintWarn warning lines, log: $lintLog"
+        Write-Output "ABORT: clippy exit=$lintExit with $lintErr error lines and $lintWarn warning lines in $($lintLines.Count) log lines, log: $lintLog"
         Write-Output "       toolchain: $rustcId / $clippyId"
+        if ($lintLines.Count -eq 0) {
+            Write-Output "       the log is empty, so cargo never answered: this is not a lint result"
+        }
         if (Test-Path $lintLog) { Get-Content $lintLog -Tail 20 | Out-String -Width 200 }
         exit 1
     }
