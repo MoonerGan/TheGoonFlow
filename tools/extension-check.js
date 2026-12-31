@@ -22,6 +22,10 @@
 //     same fetch call sites, the same host_permissions - and each route and each
 //     cookie host must also appear in the Rust source, which is the only place
 //     that knows what the app actually serves.
+//   * the cookie row (#121), in each tree: a paired popup arms the button from one
+//     jar read, zero cookies is answered as zero, the options page holds no
+//     re-probe control, and the keys it names are exactly the keys `cookies.rs`
+//     requires - which is how `xf_user`, a key no code ever asked for, gets caught.
 //
 // Usage:
 //   node tools\extension-check.js                    two trees as shipped
@@ -38,6 +42,7 @@ const ROOT = path.join(__dirname, '..');
 const CHROMIUM = path.join(ROOT, 'extensions', 'goonflow-clip');
 const FIREFOX = path.join(ROOT, 'extensions', 'goonflow-clip-firefox');
 const RUST = path.join(ROOT, 'apps', 'desktop', 'src-tauri', 'src', 'companion.rs');
+const COOKIES = path.join(ROOT, 'apps', 'desktop', 'src-tauri', 'src', 'cookies.rs');
 
 // Files that legitimately exist in one tree only, with the reason this check
 // prints. A new file in one tree is drift until it is written here.
@@ -295,7 +300,98 @@ function checkTrees(left, right, rustFile) {
     want(`cookie host ${host} is named in companion.rs`, rust.includes(host), 'granted in the manifest, unknown to the app');
   }
 
+  // 5. the cookie row (#121), structural, because nothing here opens a browser: the
+  // button has to arm itself from one jar read (it shipped `disabled` and nothing
+  // ever cleared it), zero has to be said as zero, the options page has to hold no
+  // re-probe control, and the keys the popup names have to be the keys the app
+  // requires - read out of cookies.rs, since a hand-copied list is how this row
+  // came to advertise `xf_user`, which no code ever asked for.
+  const required = requiredKeys();
+  for (const [label, dir] of [
+    ['chromium', left],
+    ['firefox', right],
+  ]) {
+    const popup = fs.readFileSync(path.join(dir, 'popup.js'), 'utf8');
+    const optionsJs = fs.readFileSync(path.join(dir, 'options.js'), 'utf8');
+    const optionsHtml = fs.readFileSync(path.join(dir, 'options.html'), 'utf8');
+
+    const at = popup.indexOf('if (res.ok && v.app === "TheGoonFlow") {');
+    const block = at < 0 ? '' : popup.slice(at, popup.indexOf('} else {', at));
+    want(
+      `${label}: a paired popup arms the cookie button`,
+      block.includes('primeCookie('),
+      at < 0
+        ? 'the branch that answers "paired" is not where this check expects it'
+        : 'a paired popup leaves #cookie disabled, so a page with a real cookie reads as one with none',
+    );
+    want(
+      `${label}: arming reads the jar and says the count`,
+      /btn\.disabled = false;[\s\S]{0,160}cookie\(s\) for .*ready to send/.test(popup),
+      'the button is enabled without naming what was found, or it is never enabled at all',
+    );
+    want(
+      `${label}: zero cookies is said as zero`,
+      /no cookies for /.test(popup),
+      'a zero-cookie read has no sentence of its own, so it reads as a send',
+    );
+    want(
+      `${label}: the options page holds no re-probe control`,
+      !optionsHtml.includes('data-check') && !optionsJs.includes('recheck('),
+      'a Check button is back: it re-asked what the page already asks when it opens',
+    );
+
+    const sites = loginSites(popup);
+    want(
+      `${label}: the popup names its login sites with what each needs`,
+      !!sites && Object.keys(sites).length === 3,
+      sites ? `read ${Object.keys(sites).join(',')}` : 'LOGIN_SITES is not shaped as this check expects',
+    );
+    for (const [host, hit] of Object.entries(sites || {})) {
+      const needs = required[hit.site];
+      want(
+        `${label}: ${host} asks for exactly what the app requires (${hit.site})`,
+        !!needs && sameJson(needs, hit.needs),
+        needs
+          ? `the app requires ${needs.join(' and ')}; the popup says ${hit.needs.join(' and ')}`
+          : `cookies.rs names no required keys for ${hit.site}`,
+      );
+    }
+  }
+
   return { cases, fails, fired, summary: { menus: a.menus.length, routes: a.routes.length, fetches: a.fetches.length, hosts: hosts.chromium.length } };
+}
+
+/// `cookies.rs::required` is the one list that decides whether a paste is a
+/// session. Both arms' site names are read, so `ehentai | "exhentai"` counts twice.
+function requiredKeys() {
+  const src = fs.readFileSync(COOKIES, 'utf8');
+  const at = src.indexOf('fn required(');
+  if (at < 0) throw { notMeasured: `${COOKIES}: no "fn required(" - the required-key list cannot be read` };
+  const body = src.slice(at, src.indexOf('\n}', at));
+  const out = {};
+  for (const line of body.split(/\r?\n/)) {
+    const arrow = line.indexOf('=>');
+    if (arrow < 0 || !line.includes('(&[')) continue;
+    const sites = (line.slice(0, arrow).match(/"([a-z0-9_]+)"/g) || []).map((x) => x.slice(1, -1));
+    const list = (line.slice(arrow).match(/\(&\[([^\]]*)\]/) || [])[1] || '';
+    const keys = (list.match(/"([a-z0-9_]+)"/g) || []).map((x) => x.slice(1, -1));
+    for (const s of sites) out[s] = keys;
+  }
+  if (Object.keys(out).length === 0) {
+    throw { notMeasured: `${COOKIES}: fn required( is there but no arm of it parses` };
+  }
+  return out;
+}
+
+function loginSites(src) {
+  const at = src.indexOf('const LOGIN_SITES = {');
+  if (at < 0) return null;
+  const body = src.slice(at, src.indexOf('};', at));
+  const out = {};
+  for (const m of body.matchAll(/"([a-z0-9.-]+)"\s*:\s*\{\s*site:\s*"([a-z0-9]+)"\s*,\s*needs:\s*"([^"]*)"/g)) {
+    out[m[1]] = { site: m[2], needs: m[3].split(' and ') };
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 function report(r, label) {
@@ -364,6 +460,24 @@ function selfCheck() {
   expect('a real fix landing in one tree only', () => {
     const f = path.join(L, 'background.js');
     fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('Clip this page to GoonFlow', 'Clip this page to GoonFlow, please'), 'utf8');
+  }, true);
+  // Both trees at once, so parity stays green and only the cookie-row case can fire.
+  const bothPopups = (from, to) => {
+    for (const f of [path.join(L, 'popup.js'), path.join(R, 'popup.js')]) {
+      fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(from, to), 'utf8');
+    }
+  };
+  expect('a paired popup that never arms the cookie button (#121)', () => {
+    bothPopups('      if (login) await primeCookie(login, cookieBtn, cookieStatus);\n', '');
+  }, true);
+  expect('the popup advertising a key the app never requires (#121)', () => {
+    bothPopups('needs: "xf_session"', 'needs: "xf_session and xf_user"');
+  }, true);
+  expect('the options page growing a re-probe button back (#121)', () => {
+    for (const d of [L, R]) {
+      const f = path.join(d, 'options.js');
+      fs.writeFileSync(f, fs.readFileSync(f, 'utf8') + '\nasync function recheck(site) { return showState(site, "", site); }\n', 'utf8');
+    }
   }, true);
 
   fs.rmSync(scratch, { recursive: true, force: true });

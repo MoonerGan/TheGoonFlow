@@ -572,7 +572,7 @@
     <li>Paste above, press <em>Set</em>, then <em>Check</em>.</li>
   </ol>
   <p class="hint">
-    f95 wants <code>xf_session</code> and <code>xf_user</code>; e-hentai wants
+    f95 wants <code>xf_session</code>; e-hentai wants
     <code>ipb_member_id</code> and <code>ipb_pass_hash</code>. The app refuses a paste that
     cannot be a session and names the key that is missing.
   </p>

@@ -89,8 +89,15 @@ this flow replaces the ritual:
 3. Read the verdict under the button.
 
 - The button exists only when the open tab's host is `f95zone.to`,
-  `e-hentai.org` or `exhentai.org`. Nothing is read or sent on any other host,
-  and nothing happens on its own: no page load, no startup, no retry loop.
+  `e-hentai.org` or `exhentai.org`. Nothing is read or sent on any other host.
+- When the popup opens on one of those hosts and the app is paired, it reads that
+  host's jar **once** to decide whether there is anything to send: the button
+  lights up with the count (`3 cookie(s) for f95zone.to - ready to send`), or the
+  row says `This browser holds no cookies for f95zone.to.` and the button stays
+  dead. That read is the whole of it — no page load, no startup, no retry loop,
+  and nothing is ever **sent** without your click. (#121: the button used to ship
+  disabled and nothing ever cleared it, so a browser holding a real session cookie
+  looked exactly like one holding none.)
 - It reads *this browser's* jar for that one host through the cookies API, which
   sees `HttpOnly` cookies (`xf_session`, `ipb_pass_hash`) that a DevTools-free
   paste usually misses. The jar is posted verbatim as one `k=v; k2=v2` line in
@@ -110,11 +117,12 @@ this flow replaces the ritual:
   (http 422) means the app refused the paste before saving it, and its note names
   the key that was missing.
 - The options page lists all three sites with what the app recorded (`set`,
-  whether its own probe passed, and the last check time). **Check** asks the app
-  to probe the cookie it already holds — one page fetch on that site's polite
-  delay — and prints the app's own verdict line. It sends no cookie: an empty
-  `cookie` field means "re-check what the vault holds". Neither page can display
-  one.
+  whether its own probe passed, and the last check time) — read when the page
+  opens, and again when you save the port and token. It has no button: one read
+  said the same thing twice, and pressing the old one meant leaving the tab
+  first. Asking the app for a **fresh** probe is the app's own *Settings* page
+  (`check_site_cookie`), which is where a fetch on the site's polite delay
+  belongs. Neither page can display a cookie value.
 
 Site ids are the app's own (`f95`, `ehentai`, `exhentai`) — note `ehentai` has no
 hyphen even though the host `e-hentai.org` does.

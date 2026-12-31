@@ -6152,4 +6152,107 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
              | who else can read the pointer file | it holds **this run's companion token**, so a reader holds the whole companion API, not only MCP. The plan accepts this until named-pipe hardening (#126 option 3); nothing here measured the file's ACL |
              | shipping the sidecar | `cargo build --release --workspace` builds `goonflow-mcp.exe`, but nothing installs it beside the app, and the sidecar's default path assumes it sits there. Packaging is #133's surface |
 
+96. **Can a button that never lights up be proved from source, and can a key list drift from the code that requires the key?** (#121: the extension reports it read the cookies and the app takes none that work — the F95 half; the ruling deletes the options-page **Check** button, arms the store button on open, and makes the pairing page dark)
+
+             The card measured the network chain (`cookies.getAll` → `POST /api/cookie` →
+             `save_cookie` → `cookies.rs::required`). Three more facts were measured here, all of
+             them in the UI rather than the wire:
+
+             | what was wrong | where | how it reads today |
+             | --- | --- | --- |
+             | the store button ships dead and nothing ever clears it | `popup.html:45` is `<button id="cookie" disabled>`, and `init()`'s paired branch set only `clipBtn.disabled` — the two failure paths set `cookieBtn.disabled = true`, nothing ever set it `false` on open | a browser holding a real `xf_session` showed a grey button over a row that looked exactly like an empty one. The card's "reports it read the cookies, the app takes none that work" has a UI half: the cookie was never offered |
+             | three places name a key the app never required | `cookies.rs::required("f95")` is `(&["xf_session"], &["cf_clearance"])` — `xf_user` appears in neither half. Both `popup.js` trees, both `options.html` tables, and the app's own `SettingsPanel.svelte` said `xf_session and xf_user` | the popup tells a person to go hunting for a cookie the app would ignore. `docs\USER-GUIDE.md` was already right (`xf_session`, `cf_clearance` wanted-not-required), which is how a copied sentence outlives its source |
+             | the pairing page is white | it is not the extension's page at all: `companion.rs:304-308` writes the HTML in Rust — `color:#111;background:#fff` — while the popup beside it is `#171a21` | the page a person looks at to pair is the one page of this app that ignores the dark ruling |
+
+             **The fix in the popup** is one read of that one host's jar when the popup opens, on the
+             paired path only:
+
+             ```js
+             async function primeCookie(login, btn, out) {
+               let jar;
+               try { jar = await readCookieHeader(login.host); }
+               catch { say(out, "bad", noCookieAccess(login.host)); return; }
+               if (jar.count === 0) {
+                 say(out, "muted", `This browser holds no cookies for ${login.host}.`);
+                 return;
+               }
+               btn.disabled = false;
+               say(out, "muted", `${jar.count} cookie(s) for ${login.host} - ready to send.`);
+             }
+             ```
+
+             Zero is answered **as zero** — the ruling's ask 3 — and the button stays dead on zero, so
+             a page with nothing to send never invites a click that can only fail. Nothing is ever
+             *sent* without a click; the open-time read is the whole of the new behaviour, and the
+             extension README says so in those words, replacing the older sentence ("nothing happens on
+             its own: no page load, no startup") that the read now makes untrue if left alone.
+             `noCookieAccess(host)` is one function per tree so the click path and the open path say the
+             same sentence; the Firefox tree keeps its `add-on` wording, which is already a documented
+             delta, so the delta count stays at 5.
+
+             **The Check button is deleted** — `options.html`'s three `<button data-check>` cells, the
+             `td.cookie-action` column and its CSS, the paragraph that explained it, and in `options.js`
+             the `recheck()` function and its `querySelectorAll("button[data-check]")` wiring. The
+             ruling's reason is measured: the page already calls `refreshCookies()` on load, so the
+             button re-asked a question the page had just asked, and it could not be pressed without
+             leaving the tab. `readState()` stays — it is the load-time read.
+
+             **What lost its caller, said rather than left.** `POST /api/cookie` with an empty `cookie`
+             field *meant* "re-probe what the vault holds", and the button was its only caller. The route
+             stays — a route with no caller is a fact about the wire, the way `preview_mod` is — and
+             `companion.rs:508`'s comment now names that instead of naming a button that no longer
+             exists. Asking for a fresh probe is the app's own `check_site_cookie` command, which the
+             *Settings* panel calls. `node tools\command-readers.js` still answers 95 commands with
+             nothing newly unreached.
+
+             **The pairing page went dark in Rust**, not in the extension: `#171a21` background,
+             `#e7e9ee` text, `#9aa3b2` for the secondary line — the popup's own palette. The test
+             `pairing_page_shows_no_token_and_looking_spends_nothing` now also answers for it:
+
+             ```rust
+             assert!(
+                 html.contains("background:#171a21") && !html.contains("#fff"),
+                 "the pairing page is still light: {html}"
+             );
+             ```
+
+             | gate | state |
+             | --- | --- |
+             | `node tools\extension-check.js` | **passed** — exit `0`, **66 parity cases, 5 documented deltas, 0 failures** (was 50 cases before this card's 16 new ones) |
+             | `node tools\extension-check.js --self-check` | **passed** — exit `0`, **11/11 guard cases fire**, three of them new, see below |
+             | `node --check` on `popup.js` and `options.js` in both trees | **passed** — exit `0` ×4 |
+             | `cargo test -p goonflow-desktop --lib companion::` | **passed** — exit `0`, **9 passed / 0 failed / 1 ignored** (243 filtered out), twice: once after the falsification below, once before |
+             | `npx svelte-check --threshold error` | **passed** — exit `0`, "found 0 errors and 0 warnings" |
+             | `npm run build` (in `apps\desktop`) | **passed** — exit `0`, `dist/assets/index-D_nf4vH4.js` 179.24 kB, `index-CxDroCQS.css` 18.17 kB |
+             | `node tools\command-readers.js` | **passed** — exit `0`, no command newly unreached |
+             | `node tools\char-audit.js` on the changed files | **passed** — exit `0`, `28 file(s) audited`, `CLEAN`. Every path this card and #134 touched is named as an argument: `char-audit` enumerates `git ls-files`, so it cannot see a file that is not committed yet |
+
+             **Shown able to fail.** The three new `--self-check` guards doctor both trees and each one
+             fires — and each mutates **both** trees, so the parity half stays green and only the new
+             case can answer:
+
+             | guard | what it breaks | what fired |
+             | --- | --- | --- |
+             | a paired popup that never arms the cookie button | the `primeCookie` call deleted from the paired branch | `chromium: a paired popup arms the cookie button: a paired popup leaves #cookie disabled, so a page with a real cookie reads as one with none` (same for firefox) |
+             | the popup advertising a key the app never requires | `needs: "xf_session"` → `"xf_session and xf_user"`, the exact bug this card fixes | `f95zone.to asks for exactly what the app requires (f95): the app requires xf_session; the popup says xf_session and xf_user` |
+             | the options page growing a re-probe button back | `recheck(` re-added to both `options.js` | `the options page holds no re-probe control: a Check button is back` |
+
+             The middle guard is the one worth keeping: it reads the required-key list out of
+             `cookies.rs::required` and compares it with what `LOGIN_SITES` claims, so the drift between
+             a copied sentence and the code that decides a cookie is real cannot come back quietly. The
+             dark-page assertion was falsified in the file itself — `background:#171a21` put back to
+             `background:#fff` — and answered **exit `101`**: `pairing_page_shows_no_token_and_looking_spends_nothing`
+             failed and printed the white bytes (`color:#111;background:#fff`) at the assertion. The file
+             came back byte-exact and the same command answered 9 passed / 0 failed.
+
+             **Not measured, said out loud**
+
+             | thing | why |
+             | --- | --- |
+             | a real F95 cookie reaching the vault | no browser was opened here, in either tree. That is the card's own live step and it stays a live step: load the add-on in Firefox, log into f95, and watch the row say `N cookie(s) for f95zone.to - ready to send`, then click it |
+             | the button's shape and the sentence on screen | no screenshot. The strings are asserted from the source, not seen |
+             | the pairing page rendered | the bytes are asserted by the Rust test; nobody looked at the page in a browser |
+             | whether reading one host's jar on popup open costs anything | no timing measured. One `cookies.getAll` for a single host is the whole of it |
+             | the Firefox-only root cause, if there is one | this card's fixes are in both trees. If Firefox's cookie store was the real culprit (`cookies.sqlite`, same-user access, no DPAPI), nothing here measured it, and the live run is what will say whether the chain now works |
+
 ## 4. House rules that prevent whole classes of damage

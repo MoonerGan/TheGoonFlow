@@ -3,9 +3,12 @@
 //
 // #38 also shows what the app holds for the three login sites. This page only
 // ever reads that state back (`GET /api/cookie?site=…`, which never returns the
-// cookie value) and asks the app to re-probe a cookie it already holds (`POST`
-// with an empty cookie field). It never reads the browser's cookies and never
-// sends one.
+// cookie value). It never reads the browser's cookies and never sends one.
+//
+// #121: the Check button is gone. The page reads that state on load, so the
+// button only re-asked a question the page had already asked — and it could not
+// be pressed without leaving the tab first. Asking for a fresh probe is the app's
+// own Settings page.
 //
 // Firefox variant: no Firefox-specific handling is needed here — storage and
 // fetch behave the same, and the cookies API is only used in the popup, where
@@ -91,42 +94,8 @@ async function readState(site) {
   }
 }
 
-// The Check button: ask the app to probe the cookie it already holds (one page
-// fetch, on the site's polite delay). An empty cookie field is the signal for
-// "re-check, do not store", so no cookie ever leaves this page in that call.
-async function recheck(site) {
-  const { port, token } = await chrome.storage.local.get(["port", "token"]);
-  if (!port || !token) return showState(site, "", "not paired - press Pair a browser in GoonFlow");
-  showState(site, "", `asking the site once for ${site}...`);
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/cookie`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ site, cookie: "" }),
-    });
-    const v = await res.json().catch(() => ({}));
-    if (res.status === 401) return showState(site, "bad", "not paired - the app did not accept this token");
-    if (res.status === 423) return showState(site, "bad", "vault locked - unlock the app to check this");
-    const note = (v.verdict && v.verdict.note) || v.error || `the app refused it (http ${res.status})`;
-    return showState(site, v.ok ? "ok" : "bad", note);
-  } catch {
-    return showState(site, "bad", `nothing on port ${port} - is the desktop app running?`);
-  }
-}
-
 function refreshCookies() {
   return Promise.all(LOGIN_SITES.map((s) => readState(s.site)));
-}
-
-for (const btn of document.querySelectorAll("button[data-check]")) {
-  btn.addEventListener("click", async () => {
-    btn.disabled = true;
-    try {
-      await recheck(btn.dataset.check);
-    } finally {
-      btn.disabled = false;
-    }
-  });
 }
 
 load();

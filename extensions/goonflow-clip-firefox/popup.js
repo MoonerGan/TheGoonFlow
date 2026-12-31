@@ -41,7 +41,7 @@ async function clip(url) {
 // vault's per-site cookie column is keyed by: e-hentai.org is "ehentai", no
 // hyphen, while the host has one). Only these hosts get the cookie button.
 const LOGIN_SITES = {
-  "f95zone.to": { site: "f95", needs: "xf_session and xf_user" },
+  "f95zone.to": { site: "f95", needs: "xf_session" },
   "e-hentai.org": { site: "ehentai", needs: "ipb_member_id and ipb_pass_hash" },
   "exhentai.org": { site: "exhentai", needs: "ipb_member_id and ipb_pass_hash" },
 };
@@ -82,6 +82,29 @@ async function sendCookie(port, token, site, cookie) {
     body: JSON.stringify({ site, cookie }),
   });
   return { status: res.status, body: await res.json().catch(() => ({})) };
+}
+
+const noCookieAccess = (host) =>
+  `The browser would not give up its cookies for ${host} - the add-on needs the cookies permission (reload it after changing the manifest).`;
+
+// #121: the button shipped `disabled` and only the click path ever read the jar,
+// so a browser holding a real session cookie still showed a dead button over a
+// row that looked like an empty one. One read of this host's jar when the popup
+// opens says whether there is anything to send, and zero is answered as zero.
+async function primeCookie(login, btn, out) {
+  let jar;
+  try {
+    jar = await readCookieHeader(login.host);
+  } catch {
+    say(out, "bad", noCookieAccess(login.host));
+    return;
+  }
+  if (jar.count === 0) {
+    say(out, "muted", `This browser holds no cookies for ${login.host}.`);
+    return;
+  }
+  btn.disabled = false;
+  say(out, "muted", `${jar.count} cookie(s) for ${login.host} - ready to send.`);
 }
 
 // What the app's answer means, in words. The app's own `note` and the names of
@@ -173,6 +196,7 @@ async function init() {
     if (res.ok && v.app === "TheGoonFlow") {
       say(status, "ok", v.locked ? "App reachable — but the vault is LOCKED, unlock it to clip." : "Paired with the app. Ready.");
       clipBtn.disabled = !tab?.url;
+      if (login) await primeCookie(login, cookieBtn, cookieStatus);
     } else {
       say(status, "bad", `Port ${port} answered, but not as GoonFlow (stale pairing? press Pair a browser in GoonFlow).`);
       clipBtn.disabled = true;
@@ -209,7 +233,7 @@ async function init() {
     try {
       jar = await readCookieHeader(login.host);
     } catch {
-      say(cookieStatus, "bad", `The browser would not give up its cookies for ${login.host} - the add-on needs the cookies permission (reload it after changing the manifest).`);
+      say(cookieStatus, "bad", noCookieAccess(login.host));
       cookieBtn.disabled = false;
       return;
     }
