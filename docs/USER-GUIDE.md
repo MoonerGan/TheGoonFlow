@@ -340,7 +340,16 @@ proxy if you set one).
   its true 176×256, with the bar adding `· Fit would be 299%` so the two buttons can
   always be told apart.
   **space** starts a **slideshow**
-  (4 s per picture, wraps), `f` (or the ⛶ button) **fullscreen** — the image fills
+  (4 s per picture, wraps). While a run is going the bar grows an **every _n_ s** field
+  (#123): type a number of seconds, press Enter, and the run changes pace at once — no
+  stop and restart. It is for **this run only**: nothing is saved, so the next slideshow
+  starts at 4 s again. Out of range it says so and keeps the pace it had — `0` is refused,
+  `301` is refused, the ceiling is 300 s — and a value past the bound is never quietly
+  clamped to fit. Pictures and videos are paced the same, so a mixed run keeps one
+  interval. Typing in that field stopped being a shortcut: while the caret is in it, `0`,
+  space and the arrows do what the field expects, and `Esc` still closes the viewer from
+  anywhere.
+  `f` (or the ⛶ button) **fullscreen** — the image fills
   the window, chrome hidden, `Esc` or `f` back out — `i` opens the item's
   editor, **Esc** closes. Stored videos play inline up to 96 MB; a bigger one
   states its size and stays in the vault (the editor's *Remove stored video*

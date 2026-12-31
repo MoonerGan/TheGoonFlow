@@ -1876,6 +1876,8 @@ Frontend (Svelte 5 — there is no JS test runner in this repo):
 Set-Location apps\desktop
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\view-zoom-check.js  # viewer zoom arithmetic
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\query-suggest-check.js  # query box completion arithmetic
+& "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\slide-pace-check.js     # #123: the slide pace is a value the field writes, read inside the timer's own effect, and the bar's keymap yields to a focused field
+& "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\command-readers.js      # #119: every command the page calls exists, and every command that exists has a reader
 & "$env:ProgramFiles\nodejs\node.exe" ..\..\tools\extension-check.js      # the two clip trees are still one program (#70)
 & "$env:ProgramFiles\nodejs\npm.cmd" run build                        # vite: types + bundle
 & "$env:ProgramFiles\nodejs\npm.cmd" exec --yes svelte-check -- --threshold warning

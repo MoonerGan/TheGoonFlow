@@ -23,6 +23,8 @@ node tools\plan-refs.js                                              # citation 
 node tools\scratch-census.js                                          # #83: what test scratch is still in %TEMP% (entries, bytes, age, by family). A census, not a gate - exit 0 measured, 4 no temp folder. Measured 2026-12-20: 3 190 entries, 557.7 MiB, oldest 0.1 d
 node tools\codec-id.js <file>                                         # #74: the codec a container declares, read from its own header, never from the extension. Read-only; exit 0 answered / 1 unreadable / 4 no file named
 node tools\query-suggest-check.js                                    # #95: the query box's completion arithmetic — what a candidate replaces in the box, the field word that must not take a space, when a token is a word at all (a comparison is not), and the arrow keys that wrap. No vault, no window; quote the count it printed ("23 arithmetic cases OK")
+node tools\command-readers.js                                          # #119: the wire and its readers — every command the UI `invoke()`s must be registered, and every registered command must have a caller in `apps\desktop\src` or in a `tools\*.js` probe. No vault, no window. Exit 0 nothing broken / 1 a command the page calls does not exist / 2 a command cannot be listed. Quote the counts ("95 commands, 0 broken") and the two it names but forgives (`close_window` is probe-only; `preview_mod` has no caller)
+node tools\slide-pace-check.js                                         # #123: the slide-show pace, read off the project's own compiler — the timer's delay must be a state read inside the effect that starts the timer (so a pace changed mid-run takes effect), no literal 4000 may come back, and the viewer's bar must stand down while a field is focused. Plus the bounds run for real: `0` and `301` refused, not clamped. No vault, no window. Quote the count ("47 assertions OK"); three look-alike fixtures must stay red, so a check that stopped being able to fail shows up here
 node tools\extension-check.js                                          # #70: the two clip extension trees must still be one program - byte-identical files, or a difference the tool names; the same context-menu ids, route names, fetch call sites and host grants on both sides, and every route and cookie host also present in companion.rs. Quote both counts ("50 parity case(s), 5 documented delta(s), 0 failure(s)"). --self-check doctores copies of both trees under %TEMP% and prints "8/8 guard cases OK"; same rule as probe-guard-check - a parity check that never fired is not a pass
 ```
 
@@ -143,6 +145,8 @@ single-instance behaviour are the two things unit tests cannot cover.
 | `tools\codec-id.js` | #74: which codec a container declares, read out of the file's own header (Matroska `CodecID`, MP4 sample-entry fourcc), because the tile path never reads one and a matrix row can only name the container it sniffed. Read-only; a file it cannot read is named and costs the run its exit code rather than printing a guess. Exit 0 every file answered / 1 one unreadable / 4 no file named (item 56) |
 | `tools\playback-autoplay-probe.js` | #108, two questions in the shipping runtime: what this WebView2 decides about `autoplay`, and whether the vault's player record reaches the element the app builds. The exe runs in its own scratch folder (`%TEMP%\goon-playback-probe`, so its `app-data` lands beside it), a loopback fixture host the probe starts itself, and the page is **proved to be this run's** before anything is measured — `app_status.appData.path` inside the scratch folder *and* `plugin:app|identifier` answering the identifier the exe was built with. Five hand-built `<video>` cases (unmuted `autoplay`, muted before it is attached, mute moved while a clip is open, `play()` with no gesture, `play()` after a trusted click), then the app's own viewer under real mouse clicks: the defaults, a real click on the *mute* box read back out of the vault, the element under mute on a page reloaded so its record came from the vault, controls off, loop off, and Lock + Unlock + reload for "kept with the vault". A switch write is a command the page sends and an answer that lands later, so the vault is read until it answers or a bounded wait runs out, and the read count and milliseconds print with the answer. It separates **PROBLEMS** (the app answered wrong) from **NOT MEASURED** (this run did not get to ask), prints both, and exits non-zero for either; `--self-check` answers 25 canned cases across the identity rule, the vault-open rule, the play-url leak rule — the app's own `/vault/<id>` route is *not* a leak — and the stale-instance guard. `--probe-identifier <id>` runs beside an instance this probe did not start, on an exe built with a different identifier, which is the only route on a busy box: a second launch under the shipped identifier is answered by the running instance and never opens a webview. Exits `0` measured and held, `1` a check broke, `3` the probe failed, `4` not measured (item 77) |
 | `tools\svelte-muted-check.js` | #108, no vault and no window: it compiles **the shipped `Viewer.svelte`** with the project's own compiler and reads the emit — the mute must be written as a **property** (`video.muted = …`) *before* `$.append`, inside a reactive block that is still open, so the value is on the element before the page asks it to load. `controls` and `loop` are held to the same shape, and the look-alike `defaultMuted={…}` spelling must fail the same test. A fixture of its own is not proof: one earlier version fed the compiler `let muted = $state(false)` that nothing ever wrote, the fold turned it into a constant, and the check passed for a rule it had never measured. Exit `0` held / `1` it does not (item 77) |
+| `tools\slide-pace-check.js` | #123, no vault and no window. It compiles **the shipped `Viewer.svelte`** with the project's own compiler and reads the emit for three claims the markup cannot show: the slide show's delay is a **value** and not a literal (the app ran at a hardcoded `4000` until this card), that value is read **inside** the `$.user_effect` that owns the timer — Svelte 5 tracks `$effect` reads at run time, so there is no dependency array to read and the read's location is the only evidence that a pace changed mid-run takes effect — and the bar's keymap **stands down while a field is focused**, because every key in that bar is a shortcut (`0` is Fit, space is the slide show, ←/→ step). The bounds are also run for real against `apps\desktop\src\lib\slide-pace.ts`: `0`, `301`, `1e9`, `0x10`, `""` and `-3` refused with a message rather than clamped. Three look-alike fixtures (hardcoded delay, read outside the effect, no guard) must stay red; the good fixture has to **write** its pace or the compiler folds it away, which is the same trap item 77 records for the mute check. Measured red on the real file three ways, each restored byte-exact (item 94). Exit `0` every claim answered as asked / `1` one stopped holding / `4` not measured |
+| `tools\command-readers.js` | #119, no vault and no window: the wire and its readers. Every `invoke("name")` in `apps\desktop\src` (and in `extensions\*`) must be a command the crate registers, and every registered command must have a reader — the UI, or a `tools\*.js` probe named as such. It prints the counts and the exceptions it refuses to silently forgive: `close_window` is **probe-only** (#22 drives window commands over DevTools, which is the app's own test surface) and `preview_mod` has **no caller at all** — a dead wire entry, named rather than deleted, because deleting a wire entry is a ruling. Measured: **95 commands, 0 broken**, and the four falsifications that show it can fail — a registered command with no reader exits `4` under `--strict`, a page call with no command exits `1`, an old `lib.rs` under the new UI exits `1` naming the two missing commands, and a file whose command block cannot be parsed exits `2`. Exit codes: `0` clean / `1` a call with no command / `2` the command list could not be read / `4` a command nobody reads, when `--strict` asks for that to be a failure (item 93) |
 | `tools\media-fixture.js` | #108: the **one copy** of the fixture bytes three probes each used to write — a 30 s PCM16 WAV, the same PCM inside an MP4 (`sniff_media` reads `ftyp`, and this WebView2 refuses `ipcm` and PCM-in-WebM, while a WAV is no `VIDEO_EXTS` entry), a bigger MP4, and the bare PCM. `webview-range-probe.js --fixtures-only` prints each file's sha256 and walks the tree for a stray copy, which is how the move is proven: byte identity, not a re-run of the slow probe (item 77) |
 | `tools\length-filter-probe.js` | #111, the running-app half of the "a length search freezes the app" report, in the shipping runtime: the exe copied into its own scratch folder (`%TEMP%\goon-length-probe`, so its `app-data` lands beside it), proved to be **this run's window** before anything is typed — `app_status.appData.path` inside the scratch folder *and* `plugin:app|identifier` naming the identifier the exe was built with, with `--probe-identifier <id>` as the only route beside an instance this probe did not start — then a throwaway vault it builds and checks twice (`app_status.vaultRoot`), 300 real 30 s MP4s it writes from bytes plus 300 real 320×200 PNGs (a tile nobody has cannot measure a tile read), `import_video_files` / `import_image_files` / `measure_files` through the app's own commands, and the same six predicates (`length:>1s`, `type:video length:>1s`, `length:<1s`, `width:>1`, `ext:png`, `has:thumb`) measured twice: once as the commands the view calls (page alone, page+total, the tiles that page asks for with their byte count, *select all* over the same predicate) and once typed into the real box with the view's own debounce and Enter, read back out of `.query-count`, the grid and the empty line. The freeze question is answered by a **20 ms heartbeat** the probe installs in the page, with its `requestAnimationFrame` arm kept separate and the page's own `visibilityState` printed with every gap, and the runtime arguments that would otherwise throttle that timer; `FREEZE_MS` is stated before any number is taken, so the verdict cannot be picked to fit them. The tile *paint* is printed and not judged, because the grid lazy-loads its `<img>`s and "300 of 300" is not what the view promises. Prints one line per verdict in the house's three states and exits `0` all held / `1` one broke / `3` the probe itself failed / `4` something was not measured; it stops only the pid it spawned and deletes only the folder it made (`--keep` leaves it) (item 79) |
 
@@ -5944,5 +5948,80 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
             | **Open Folder** through a real vault item, end to end in the dialog | needs a running app on a real vault with an archive-sourced game; the folder rule itself is measured in the unit tests above |
             | that `preview_mod` is dead in the sense of having no future caller | the tool names it as a wire entry with no caller **today**. Whether the card that added it wanted it for a future surface is not something the tool can know |
             | the plugin's JS command being refused | read from `scope.rs`, not driven. Nothing in this app calls it |
+
+94. **Can a constant become a setting that takes effect mid-run, and can a field sit in a bar where every key is a shortcut?** (#123: the slide show ran at a hardcoded 4 s; the ruling is per session, nothing stored, `> 0` and `<= 300`, 4 s still the default, pictures and videos paced the same)
+
+            #123's body already measured the old line (`Viewer.svelte` held
+            `setInterval(() => step(1), 4000)` with no stored key, no command and no field anywhere),
+            so this item records the replacement and the two things about it that are not obvious from
+            the diff.
+
+            | part | what it is |
+            | --- | --- |
+            | `apps\desktop\src\lib\slide-pace.ts` | the bounds in one pure function. `SLIDE_DEFAULT_SECONDS = 4`, `SLIDE_MAX_SECONDS = 300`, `slidePace(raw)` answers `{ok, seconds}` or `{ok: false, note}`, and `slideIntervalMs(4)` is the old `4000` |
+            | refused, not clamped | `0`, `301`, `-3`, `0.5`, `""`, `"1e9"`, `"0x10"`, `"12s"`, `NaN`, `Infinity` each come back refused **with a message**, and the pace that was running stays where it was. A clamp would give somebody who typed 600 five seconds with no sign the app disagreed |
+            | spelling checked before the range | `Number("1e9")` is a number and `Number("0x10")` is 16, so a range test alone would accept both while the field still shows the spelling typed. Digits and nothing else is accepted; `"007"` becomes `7`, so what is on screen is what runs |
+            | nothing stored | the ruling says the pace belongs to the run in hand. The module has no import to write through, unlike `playback.svelte.ts`, which keeps the three player switches in the vault |
+            | where the field is | the **viewer bar**, next to **▶▶ Slideshow**, drawn only while a run is going. Not the media toolbar the card asked for: `MediaView.svelte:736` mounts `Viewer` as a `role="dialog"` over the page, so a toolbar field would sit behind the modal for the whole run. The Settings half is not built because the ruling stores nothing |
+            | one value, two readers | the field writes `paceSec`; the slide show's `$effect` reads `paceSec` **inside itself**. Svelte 5 tracks `$effect` reads at run time, so that read's location is what makes a pace changed mid-run take effect at once — the old timer is cleared and a new one starts |
+            | pictures and videos alike | unchanged behaviour, now stated: `step(1)` walks both, so one interval paces both |
+
+            **A field in that bar made the keymap a hazard, and the guard is the fix.** `Viewer.svelte`
+            is the only component in the app with `svelte:window onkeydown` (measured across
+            `apps\desktop\src\components` and `apps\desktop\src\views`), and it answers `0` as Fit,
+            space as the slide show, `←`/`→` as step, `i` as edit, `f` as fullscreen. Typing `300`
+            into a pace field would have run Fit twice. `onkey` now returns for a focused
+            `input`/`textarea`/`select`/contenteditable target, with **Escape excluded** — it is not a
+            character anybody types into a number, and a dialog you cannot leave is worse than the bug
+            the guard fixes. The same guard also covers the case that already existed: `MediaView.svelte`
+            can hold the editor and the viewer open at once (two separate `{#if}` blocks), and the
+            viewer's keymap was answering keys typed into the editor's title field.
+
+            **The check** — `node tools\slide-pace-check.js`, no vault and no window: **47 assertions
+            OK**, exit `0`. It compiles the shipped `Viewer.svelte` with the project's own compiler
+            (svelte 5.57.3) and reads the emit for the timer line as
+            `const t = setInterval(() => step(1), slideIntervalMs($.get(paceSec)));` — not a literal,
+            a state read, inside a 7-line `$.user_effect` — plus the guard sitting before the
+            `switch (e.key)` and letting `Escape` through. Three look-alike fixtures stay red: the
+            hardcoded `4000` with no guard (the shape before this card), the pace read **outside** the
+            effect, and a guard deleted.
+
+            The fixture trap from item 77 repeated itself and was caught: the first version of the
+            good fixture held `let paceSec = $state(SLIDE_DEFAULT_SECONDS)` that nothing ever wrote, the
+            compiler folded it to a plain read (`slideIntervalMs(paceSec)`, no `$.get`), and the fixture
+            failed its own predicate. It now writes the pace from a field, the way the component does.
+
+            | falsification on the real file | check | restore |
+            | --- | --- | --- |
+            | the field-focused guard deleted | **exit `1`** — `keymap guard before the shortcut switch=false`, `guard at -1` | byte-exact |
+            | the delay hardcoded back to `4000` | **exit `1`** — `delay="4000" literal=true`, and a second line, *the literal 4000 is back in Viewer.svelte* | byte-exact |
+            | the pace read once, outside the effect | **exit `1`** — `delay="ms"`, `reads a state=false` | byte-exact |
+
+            Each restore was compared by hash: `Viewer.svelte` sha256
+            `BB6AACEE1EC4632A465C5F8D7353E228D14FC8BAE62D5297200E15FCBE0DA9B7`, identical before and
+            after all three, and the check after the last restore answered exit `0`.
+
+            **The gates that cover this change**
+
+            | check | state |
+            | --- | --- |
+            | `node --check tools\slide-pace-check.js` | **passed** — exit `0` |
+            | `node tools\slide-pace-check.js` | **passed** — exit `0`, 47 assertions OK, three fixtures still negative |
+            | `npx svelte-check --tsconfig ./tsconfig.json --threshold error` | **passed** — exit `0`, *0 errors and 0 warnings* |
+            | `npm run build` | **passed** — exit `0`; `index-CdPc8GDq.js` → `index-ChnJegPQ.js` (179.26 kB) and `index-DNqmm-Rr.css` → `index-CxDroCQS.css`, which is what a UI change looks like |
+            | `node tools\char-audit.js` | **passed** — **169** tracked files audited, `CLEAN`, exit `0`. It lists files with `git ls-files`, so the two new files were not in that count while they were untracked; they were audited by name as well — **2 file(s) audited / `CLEAN`**. After both commits the same command prints **171 file(s) audited / `CLEAN`** |
+            | `cargo test -p goon-core --lib audit::` after this item was inserted | **passed** — exit `0`, **4 passed / 0 failed**, `fixture_urls_in_the_repo_are_never_real` included, so item 94's own text reads the same way item 92's did when it failed |
+            | `node tools\issue-hygiene.js` | **passed** — **31** open issues, no body names a person and none opens with provenance, exit `0` |
+            | the cargo workspace suite | **not measured for this change** — no Rust file is touched by it. The standing green run is `tools\cargo-test-m119c.log` (475 passed / 0 failed / 16 ignored at `c6ce8da`) |
+            | commits | `05e10b6` *Add the slide-pace field* — the module, the viewer, the bar's CSS, the check. This record rides in the doc commit after it |
+
+            **Not measured, said out loud**
+
+            | thing | why |
+            | --- | --- |
+            | a pace change observed in a running app | no browser run here. The claim *"takes effect at once"* rests on where the read sits in the compiled effect, which is what the check reads, not on a stopwatch |
+            | the field's shape on screen | no screenshot was taken; the CSS states a 3.2 rem field and the bar's own row rules, and nobody looked at it |
+            | whether 4 s is too fast or too slow | no timing was captured for anyone, same caveat #123's body states |
+            | that `Esc` still closes the viewer while the caret is in the field | reasoned from the guard's shape and asserted by the check (`Escape let through=true`), not driven with a keyboard |
 
 ## 4. House rules that prevent whole classes of damage
