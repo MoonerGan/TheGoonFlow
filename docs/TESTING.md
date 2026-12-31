@@ -9,7 +9,7 @@ how any of it gets proven.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\dev-env.ps1        # MSVC + perl + nasm on PATH
-powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -tag mNN   # cargo test --workspace -> tools\cargo-test-mNN.log
+powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -tag mNN   # cargo test --workspace -> tools\cargo-test-mNN.log (verdict rows + error blocks + a tail, filtered by tools\test-noise.txt, size budget checked); the untouched stream goes to tools\cargo-test-raw.log, overwritten by the next run
 cmd /c "rustfmt --edition 2021 --config skip_children=true <every .rs file you touched>"
 cmd /c "cargo clippy --workspace --all-targets"
 cd apps\desktop
@@ -2076,7 +2076,8 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
         rusqlite's statement trace is off in this app, so there is no counter to print. The
         `sqlcipher_mlock: VirtualLock() returned 0 LastError=1453` lines in those logs are
         the scratch vault's own mlock refusal, printed by every test that opens one — noise,
-        not a result. The logs are `tools/*.log`: gitignored, never committed.
+        not a result. The one rule that drops them is `tools\test-noise.txt` (item 89). The
+        logs are `tools/*.log`: gitignored, never committed.
 
         **A host that answers nothing is a timeout, and it is allowed to say so.**
         `bulkstore::tests::a_stalled_host_is_named_a_timeout_not_a_refusal` (same invocation
@@ -5569,5 +5570,143 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
            | `node tools\issue-hygiene.js` | **passed** — 30 open issues: no body names a person, no body opens with provenance |
            | commit | `3d70160` `Clippy gate clean again`, this record in the commit after it, pushed |
            | the release artifact at this HEAD | **not measured here** — it is rebuilt and re-verified at the end of the round, at whichever HEAD the round ends on |
+
+89. **Can a test log be read, and does the filter that makes it readable still go red?** (#117:
+            one workspace run writes about 248 MB, and 99.79 % of it is one line)
+
+            Every `run-test.ps1` tag used to keep its own copy of cargo's whole stream. On the
+            standing evidence file (`tools\cargo-test-m116.log`) that is **2 583 321 lines /
+            248 027 387 bytes**, and **2 577 943** of those lines — **99.79 %** — are the scratch
+            vault's `ERROR MEMORY sqlcipher_mlock: VirtualLock() returned 0 LastError=1453`, which
+            `docs\TESTING.md:2077-2078` had already recorded as noise while nothing dropped it. A
+            person reading a tagged log had to search 2.58 million lines for **7** `test result:`
+            rows.
+
+            | what exists now | what it is |
+            | --- | --- |
+            | `tools\test-noise.txt` | **the** rule: two lines, the two printed shapes of the mlock refusal. One file, so nobody writes a third or fourth copy of it |
+            | `tools\test-noise.js` | reads that file and exports `isNoise`, so probes and harness share one rule. `tools\playback-autoplay-probe.js` now imports it instead of carrying its own copy |
+            | `tools\test-log-filter.js` | raw stream in, verdict log out: the verdict rows, the indented block under an `error` heading (capped at 40 lines), and the last 200 stream lines **minus what the verdict half already printed**. Names how many lines it dropped, and whether the result fits the size budget. exit `0` inside budget, `3` over, `2` nothing to read |
+            | `tools\run-test.ps1` | the untouched stream goes to `tools\cargo-test-raw.log`, which the next run overwrites, so the full answer costs disk **once** instead of once per tag; the tagged file is the verdict log. `-tag raw` is refused with exit `2` **before** cargo starts, because that tag would overwrite the raw stream with its own verdict log |
+            | `tools\test-log-prune.js` | names the old `tools\*.log` files a doc no longer cites. `--delete` refuses with exit `2` unless the citation scan ran; without it, nothing is deleted |
+
+            **Measured on the standing log, and on a fresh run of the same size.**
+
+            | check | state |
+            | --- | --- |
+            | rows the m116 run really printed | **7** `test result:` rows, at raw lines 5095, 5101, 5109, 5122, 5128, 2583313, 2583319 |
+            | filter over that log | **passed** — dropped **2 577 943** lines of 2 583 321 (**99.79 %**), verdict log **1 822 bytes**, header reads `kept 15 verdict lines and 3 tail lines of 2 583 321`, budget line `1 822 bytes of 5 242 880 — passed`, exit `0` |
+            | a fresh workspace run end to end (`run-test.ps1 -tag m120h`, 2026-12-30) | **passed** — raw **2 706 697 lines / 259 870 462 bytes** in, **2 701 295** noise lines dropped (**99.80 %**), verdict log **1 823 bytes**, `cargo exit=0 filter exit=0`. Its 7 rows: `236 passed; 0 failed; 3 ignored`, `0 passed`, `2 passed`, `4 passed`, `0 passed`, `225 passed; 0 failed; 13 ignored`, `0 passed` |
+            | what a tag log costs now | **1 823 B** against the **248 MB** the raw stream costs, and the raw stream is overwritten by the next run instead of accumulating one copy per tag |
+            | the earlier "9 rows kept" count | **was wrong**: 7 rows, plus 2 tail copies of rows that also sit in the last 200 lines. The dedupe below is what makes the count honest, and the check found it — reading the code did not |
+
+            **Falsification — every case asserts a number. 14 checks, 0 failures**
+            (`%TEMP%\goon-dev\filt117c.js`). Three of them read **FAIL** on the first run, and all
+            three are recorded because two were bugs in the check itself and one was a real defect
+            in the tool:
+
+            | case | what it forces | measured | what the first run said, and what it turned out to be |
+            | --- | --- | --- | --- |
+            | E — budget **1 024 B** against a 1 819 B log | the budget answers both ways, not just "small enough" | **passed** — exit `3`, log **1 819 B**, stdout `log budget: 1819 bytes of 1024 — failed`, 7 rows still in the log, header names the drop | printed `NOT 3` — the check compared `'label: ' + run(…) === 3`, a string against a number. The tool's exit was right; the check was lying |
+            | F — raw log does not exist | nothing is invented, and no log is written from nothing | **passed** — exit `2`, **no output file** | printed `NOT 2`, and had read the **previous** case's log because both shared an output path. Each case gets its own file now |
+            | BOM — an `Out-File -Encoding utf8` file whose **line 1** is a verdict row | a BOM must not defeat a `^` rule | **passed** — 2 rows kept, 0 noise lines, exit `0` | **failed before the fix**: the row on line 1 was not counted, so a run whose only verdict row is line 1 would have answered "no verdict rows". `test-log-filter.js` now strips the BOM after reading |
+            | G — one `error:` heading with 60 indented lines, then 300 filler lines so the block sits outside the tail window | the 40-line block ceiling bites | **passed** — **39** of 60 indented lines kept, heading kept | 99 kept: the tail was re-adding the other 21 |
+            | H — the mlock line inside an error block | the block rule cannot pull noise back in | **passed** — 0 noise lines, the real block line kept | passed first time |
+            | no overlap between the two halves | a log meant to be read once prints each line once | **passed** — 0 lines in both halves | the real defect: kept rows and tail come from one stream, so a row inside the last 200 lines printed twice. The filter now drops a tail line the verdict half already printed |
+
+            **The rule file is what is tested, not only the code that reads it.** Adding
+            `^test result:` to `tools\test-noise.txt` emptied the verdict rows to **0** and changed
+            the log's digest from `68154a4a6465` to `cfb0e32d3830`; removing it brought them back. A
+            rule nothing can break is not a control.
+
+            **`tools\test-log-prune.js`, on a fixture it made and deleted.** Names the old uncited
+            file, keeps one a doc cites, keeps one under 14 days old, ignores the rolling
+            `cargo-test-raw.log`, refuses `--delete` with exit `2` when the citation scan did not
+            run, and with the scan deletes only the one old uncited file. On the real `tools\` tree
+            it named **68** logs (**4 966.2 MiB**): **32** would go (**84.7 MiB**), **4** were kept
+            because a doc cites them, **32** because they are under 14 days old. That run named
+            only — nothing was deleted, and #130 keeps deletion behind a ruling.
+
+            **Gates.**
+
+            | check | state |
+            | --- | --- |
+            | `run-test.ps1` parses, and `-tag raw` refuses | **passed** — exit `2` before cargo is reached |
+            | the raw stream is not committed | **passed** — `tools\cargo-test-raw.log` matches `\.gitignore:20` (`tools/*.log`) |
+            | one workspace run end to end through the new harness | **passed** — the `m120h` row above, which is also #120's test gate |
+            | no second copy of the mlock rule | **passed** — `git grep` finds the pattern only in `tools\test-noise.txt` and in this file's prose |
+            | `node --check` on each new tool | **passed** — exit `0` |
+            | `node tools\char-audit.js` after this insert | **passed** — **166** files audited, `CLEAN`, exit `0`. The run that counts is the one after these rows were filled in, at the end of item 90 |
+            | commit | `e35d044` `Filter cargo test logs`, this record in the commit after it, pushed |
+
+            **Not measured, said out loud.**
+
+            | not measured | why |
+            | --- | --- |
+            | that the verdict log is enough to debug a failure | it keeps an error block of up to 40 lines and 200 tail lines. A failure whose reason sits past both lives only in the raw log, which the next run overwrites. That is the cost of the 248 MB this card complained about — chosen, not unnoticed |
+            | the prune tool's `--delete` on real logs | it ran against a fixture it created. On the real `tools\` tree it named files only |
+            | that **5 MiB** is the right ceiling | it is the default because the filtered log is 1 822 B and the case that must fail is 1 024 B. Nothing measured that 5 MiB is right for a log carrying a real error block |
+
+90. **Does the import door read a rar, and does its name still say zip?** (#120: the door read
+            only `.zip`, and a rar owner was told to extract a file this build can open)
+
+            The door was one name and one reader. It is now one set of rules and two readers, and
+            the name says what it does.
+
+            | what changed | before | after |
+            | --- | --- | --- |
+            | the engine rules | written inside `zip_engine_info`, over a `zip::ZipArchive` | `probe_engine` runs the same rules over an `Entries` list and a `read` closure (`importer.rs:644-808`). `zip_engine_info` and `rar_engine_info` differ **only** in what they hand it — one reader each, no second copy of the rules to drift |
+            | the door | `import_game_zip`, which read a zip and refused everything else | `import_game_archive` (`:266`), which asks `archive::container_of` and routes: zip → zip reader, rar → rar reader, anything else → `archive.rs`'s own sentence. The tauri command is `import_game_archive` with `archive_path`, `api.ts` exports `importGameArchive`, the toolbar button reads **+ archive**, the empty-state hint reads `+ folder, + archive, or + .exe`, and the picker offers `.zip` and `.rar` |
+            | a rar cover and title | not read at all | names from `archive::contents`, bytes from `archive::read_entry` inside that module's caps: the cover cap is **20 MiB** and a cover above it is no cover. `www/data/System.json` gives an RPG Maker title, `game.ini` an XP/VX/Ace one, `X_Data/` a Unity name — the same rules a zip gets |
+            | what a refusal says | `zip file does not exist`; a hint that told a rar owner to extract "a 7z or rar archive" | `archive file does not exist`; the hint names only what this build truly cannot read (**7z, and a rar split across volumes**), and `describe_empty_scan` no longer tells a rar owner to extract the thing the app can open |
+            | a comment naming the button | `db.rs` said `+ zip` | says **+ archive** |
+            | the rar fixture provenance | `archive::tests` only | also records that `importer::tests` imports `crypted.rar` and `archive.part1.rar` through the door. The test builder is shared (`archive::tests::rar4_declared` is now `pub(crate)`), so there is **one** rar builder, not a second that rots alone |
+
+            **Measured — the seven new rar tests, and the gates.**
+
+            | check | state |
+            | --- | --- |
+            | a rar game through the same door as a zip | **passed** — `imported 1, skipped 0, with_thumb 1`, title `Pumpkin Days Deluxe` from `System.json` (a title the file name does not say, so the read is proven, not guessed), version `1.02` from the file name, tile from the cover **inside** the archive, tags `rpg-maker` and `rar`. The rar is hand-built old-generation with the backslash separators a Windows rar writes, and the listing answers `/` |
+            | the same rar twice | **passed** — `imported 1`, then `imported 0, skipped 1`, and `SELECT count(*) FROM items` still says **1** |
+            | `crypted.rar` at the door | **passed** — nothing imported, one failure, and it contains `".gitignore" is password-protected`: the archive's own sentence, not "there is nothing in here" |
+            | `archive.part1.rar` alone | **passed** — the failure names a **volume**, and asserts it does **not** say "no recognizable", because a set with a volume missing is not a container with no game in it |
+            | a `.7z` at the door | **passed** — refused with `no 7z reader in this build`, nothing invented |
+            | a rar game holding a video this build cannot stream | **passed** — `imported 1`, title `Cinema Night`: the play-time refusal does not sink the import |
+            | a rar with files but no game | **passed** — the sentence names the **rar**, names **7z** as the dead end, and asserts it no longer says "or rar archive" |
+            | `cargo test --workspace --all-targets` (`run-test.ps1 -tag m120h`) | **passed** — exit `0`, 7 rows, **467 passed / 0 failed / 16 ignored**: `236 passed; 3 ignored`, `0`, `2`, `4`, `0`, `225 passed; 13 ignored`, `0`. The 16 ignored are the standing `--ignored` cost probes, not skipped halves |
+            | the importer module alone (`-tag i120b -filter importer::`) | **passed** — exit `0`, **`16 passed; 0 failed; 0 ignored; 222 filtered out`** in 10.81 s. 16 = the 9 zip-era import tests and the 7 rar ones, so the new path did not displace the old |
+            | `cargo clippy --workspace --all-targets -- -D warnings` | **passed** — exit `0`, **0 error lines and 0 warning lines**, and the log shows `Compiling goonflow-desktop`, so it re-checked the crate rather than answering from a warm cache (`docs\DEVELOPMENT.md:2199-2201`) |
+            | `cargo fmt --all -- --check` | **passed** — exit `0` |
+            | `npx svelte-check` | **passed** — `found 0 errors and 0 warnings` |
+            | `npm run build` | **passed** — exit `0`, `dist/assets/index-EjwE0orL.js` 177.47 kB |
+
+            **The rename, and what still says zip.** `grep` over the tree for
+            `import_game_zip|importGameZip|zip_path|zipPath|+ zip|doImportZip` returns **3** hits,
+            all records rather than surfaces: `PLAN.md:188` (the M2.6 stage row),
+            `docs\TESTING.md:4356` (a measurement row that names the button as it was called when
+            the measurement was taken) and `docs\plan\76-progress.md:244` (a stage row, whose line
+            numbers were already stale — it now also says the function is
+            `import_game_archive` since #120, so the pointer does not silently die). Every live
+            surface — command, argument, api helper, button, hint, tooltip, failure sentence,
+            USER-GUIDE — says archive, and the picker's filter is named `Zip / RAR archive`.
+
+            **Gates.**
+
+            | check | state |
+            | --- | --- |
+            | `node tools\char-audit.js` after items 89 and 90 | **passed** — **166** files audited, `CLEAN`, exit `0` |
+            | `node tools\issue-hygiene.js` | **passed** — **30** open issues, no body names a person and none opens with provenance, exit `0` |
+            | commit | `637e101` `Import rar games`, this record in the commit after it, pushed |
+            | the release artifact at this HEAD | **not measured here** — rebuilt and re-verified at the end of the round |
+
+            **Not measured, said out loud.**
+
+            | not measured | why |
+            | --- | --- |
+            | a **RAR5** game archive | the real RAR5 fixtures hold no game layout, and RAR5 headers are BLAKE2sp-checked so nothing this build can synthesise parses as RAR5 (`tests\data\rar\PROVENANCE.md`). The rar import path is proven on the shared old-generation builder. A real RAR5 repack is the operator's step, in the review |
+            | a rar cover above the 20 MiB cap | the code path refuses the read and imports without a tile. No fixture exercises it |
+            | `.cbr` / `.cb7` through the door | `container_of` maps them; the picker does not offer them, so the path was never driven |
+            | a rar game from disk end to end | the tests build archives in scratch. Nothing imported a downloaded repack, because nothing here has one |
+            | 7z reading, split-volume joining, sniffing a container by its bytes | out of scope for #120. Both refusals are named answers, which is what the card asked for |
 
 ## 4. House rules that prevent whole classes of damage
