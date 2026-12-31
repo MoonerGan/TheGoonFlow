@@ -5709,4 +5709,78 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
             | a rar game from disk end to end | the tests build archives in scratch. Nothing imported a downloaded repack, because nothing here has one |
             | 7z reading, split-volume joining, sniffing a container by its bytes | out of scope for #120. Both refusals are named answers, which is what the card asked for |
 
+91. **Does a scratch wipe stay inside scratch, and what does it actually free?** (#130: 3 182
+            entries older than 7 days, and the ruling was "wipe anything older than 7 days… as long
+            as it doesn't affect prod")
+
+            `tools\scratch-census.js` counts scratch and never touches it (#128). The ruling opened
+            the delete, so `tools\scratch-wipe.js` is the half that removes — with the "doesn't
+            affect prod" half written as guards rather than left as intent.
+
+            | guard | what it does |
+            | --- | --- |
+            | the root | the root must be the temp folder or something inside it, checked on the **resolved** path. `--root %APPDATA%`, `--root C:\Windows\Temp` and `--root C:\` are refused before a single entry is read |
+            | the name | only top-level entries starting with `goon`, the prefix the `Scratch` guard uses and the prefix the census counts, so one number is the same number in both tools |
+            | the clock | the entry's **write** time, the same clock as the census. Access time is moved by looking, which is the mistake item 87 records |
+            | the switch | naming only unless `--delete` is given |
+            | a hole in the scan | `--delete` refuses with exit `2` while any entry could not be read. The same rule `tools\test-log-prune.js` applies to its citation scan |
+            | out of scope | `tools\*.log`. Those are evidence under #117's citation rule and live in the repo tree, which this tool never reads |
+
+            **Falsification on a fixture the check made and deleted** — 12 checks, 0 failures
+            (`%TEMP%\goon-dev\wipe130.js`, exit `0`):
+
+            | case | what it forces | state |
+            | --- | --- | --- |
+            | one old folder holding a 5 KiB file, one empty old folder, one folder aged 1 d, one old folder named `other-old` | the delete set is exactly the old `goon*` entries | **passed** — 2 candidates of 3 scanned, `other-old` never scanned, 5 120 B named |
+            | naming only | finding candidates does not imply deleting | **passed** — `deleted: 0`, fixture unchanged |
+            | `--delete` | the old ones go, the fresh one and the other prefix stay | **passed** — `deleted: 2 of 2`, fixture left as `goon-new,other-old` |
+            | a second `--delete` | an empty answer is not a failure | **passed** — `candidates: 0`, exit `0`, digest `5e5e2a3da05d` → `c97869115f79` |
+            | `--root %APPDATA%` | the prod guard, on a folder that matters | **passed** — exit `1`, refused by name, the folder holds the same **39** entries after the attempt |
+            | `--root C:\Windows\Temp` and `--root C:\` | the guard does not care that one of them is also a temp folder | **passed** — both refused, exit `1` |
+            | an entry that resolves outside the root | a link out of the scratch tree is refused, not followed | **not measured** — `symlinkSync` failed with `EPERM` on this box (no developer mode), so the refusal path was never driven. Reported as not measured rather than skipped |
+
+            **Measured on the real tree.** The naming run and the delete run are separate runs, and
+            the census runs on both sides of the delete.
+
+            | run | what it printed | state |
+            | --- | --- | --- |
+            | `scratch-wipe.js` naming only | **3 284** entries scanned, **3 182** candidates, **247.1 MiB**, name-set digest `469996248d93`, `deleted: 0 — naming only`, exit `0` | **passed** |
+            | `scratch-census.js` before the delete | **3 277** entries, **3 181** older than 7 d, oldest **53 d**, total **3 201 444 068 B** | **passed** |
+            | `scratch-wipe.js --delete` | **3 277** scanned, **3 181** candidates, `candidateBytes: 0`, **`deleted: 3181`**, `failed: 0`, `refused: 0`, `unreadable: 0`, `freedBytes: 0`, digest `edbd4fcdd50e`, exit `0` | **passed** — 3 181 gone, none refused |
+            | `scratch-census.js` after the delete | **96** entries, **0** older than 7 d, oldest **6.8 d**, total **3 201 472 134 B** — **28 KB larger**, because this session's own scratch was being written while the runs ran | **passed** — the acceptance row #130 asked for: 0 entries older than 7 d |
+            | a second `--delete` | **96** scanned, **0** candidates, `deleted: 0`, digest `6d72b7443291`, exit `0` | **passed** — nothing to do, and that is not a failure |
+            | the census and the wipe agree on the number | census `olderThan7d: 3 181` at the same moment as the wipe's `candidates: 3181` | **passed** |
+
+            **The 245 MiB the naming run pointed at did not get freed, and the wipe is not what took
+            it.** `goon-rarprobe` was **9.0 d / 245.5 MiB / 332 files** in item 87's record and in
+            the naming run above. By the time the delete ran it held **0 files and 0 B** and its own
+            write time was **0.013 d** old, so it was not a candidate — the delete never touched it.
+            Measured around that: the census total barely moved (3 201 444 068 → 3 201 472 134 B),
+            which is why `freedBytes: 0` is the honest number for 3 181 folders rather than a broken
+            counter; and `git grep -I --untracked rarprobe` finds only prose in `docs\TESTING.md`, so
+            **no code in this repo names that folder**. **What emptied it is not identified.** The
+            folder is still there, holding empty `.git`, `src` and `target` directories, and the
+            cause of the disappearance is left as not measured.
+
+            **Gates.**
+
+            | check | state |
+            | --- | --- |
+            | `node --check tools\scratch-wipe.js` | **passed** — exit `0` |
+            | the 12-check falsification run | **passed** — exit `0`, 0 failures. The two rows that matter most assert a **state on disk**, not a message: naming only re-reads the fixture and requires it unchanged, and the `%APPDATA%` guard counts the folder's entries before and after the attempt (39 and 39), so a refusal that printed the right words and still deleted would have failed |
+            | a repeat naming run after the delete | **passed** — `candidates: 0`, digest `6d72b7443291` unchanged, exit `0` |
+            | the tool deletes nothing it did not name | **passed** — `deleted` is counted from the candidate list the same run printed, and every delete is followed by an `existsSync` check (`still there after rm` would be reported as a failure, `failed: 0` here) |
+            | `node tools\char-audit.js` after this insert | **passed** — **167** files audited (one more than item 90's row, which counted before `tools\scratch-wipe.js` existed), `CLEAN`, exit `0` |
+            | `node tools\issue-hygiene.js` | **passed** — **30** open issues, no body names a person and none opens with provenance, exit `0` |
+            | commit | `4d6b4cc` `Add scratch wipe tool`, this record in the commit after it, both pushed |
+
+            **Not measured, said out loud.**
+
+            | not measured | why |
+            | --- | --- |
+            | the link-escape refusal | `EPERM` creating the link, above. The refusal is read in code and never driven |
+            | the incomplete-scan refusal (exit `2`) | nothing on this box could be made unreadable to `lstat`/`realpath` on purpose |
+            | what removed 245 MiB from `goon-rarprobe` | the wipe is ruled out by measurement (0 files at scan time, not a candidate); the writer is not named by anything in this repo |
+            | that wiping breaks nothing | nothing in the repo reads `%TEMP%\goon-*` across runs — `facts.rs`'s `stale_temp_dirs` is tag-scoped (`goonflow-facts-<tag>-`) by design and `Scratch` cleans its own folder, so a sweep of other families is not something the suite does. That is a reading of the tree, not a measurement of the wipe's effect on a later run |
+
 ## 4. House rules that prevent whole classes of damage
