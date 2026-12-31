@@ -1412,6 +1412,33 @@ button.active {
   color: var(--accent);
 }
 
+/* The slide-show pace (#123). The global `label` rule is a block with margins, which would break the
+   bar's row, and the global text input is `width: 100%`, which would eat it — so this states both.
+   Three digits of width is the widest answer the rule allows (300), so a refused value is never
+   clipped by the field that holds it. */
+.viewer-pace {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.viewer-pace input {
+  width: 3.2rem;
+  padding: 0.3rem 0.4rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Why a typed pace was refused. Short by rule, and it sits where the field is, because the number
+   that did not take is the thing being talked about. */
+.pace-note {
+  color: var(--danger);
+  font-size: 0.8rem;
+}
+
 /* ---------- the toast stack (#65) ----------
    One-line messages about something that just happened. Floating, so a warning
    never has to share a row with the thing it is talking about, and never has to

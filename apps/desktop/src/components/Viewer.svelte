@@ -20,6 +20,7 @@
     type MediaFrame,
   } from "../lib/api";
   import { loadPlayback, playback } from "../lib/playback.svelte";
+  import { SLIDE_DEFAULT_SECONDS, slideIntervalMs, slidePace } from "../lib/slide-pace";
   import { toast } from "../lib/toast.svelte";
   import {
     clampScale,
@@ -74,6 +75,12 @@
   let fitMode = $state(true); // Fit: the picture is as big as the stage allows
   let absScale = $state(1); // screen px per picture px, once the user takes over
   let slideshow = $state(false);
+  // #123: how long a slide stays up, in seconds. Per session on purpose — the ruling is that a pace
+  // belongs to the run in hand and nothing is stored, so a new session starts at 4 s again. The field
+  // and the timer read the same value; `paceNote` is why a typed value did not become the pace.
+  let paceSec = $state(SLIDE_DEFAULT_SECONDS);
+  let paceText = $state(String(SLIDE_DEFAULT_SECONDS));
+  let paceNote = $state("");
   let frameReady = $state(false);
 
   const item = $derived(items[idx]);
@@ -542,7 +549,21 @@
     void openFrame(frames[i].id, mine);
   }
 
+  /** Anything that takes typed text rather than a click. Written on `tagName`, not `type`, because a
+   *  checkbox answers a space and a `select` answers arrows too. */
+  function isFormField(el: HTMLElement) {
+    return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" ||
+      el.isContentEditable;
+  }
+
   function onkey(e: KeyboardEvent) {
+    // A field in the bar owns its own typing (#123). Every key this bar answers is a shortcut: a `0`
+    // typed into the pace field would run the Fit shortcut, a space would start or stop the slide
+    // show, and ←/→ would step pictures mid-edit. Escape still closes the viewer from anywhere — it
+    // is not a character anybody types into a number, and a dialog you cannot leave is worse than the
+    // bug this guard fixes.
+    const typed = e.target as HTMLElement | null;
+    if (e.key !== "Escape" && typed && isFormField(typed)) return;
     if (full) showChrome();
     switch (e.key) {
       case "Escape":
@@ -585,11 +606,27 @@
     }
   }
 
-  // slideshow: 4 s per picture (#62: per picture, not per item), wrapping through
-  // the library - step() leaves the item at its last frame, so nothing is skipped
+  // #123: the field's text becomes the pace, or it is refused and says so. A refused value leaves the
+  // running pace alone — a person who typed 301 gets five seconds and no way to tell.
+  function applyPace() {
+    const p = slidePace(paceText);
+    if (!p.ok) {
+      paceNote = p.note;
+      return;
+    }
+    paceSec = p.seconds;
+    // What is on screen is what is running: "007" becomes 7, so the field cannot drift from the timer.
+    paceText = String(p.seconds);
+    paceNote = "";
+  }
+
+  // slideshow: one picture (or one video) every `paceSec` seconds (#62: per picture, not per item;
+  // #123: the same pace for both), wrapping through the library - step() leaves the item at its last
+  // frame, so nothing is skipped. `paceSec` is read inside the effect, which is what makes a pace
+  // changed mid-run take effect at once: the effect re-runs, the old timer is cleared, a new one starts.
   $effect(() => {
     if (!slideshow) return;
-    const t = setInterval(() => step(1), 4000);
+    const t = setInterval(() => step(1), slideIntervalMs(paceSec));
     return () => clearInterval(t);
   });
 
@@ -937,6 +974,29 @@
       <button class:active={slideshow} onclick={() => (slideshow = !slideshow)} title="slideshow (space)">
         ▶▶ {slideshow ? "Stop" : "Slideshow"}
       </button>
+      {#if slideshow}
+        <!-- The pace is only worth a control while a run is going (#123). One line; the bound and the
+             per-session rule live in the tooltip. -->
+        <label
+          class="viewer-pace"
+          title="seconds each picture or video stays up. 1 to 300. This session only — a new one starts at 4 s."
+        >
+          every
+          <input
+            type="text"
+            inputmode="numeric"
+            spellcheck="false"
+            bind:value={paceText}
+            onchange={applyPace}
+            onkeydown={(e) => e.key === "Enter" && applyPace()}
+            aria-label="seconds per slide"
+          />
+          s
+        </label>
+        {#if paceNote}
+          <span class="pace-note" title={paceNote}>{paceNote}</span>
+        {/if}
+      {/if}
       <span class="viewer-zoom" role="group" aria-label="zoom">
         <button
           onclick={() => zoomBy(1 / 1.25)}
