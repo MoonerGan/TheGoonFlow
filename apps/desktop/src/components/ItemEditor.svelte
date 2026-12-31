@@ -23,11 +23,13 @@
     archiveEntry,
     deleteItem,
     deleteMod,
+    gameFolder,
     getItem,
     getSourceImages,
     launchItem,
     launchMod,
     listMods,
+    openGameFolder,
     previewLaunch,
     removeItemTag,
     removeSource,
@@ -48,6 +50,7 @@
     type CandidateImage,
     type EnrichReport,
     type ExtractPlan,
+    type FolderTarget,
     type ItemDetail,
     type ItemSummary,
     type LaunchPlan,
@@ -141,6 +144,11 @@
   // launch (#18, games only)
   let launchPlan = $state<LaunchPlan | null>(null);
   let launching = $state(false);
+
+  // #122: the folder this game's files are in. Asked before **Open Folder** is drawn, so
+  // a game with nothing on disk gets no control that cannot work — the shape #119 shipped.
+  let folder = $state<FolderTarget | null>(null);
+  let openingFolder = $state(false);
 
   // archive extraction + folder linking (#17, games only)
   let xplan = $state<ExtractPlan | null>(null);
@@ -251,6 +259,7 @@
         } catch {
           // advisory too
         }
+        await refreshFolder();
       } else {
         try {
           vinfo = await videoInfo(item.id);
@@ -487,6 +496,7 @@
     try {
       await setLaunchPath(item.id, path);
       launchPlan = await previewLaunch(item.id);
+      await refreshFolder();
       info("saved as this game's launcher");
     } catch (e) {
       bad(String(e));
@@ -497,6 +507,7 @@
     try {
       await setLaunchPath(item.id, null);
       launchPlan = await previewLaunch(item.id);
+      await refreshFolder();
       info("launcher override cleared");
     } catch (e) {
       bad(String(e));
@@ -519,6 +530,8 @@
       launchPlan = await previewLaunch(item.id);
       xplan = await extractPlan(item.id);
       detail = await getItem(item.id);
+      // The extracted folder is now the game's folder, so the button follows it.
+      await refreshFolder();
       onChanged();
     } catch (e) {
       bad(String(e));
@@ -527,17 +540,27 @@
     }
   }
 
-  async function linkGameFolder() {
-    const dir = await open({ directory: true, multiple: false });
-    if (typeof dir !== "string") return;
+  // #122: where this game lives on disk, straight from the vault. Advisory like the
+  // launch preview beside it: no folder is not an error, it is the button not appearing.
+  async function refreshFolder() {
     try {
-      await addSource(item.id, `file:///${dir.replace(/\\/g, "/")}`);
-      info(`linked folder ${dir}`);
-      launchPlan = await previewLaunch(item.id);
-      detail = await getItem(item.id);
-      onChanged();
+      folder = await gameFolder(item.id);
+    } catch {
+      folder = null;
+    }
+  }
+
+  async function doOpenFolder() {
+    if (openingFolder) return;
+    openingFolder = true;
+    try {
+      const t = await openGameFolder(item.id);
+      folder = t;
+      info(`opened ${t.path}`);
     } catch (e) {
       bad(String(e));
+    } finally {
+      openingFolder = false;
     }
   }
 
@@ -790,9 +813,11 @@
                 {extracting ? "Extracting… (see strip)" : "Extract zip…"}
               </button>
             {/if}
-            <button onclick={linkGameFolder} title="Point the game at a folder on disk">
-              Link folder…
-            </button>
+            {#if folder}
+              <button onclick={doOpenFolder} title={`${folder.why} — ${folder.path}`}>
+                {openingFolder ? "Opening…" : "Open Folder"}
+              </button>
+            {/if}
             {#if editing}
               <button onclick={chooseLauncher} title="If auto-detect picked the wrong .exe, point at the right one">
                 Set launcher…
@@ -1079,7 +1104,7 @@
             </div>
           {/if}
           {#if !launchPlan?.ok && !xplan && !detail?.launchPath}
-            <p class="hint">Nothing on disk yet — use <em>Link folder…</em> under Launch.</p>
+            <p class="hint">Nothing on disk yet — add the game's folder or archive with <em>+ folder</em> / <em>+ archive</em>.</p>
           {/if}
         {:else if vinfo?.hasSource || vinfo?.stored}
           <div class="field-label">

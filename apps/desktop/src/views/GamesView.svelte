@@ -23,6 +23,7 @@
     measureFiles,
     mergeItems,
     dismissPair,
+    openGameFolder,
     pairingSuggestions,
     reEnrichItem,
     reEnrichItems,
@@ -413,6 +414,17 @@ import QuerySuggest from "../components/QuerySuggest.svelte";
       .catch((e) => bad(String(e)));
   }
 
+  // #122: the updates panel warns that a new build lands on top of the mod folder, so
+  // the warning reaches that folder instead of only describing it.
+  async function openFolderOf(itemId: string) {
+    try {
+      const t = await openGameFolder(itemId);
+      info(`opened ${t.path}`);
+    } catch (e) {
+      bad(String(e));
+    }
+  }
+
   async function doMerge(s: PairSuggestion, keep: "a" | "b") {
     try {
       await mergeItems(keep === "a" ? s.aId : s.bId, keep === "a" ? s.bId : s.aId);
@@ -722,10 +734,11 @@ import QuerySuggest from "../components/QuerySuggest.svelte";
               {u.site}{u.oldVersion ? ` v${u.oldVersion}` : ""} → {u.newVersion ? `v${u.newVersion}` : "?"} · {when(u.seenAt)}
             </span>
             {#if u.hasMods}
-              <span
+              <button
                 class="chip"
-                title="This game has Mods & tools registered. A new build lands on top of that folder — anything deployed inside it (DLL mods, MTool files) gets clobbered. Clean up before updating, re-apply after."
-              >⚠ mods on this game</span>
+                title="This game has Mods & tools registered. A new build lands on top of that folder — anything deployed inside it (DLL mods, MTool files) gets clobbered. Clean up before updating, re-apply after. Click to open that folder."
+                onclick={() => openFolderOf(u.itemId)}
+              >⚠ mods on this game</button>
             {/if}
           </div>
         {/each}

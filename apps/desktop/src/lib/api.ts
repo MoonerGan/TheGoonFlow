@@ -679,6 +679,14 @@ export const launchItem = (itemId: string) =>
 export const setLaunchPath = (itemId: string, path: string | null) =>
   invoke<void>("set_launch_path", { itemId, path });
 
+// #122: the folder a game's files live in. `gameFolder` is asked before the button is
+// drawn, so a game with nothing on disk never gets a control that cannot work (#119).
+export type FolderTarget = { path: string; why: string };
+export const gameFolder = (itemId: string) =>
+  invoke<FolderTarget | null>("game_folder", { itemId });
+export const openGameFolder = (itemId: string) =>
+  invoke<FolderTarget>("open_game_folder", { itemId });
+
 // ---------- online match suggestions (#14) ----------
 export type MatchSuggestion = {
   itemId: string;

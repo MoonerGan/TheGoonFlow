@@ -28,6 +28,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+# #122: **Open Folder** on a game goes through this plugin rather than a spawn of
+# explorer.exe written by us. The plugin's own `open_path` does the shell call.
+tauri-plugin-opener = "2"
 tauri-plugin-global-shortcut = "2"
 # #41: a second launch must reveal the running instance, not fork a second app
 # (a hidden instance was unreachable, and the extra copy silently lost the panic

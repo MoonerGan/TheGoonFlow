@@ -2766,6 +2766,47 @@ fn set_launch_path(
         .map_err(err)
 }
 
+/// The same two values the launch plan is built from, so **Open Folder** and **▶ Launch**
+/// cannot disagree about where the game is.
+fn folder_for(state: &AppState, item_id: &str) -> Result<Option<launcher::FolderTarget>, String> {
+    let inner = state.inner.lock().unwrap();
+    let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+    let Some(d) = goon_core::db::get_item(&opened.conn, item_id).map_err(err)? else {
+        return Err("item not found".into());
+    };
+    Ok(launcher::folder_to_open(
+        local_source_path(&d.sources).as_deref(),
+        d.launch_path.as_deref(),
+    ))
+}
+
+/// Where **Open Folder** would take you, or nothing when there is no folder to open —
+/// asked before the button is drawn, so a control that cannot work is never shown
+/// (#119 is the button that always was).
+#[tauri::command]
+fn game_folder(
+    state: tauri::State<'_, AppState>,
+    item_id: String,
+) -> Result<Option<launcher::FolderTarget>, String> {
+    folder_for(&state, &item_id)
+}
+
+/// Resolve it and open it. The opening is the plugin's own `open_path`, which names no
+/// shell binary of ours; the folder comes from the vault, not from the caller.
+#[tauri::command]
+fn open_game_folder(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    item_id: String,
+) -> Result<launcher::FolderTarget, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = folder_for(&state, &item_id)?.ok_or("this game has nothing on disk to open")?;
+    app.opener()
+        .open_path(&target.path, None::<&str>)
+        .map_err(|e| format!("could not open {}: {e}", target.path))?;
+    Ok(target)
+}
+
 // ---------- online match suggestions (#14) ----------
 
 /// Search DLsite/f95 for every local-only game and store proposals.
@@ -3748,6 +3789,7 @@ pub fn run() {
             });
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -3818,6 +3860,8 @@ pub fn run() {
             remove_source,
             delete_items,
             preview_launch,
+            game_folder,
+            open_game_folder,
             launch_item,
             set_launch_path,
             find_matches,
@@ -4602,5 +4646,92 @@ mod integration_tests {
             got.muted,
             "mute did not survive reopening the vault: {got:?}"
         );
+    }
+}
+
+// ---------- which folder **Open Folder** opens, decided through the source rows (#122) ----------
+//
+// `launcher::folder_to_open` is measured on its own in `launcher.rs`. What is decided here is
+// the seam above it: `local_source_path` picks **one** of an item's `local` sources, and the
+// button has to follow the same pick **▶ Launch** makes. A test of `folder_to_open` alone
+// cannot catch a wrong pick, because whatever it is handed is still a valid path.
+#[cfg(test)]
+mod open_folder_tests {
+    use super::*;
+
+    fn local_row(p: &std::path::Path) -> goon_core::db::SourceRow {
+        goon_core::db::SourceRow {
+            id: 1,
+            site: "local".into(),
+            url: format!("file:///{}", p.display().to_string().replace('\\', "/")),
+            source_id: None,
+            fetched_at: None,
+            dead: false,
+        }
+    }
+
+    fn open_for(rows: &[goon_core::db::SourceRow]) -> Option<launcher::FolderTarget> {
+        launcher::folder_to_open(local_source_path(rows).as_deref(), None)
+    }
+
+    #[test]
+    fn an_archive_only_game_opens_the_folder_holding_the_archive() {
+        let b = crate::Scratch::named("goon-open-src");
+        std::fs::create_dir_all(&b).unwrap();
+        let zip = b.join("game.zip");
+        std::fs::write(&zip, b"PK").unwrap();
+        let t = open_for(&[local_row(&zip)]).expect("an archive has a folder around it");
+        assert_eq!(t.path, b.display().to_string());
+        assert!(
+            t.why.contains("game.zip"),
+            "the reason the button shows has to name the archive: {t:?}"
+        );
+        if cfg!(windows) {
+            // The path came out of a `file:///…` url, where every separator is a slash. The
+            // shell is being handed this string, so it has to be spelled the way Windows
+            // spells it. This is the assertion that caught the defect.
+            assert!(
+                !t.path.contains('/'),
+                "the shell gets Windows separators: {t:?}"
+            );
+        }
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn an_extracted_folder_wins_over_the_archive_it_came_from() {
+        // #17 attaches the unpacked folder and leaves the archive attached too. Row order is
+        // not the answer — the folder is chosen either way, because a loose archive is never
+        // what the launcher would run.
+        let b = crate::Scratch::named("goon-open-src");
+        let dir = b.join("game");
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = b.join("game.zip");
+        std::fs::write(&zip, b"PK").unwrap();
+        for rows in [
+            [local_row(&zip), local_row(&dir)],
+            [local_row(&dir), local_row(&zip)],
+        ] {
+            let t = open_for(&rows).expect("the unpacked folder is on disk");
+            assert_eq!(t.path, dir.display().to_string());
+            assert!(!t.path.ends_with(".zip"), "must not answer the zip: {t:?}");
+        }
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn a_game_with_only_a_site_page_opens_nothing() {
+        // A page is not a folder, and no source at all is not an error: both mean the button
+        // is never drawn.
+        assert!(open_for(&[goon_core::db::SourceRow {
+            id: 2,
+            site: "dlsite".into(),
+            url: "https://www.dlsite.com/work/=/product_id/RJ000000.html".into(),
+            source_id: None,
+            fetched_at: None,
+            dead: false,
+        }])
+        .is_none());
+        assert!(open_for(&[]).is_none());
     }
 }

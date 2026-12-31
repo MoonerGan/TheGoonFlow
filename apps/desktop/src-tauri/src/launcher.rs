@@ -261,6 +261,70 @@ pub fn launch(plan: &LaunchPlan) -> Result<LaunchPlan, String> {
     Ok(out)
 }
 
+/// The folder a person can reach for this game (#122), with the one-line reason it is
+/// that folder.
+///
+/// A game sits in one of three shapes on disk: a folder of files, an archive imported
+/// without unpacking it (#120), or a hand-picked `.exe` saved as a launcher override.
+/// All three have a folder worth opening, and for an archive that is the folder
+/// **holding** the archive — this never reaches inside a container, and it writes
+/// nothing next to one.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderTarget {
+    pub path: String,
+    pub why: String,
+}
+
+fn folder_target(dir: &Path, why: &str) -> FolderTarget {
+    let mut path = dir.display().to_string();
+    // A `local` source row stores `file:///D:/games/Foo`, and `local_source_path` decodes it
+    // without touching the separators, so the path reaching here is spelled with forward
+    // slashes. The launcher never notices — `std::fs` and `CreateProcess` take either — but
+    // the thing that receives *this* value is the Windows shell, so it gets the separator
+    // Windows wants. Measured: without this the button hands out `D:/games/Foo` where every
+    // other path the app shows is spelled `D:\games\Foo`.
+    if cfg!(windows) {
+        path = path.replace('/', "\\");
+    }
+    FolderTarget {
+        path,
+        why: why.to_string(),
+    }
+}
+
+/// Which folder **Open Folder** should open, or `None` when this item has nothing on
+/// disk to open. `local_path` and `override_path` are the same two values `resolve`
+/// takes, so the button and the launch plan cannot disagree about where the game is.
+pub fn folder_to_open(
+    local_path: Option<&Path>,
+    override_path: Option<&str>,
+) -> Option<FolderTarget> {
+    // A saved override names a file somebody chose on purpose, so its own folder is the
+    // honest answer. A *missing* override falls through to the source instead of
+    // reporting no folder: the source may still be there, and `resolve` already names
+    // the dead override in its own note.
+    if let Some(o) = override_path.map(PathBuf::from) {
+        if o.is_file() {
+            if let Some(dir) = o.parent() {
+                return Some(folder_target(dir, "the folder your saved launcher sits in"));
+            }
+        }
+    }
+    let p = local_path?;
+    if p.is_dir() {
+        return Some(folder_target(p, "the folder this game is in"));
+    }
+    if p.is_file() {
+        let name = p.file_name()?.to_string_lossy().to_string();
+        return Some(folder_target(
+            p.parent()?,
+            &format!("the folder that holds {name}"),
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +406,74 @@ mod tests {
         assert!(!p.ok);
         assert!(p.note.unwrap().contains("saved launcher is gone"));
         std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    // ---- the folder **Open Folder** opens (#122) ----
+
+    #[test]
+    fn a_folder_source_opens_its_own_folder() {
+        let b = temp_base("folder-open");
+        let g = b.join("Karryn");
+        std::fs::create_dir_all(&g).unwrap();
+        let t = folder_to_open(Some(&g), None).expect("a folder is a folder");
+        assert_eq!(t.path, g.display().to_string());
+        assert_eq!(t.why, "the folder this game is in");
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn an_archive_source_opens_the_folder_holding_it() {
+        // The ruling: a game still inside an archive opens the folder that *contains*
+        // the archive. Nothing here reaches into the container, so the answer has to be
+        // the parent — and it has to name the archive, so the tooltip can say why.
+        let b = temp_base("archive-open");
+        std::fs::create_dir_all(&b).unwrap();
+        let z = b.join("game.zip");
+        std::fs::write(&z, b"PK").unwrap();
+        let t = folder_to_open(Some(&z), None).expect("an archive has a folder around it");
+        assert_eq!(t.path, b.display().to_string());
+        assert_eq!(t.why, "the folder that holds game.zip");
+        assert!(
+            !t.path.ends_with(".zip"),
+            "must not answer the container itself"
+        );
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn an_override_opens_the_folder_its_exe_sits_in() {
+        let b = temp_base("override-open");
+        std::fs::create_dir_all(b.join("pick")).unwrap();
+        let exe = b.join("pick").join("Game.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let t = folder_to_open(None, Some(exe.to_str().unwrap()))
+            .expect("a saved launcher names a file");
+        assert_eq!(t.path, b.join("pick").display().to_string());
+        assert_eq!(t.why, "the folder your saved launcher sits in");
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn a_dead_override_falls_back_to_the_source_folder() {
+        // The override is gone but the game is not. Saying "no folder" here would hide a
+        // folder that exists, which is the #119 failure shape in a new costume.
+        let b = temp_base("dead-override-open");
+        let g = b.join("Game");
+        std::fs::create_dir_all(&g).unwrap();
+        let t = folder_to_open(Some(&g), Some(b.join("Gone.exe").to_str().unwrap()))
+            .expect("the source is still on disk");
+        assert_eq!(t.path, g.display().to_string());
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn nothing_on_disk_answers_no_folder() {
+        // Both halves: no source at all, and a source whose path is gone. The button is
+        // hidden for these rather than pressing into a refusal.
+        assert!(folder_to_open(None, None).is_none());
+        let b = temp_base("no-folder-open");
+        let gone = b.join("was-here");
+        assert!(folder_to_open(Some(&gone), None).is_none());
+        assert!(folder_to_open(None, Some(b.join("Gone.exe").to_str().unwrap())).is_none());
     }
 }
