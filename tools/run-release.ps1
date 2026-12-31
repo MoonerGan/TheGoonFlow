@@ -47,6 +47,35 @@ try {
 }
 
 try {
+    # The lint gate (#129). docs\DEVELOPMENT.md:2198-2201 says clippy must report 0 warnings, and
+    # this path built a release without ever running it, so the rule lived only in prose. It runs
+    # first, before the frontend: a lint failure then costs the lint pass and nothing else. The
+    # toolchain identity is recorded with the exit, because "clippy said 0 warnings" only means
+    # something once you know which clippy was asked.
+    $lintLog = "$PSScriptRoot\last-release-lint.log"
+    $lintStart = Get-Date
+    cargo clippy --workspace --all-targets -- -D warnings 2>&1 | Out-File -Encoding utf8 $lintLog
+    $lintExit = $LASTEXITCODE
+    $lintSeconds = [int]((Get-Date) - $lintStart).TotalSeconds
+    $lintLines = @(Get-Content $lintLog -ErrorAction SilentlyContinue)
+    # Out-File -Encoding utf8 puts a BOM on line 1, which hides a '^' match there. The first line of
+    # a clippy log is a plausible place for the one error that matters, so the BOM comes off first.
+    if ($lintLines.Count -gt 0) { $lintLines[0] = $lintLines[0] -replace "^\uFEFF", '' }
+    $lintErr = @($lintLines | Select-String -Pattern '^error').Count
+    $lintWarn = @($lintLines | Select-String -Pattern '^warning').Count
+    # A warm clippy cache answers "0 warnings" in about a second without compiling this crate, which
+    # is an answer about someone else's run. Counting the crates this pass actually checked is what
+    # makes the summary line mean what it says (docs\DEVELOPMENT.md:2199-2201).
+    $lintChecked = @($lintLines | Select-String -Pattern '^\s*(Compiling|Checking) ').Count
+    $rustcId = (@(& rustc -vV 2>&1) | Where-Object { $_ -like 'rustc *' } | Select-Object -First 1)
+    $clippyId = (@(& cargo clippy --version 2>&1) | Where-Object { $_ -like 'clippy*' } | Select-Object -First 1)
+    if ($lintExit -ne 0) {
+        Write-Output "ABORT: clippy exit=$lintExit with $lintErr error lines and $lintWarn warning lines, log: $lintLog"
+        Write-Output "       toolchain: $rustcId / $clippyId"
+        if (Test-Path $lintLog) { Get-Content $lintLog -Tail 20 | Out-String -Width 200 }
+        exit 1
+    }
+
     # 0. the UI that will be embedded. A stale dist makes an exe that starts, answers
     # the companion API, reacts to the panic key - and shows a screen that has nothing
     # to do with the commit it is labelled with. So build it, and fail rather than
@@ -149,6 +178,8 @@ try {
 
     @(
         "tag: $tag"
+        "clippy --workspace --all-targets -- -D warnings: exit=$lintExit in ${lintSeconds}s, $lintErr error lines, $lintWarn warning lines, $lintChecked crates checked (0 means a warm cache answered, not this code compiled) -> $lintLog"
+        "toolchain that answered: $rustcId / $clippyId; rust-toolchain.toml present: $(if (Test-Path (Join-Path (Get-Location) 'rust-toolchain.toml')) { 'yes - ' + ((Get-Content (Join-Path (Get-Location) 'rust-toolchain.toml') | Where-Object { $_ -like 'channel *' }) -join '') } else { 'no' })"
         "frontend build exit: $feExit"
         "embedded frontend: $($feFiles -join ' | ')"
         "frontend assets recorded: $assetCount (path bytes sha256) -> tools\last-build-assets.txt"

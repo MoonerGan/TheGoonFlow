@@ -1,0 +1,12 @@
+# The toolchain is pinned, not "whatever stable is today" (#129). docs\DEVELOPMENT.md says clippy
+# must report 0 warnings, and a newer clippy can turn committed code red with nobody having touched
+# it — that is a gate that fails for a reason nobody can act on. 1.99.1 is the version whose clippy
+# 0.1.99 produced the clean run recorded in docs\TESTING.md items 88 and 90.
+#
+# Cost, measured: rustup keeps a pinned toolchain as its own install, so a machine that has only
+# `stable` downloads this one on its first cargo command — 32 s and +1 330 MiB on this box, where
+# `.rustup` went from 1 330.0 to 2 660.1 MiB. Changing the pin is a deliberate edit to this file,
+# which is the point.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
