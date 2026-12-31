@@ -254,7 +254,7 @@ apps/desktop/
       ingest.rs     DESIGN §6: one clip pipeline — classify(url) → fetch_meta → store
       importer.rs   D13: game-folder scan, engine fingerprinting, image import
       bookmarks.rs  D13: Netscape bookmark parse + polite per-site enrichment
-    capabilities/   Tauri 2 permission sets (core + dialog)
+    capabilities/   Tauri 2 permission sets (core + dialog + opener)
 extensions/
   goonflow-clip/    #19 MV3 browser extension (manifest, background, options)
 tools/

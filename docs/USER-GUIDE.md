@@ -382,9 +382,9 @@ proxy if you set one).
   inside a `.zip` shows **Extract zip…**: it unpacks into a folder next to
   the archive (the zip itself is never touched, the run is cancellable, and a
   malicious archive that tries to write outside the folder is refused whole)
-  and links that folder, so **▶ Launch** lights up. **Link folder…** points a
-  game at any folder already on disk. The game keeps running if you close the
-  app.
+  and links that folder, so **▶ Launch** lights up. **Open Folder** opens the
+  folder the game's files are in — for a game still inside an archive, that is
+  the folder holding the archive. The game keeps running if you close the app.
 - **Mods & tools (game editor):** register the helper tools you already use —
   **MTool**, **Cheat Engine** (started; you attach inside it), or any patcher
   with saved arguments (`{game}` expands to the game's exe). Each row gets a ▶

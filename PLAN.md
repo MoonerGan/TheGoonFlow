@@ -289,7 +289,8 @@ Build order note: M4 extension codegen depends on site-packs (§6), which land i
   wrapper folders are unwrapped, job-cancellable, zip-slip entries abort the
   whole run with nothing written, and the resulting folder is attached as a
   `local` source (the launcher now prefers folders/exes over loose zips).
-  *Link folder…* attaches an existing folder directly.
+  *Link folder…* attached an existing folder directly; #119 removed that control
+  (its gate refused every folder) and #122's **Open Folder** took the slot.
   Still open in #17: DLsite library sync, booru full-res downloads, seed-host
   mirror picker.
 - **#19 (MV3 browser extension) landed** — `companion.rs` `/api/clip` is now

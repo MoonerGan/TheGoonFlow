@@ -5806,7 +5806,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
 
             | check | state |
             | --- | --- |
-            | the pin selects a toolchain | **passed** - inside the repo `rustup show active-toolchain` answers `1.99.1-x86_64-pc-windows-msvc (overridden by 'C:\Source\TheGoonFlow\rust-toolchain.toml')`; in `C:\Users\Admin` and in `%TEMP%` it answers `stable-x86_64-pc-windows-msvc (default)`. The file changes what the repo means, and nothing else |
+            | the pin selects a toolchain | **passed** - inside the repo `rustup show active-toolchain` answers `1.99.1-x86_64-pc-windows-msvc (overridden by 'C:\Source\TheGoonFlow\rust-toolchain.toml')`; outside the repo, in the user profile and in `%TEMP%`, it answers `stable-x86_64-pc-windows-msvc (default)`. The file changes what the repo means, and nothing else |
             | a machine that does not have it | **passed** - measured first in a throwaway folder, so the repo was never touched: rustup refused with `error: toolchain '1.99.1-x86_64-pc-windows-msvc' is not installed`, then answered the next `cargo --version` by auto-installing it in **32 s**, and `.rustup` went **1 330.0 to 2 660.1 MiB**. That **+1 330 MiB** is the price of a pin on a box that only has `stable`. Under the pin: `clippy 0.1.99 (58cf8f9c35)` and `rustfmt 1.10.0-stable` |
             | the gate passes on clean code | **passed** - with `tools\dev-env.ps1` loaded: **exit `0`**, **0 error lines and 0 warning lines**, **465 s**, **21** crates checked, `goonflow` among them, so the answer came from compiling the crate rather than from a cache |
             | and what a warm cache costs | **passed** - the same command again: **exit `0` in 1 s**, log **1 line**, **0** crates checked. That is exactly the answer `docs\DEVELOPMENT.md:2199-2201` warns about, and it is why the release record now prints the checked-crate count instead of only the exit |
@@ -5833,5 +5833,116 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
             | that every machine pays the first-run re-check | the 21-crate re-check after the switch is **one run on one box**, and there is no second fresh machine to compare it with. Recorded as one measurement, not as a rule |
             | that a pinned clippy stays clean | pinning does not make code clean. It stops a *newer* clippy re-deciding committed code; it proves nothing about code that has not been written yet |
             | that the lint gate makes the release faster or slower overall | the lint pass is **1 s** warm and **465 s** cold; what that adds to a full release run is the release row above, which names one run, not an average |
+
+93. **Does a control that could never work leave anything behind, and does its replacement
+            open the right folder?** (#119: *Link folder…* was refused by its own gate for every
+            folder; the ruling deleted it. #122's ruling: **Open Folder** takes the slot, goes
+            through the plugin, and for an archive source opens the folder **containing** the
+            archive, with the permission named in the capability list)
+
+            #119's own body is the measurement of the broken control (one button, one call, one
+            gate that only accepts a media file), so it is not repeated here. What this item
+            records is what the replacement is made of, and what stops it from quietly becoming
+            a dead wire entry like the thing it replaced.
+
+            | part | what it is |
+            | --- | --- |
+            | `launcher::folder_to_open` | the one place that decides **which** folder. It takes the same two values `launcher::resolve` takes (`local_source_path` and `launch_path`), so the button and **▶ Launch** cannot disagree about where the game is. It returns the folder and a one-line `why` |
+            | a folder source | the folder itself |
+            | an archive source (#120) | the folder **holding** the archive. Nothing here reaches inside a container, and it writes nothing next to one |
+            | a saved launcher override | the folder its `.exe` sits in. A **dead** override falls back to the source folder instead of answering "no folder" — `resolve` already names the dead override in its own note |
+            | nothing on disk | `None`. The button is not drawn, rather than drawn and refusing (#119 is the button that was always drawn) |
+            | the commands | `game_folder` (where it would go, asked before the button is drawn) and `open_game_folder` (resolve and open). Both take only an `item_id`; the path comes from the vault, never from the page |
+            | the opening | `tauri-plugin-opener`'s Rust API (`OpenerExt::open_path`), not a spawned `explorer.exe` of ours. #122's body measured that this app had no path-opening door at all before this |
+            | the capability | `capabilities\default.json` now names `opener:default` and `opener:allow-open-path` beside `core:default` and `dialog:default` |
+            | the hint at the old site | *"Nothing on disk yet — add the game's folder or archive with + folder / + archive."* The old sentence pointed at the control that could not work |
+            | the updates chip | `GamesView.svelte`'s *⚠ mods on this game* chip was a `span` describing the folder a new build lands on top of. It is now a button that opens that folder — #122 asked for the mentions to reach the folder, not describe it |
+
+            **The permission is load-bearing, not decoration** — `capabilities\default.json` names
+            `opener:default` and `opener:allow-open-path`. Changing the second one to
+            `opener:allow-totally-made-up` in a scratch edit makes the build stop: `cargo build -p
+            goonflow-desktop` **exit `101`**, `Permission opener:allow-totally-made-up not found,
+            expected one of …`, and that list names `opener:default`, `opener:allow-open-path`,
+            `opener:allow-open-url`, `opener:allow-reveal-item-in-dir` — so the two names this
+            capability uses are the plugin's own, and a wrong one aborts the build rather than
+            being ignored. The file was restored **byte-exact** (sha256 `1FD36CE70AA17A59A10FB77FBC2672DDB438B145E94ABAA81F34B81B00133ECC`, identical to the backup) and the same build then answered **exit `0`**, 0 error lines. **passed**
+
+            **Unit measurements** — `cargo test -p goonflow-desktop --lib launcher::`, exit `0`,
+            **10 passed / 0 failed** (5 of them new, `launcher.rs:317-385`):
+
+            | test | what it forces | state |
+            | --- | --- | --- |
+            | `a_folder_source_opens_its_own_folder` | a folder on disk answers itself | **passed** |
+            | `an_archive_source_opens_the_folder_holding_it` | the ruling's answer for a game still inside an archive, and it asserts the path does **not** end in `.zip`, so the container itself can never be the answer | **passed** |
+            | `an_override_opens_the_folder_its_exe_sits_in` | a hand-picked launcher opens the folder around that `.exe`, not the `.exe` | **passed** |
+            | `a_dead_override_falls_back_to_the_source_folder` | a saved launcher that has gone missing does not hide a folder that still exists | **passed** |
+            | `nothing_on_disk_answers_no_folder` | no source at all, a source whose path is gone, and a dead override with no source all answer `None` — the shape that hides the button | **passed** |
+
+            **The seam tests found a real defect, not a test-shape problem.** Their first run
+            failed two of three:
+
+            | what happened | what it means | state |
+            | --- | --- | --- |
+            | `assertion left == right failed`, left `D:/games/Foo`, right `D:\games\Foo` (in the scratch folder's own shape) | a `local` source row stores `file:///D:/games/Foo` and `local_source_path` decodes it **without touching the separators**. `std::fs` and `CreateProcess` take either, which is why **▶ Launch** never noticed — but `Open Folder` hands that string to the Windows shell, which is not either | **found and fixed** — `folder_target` now normalises to `\` on Windows. The assertion that caught it stays in the test, with the reason in its comment |
+            | the tests did not compile at first: `error[E0277]: FolderTarget doesn't implement Debug`, twice | the new tests were written before the type could satisfy them | **fixed** by deriving `Debug`, not by deleting the prints |
+
+            **The seam above it** — `lib.rs`'s own `open_folder_tests`, 3 more, because
+            `local_source_path` is what picks **one** of an item's `local` sources and the button
+            has to follow the pick **▶ Launch** makes. A test aimed at `folder_to_open` alone cannot
+            catch a wrong pick: whatever it is handed is still a valid path.
+
+            | test | what it forces | state |
+            | --- | --- | --- |
+            | `an_archive_only_game_opens_the_folder_holding_the_archive` | a game whose only local source is a `.zip` opens the folder around the zip, and the `why` the tooltip shows names the archive. It also asserts the path contains no `/` on Windows, which is the assertion that caught the separator defect above | **passed** |
+            | `an_extracted_folder_wins_over_the_archive_it_came_from` | a game unpacked by #17 still has its archive attached as a source too. The folder is the answer **in both row orders**, so row order is not what decides it | **passed** |
+            | `a_game_with_only_a_site_page_opens_nothing` | a page is not a folder, and no local source at all answers `None` — the case where the button is never drawn | **passed** |
+
+            **No orphan command left behind** — the rule #119's ruling states. #119's button called
+            `add_source`, and `add_source` keeps a reader: `ItemEditor.svelte:375` still attaches a
+            site page with it. So the button went and the command stayed, which is the allowed
+            answer, and `tools\command-readers.js` is the machine version of that check.
+
+            | run | what it asks | state |
+            | --- | --- | --- |
+            | `node tools\command-readers.js` | every command the UI `invoke()`s is registered; every registered command has a caller in `apps\desktop\src` or in a `tools\*.js` probe | **passed** — **95** registered commands, **0** broken. It names two: `close_window` is reached only from `tools\multiwindow-probe.js` (#22 drives window commands over DevTools, which is the app's own test surface), and `preview_mod` has **no caller at all** — a dead wire entry that predates this change and is not touched by it |
+            | the same tool against HEAD's `lib.rs`, with the new UI in place | can it still go red | **passed** — exit `1`, `BROKEN game_folder` and `BROKEN open_game_folder`. A command with a reader and no wire entry is caught, and this is also where the **93 → 95** count was measured |
+            | a copy of `lib.rs` with one invented command added | can it name an orphan | **passed** — `--strict` exit `4`, `unreached bogus_orphan_command` |
+            | a copy of `api.ts` calling an invented name | can it name a ghost | **passed** — exit `1`, `BROKEN no_such_command` with its file and line |
+            | a `lib.rs` with no `generate_handler![]` block at all | a missing list is not a pass | **passed** — exit `2`, *"the command list was not found, so nothing here is measured"* |
+
+            **The gates that cover this change**
+
+            | check | state |
+            | --- | --- |
+            | `cargo fmt --all --check` | **passed** — exit `0` |
+            | `cargo clippy --workspace --all-targets -- -D warnings` | **passed** — exit `0` in **469 s**, 0 error lines, 0 warning lines, **19 crates checked** (a run before the seam tests answered the same verdict in 34 s over **15** crates, so neither answer is a warm cache). The gate is also in the release path now (#129), which is where it will be re-run at the next release |
+            | `cargo test -p goonflow-desktop --lib launcher::` | **passed** — exit `0`, 10 passed / 0 failed |
+            | `cargo test -p goonflow-desktop --lib open_folder_tests` | **passed** — exit `0`, 3 passed / 0 failed. It failed twice before that, both times for a real reason: no `Debug` on the type, then the separator defect |
+            | the full workspace suite | **passed** — `run-test.ps1 -tag m119c` at `c6ce8da`: cargo **exit `0`**, **475 passed / 0 failed / 16 ignored** over 7 rows. The verdict log kept 15 verdict lines and 3 tail lines of **2 610 655** raw (#117's filter dropped 2 605 244 noise lines, 99.79 %). It ran with this change's doc edits in the tree, so `audit::` read them too. An earlier run of the same suite **failed** over a real user folder path written into item 92 — see the row above the seam tests |
+            | `npx svelte-check --threshold error` | **passed** — exit `0`, *"svelte-check found 0 errors and 0 warnings"* over 26 UI files |
+            | `npm run build` | **passed** — exit `0`, `dist/assets/index-CdPc8GDq.js` 177.91 kB (the hash moved from `index-EjwE0orL`, which is what a UI change looks like) |
+            | `node --check tools\command-readers.js` | **passed** — exit `0` |
+            | `node tools\lost-calls.js … ItemEditor.svelte HEAD~1 HEAD` | **passed, and it went red first** — the run as shipped printed `lost: (none)` for a file in which a button had just been deleted. The reason: `onclick={linkGameFolder}` is a bare handler reference, and the extractor only matched a name followed by `(`. Fixed in `326bc9b` (the file's own header always promised it counted `onclick={handler}`), and the same run now prints `buttons 24 → 24, lost: linkGameFolder, new: doOpenFolder` and exits non-zero asking for an explanation. The explanation is #119's ruling: that button was removed on purpose. `GamesView.svelte` on the same pair reads `buttons 21 → 22, new: openFolderOf`, nothing lost |
+            | `node tools\char-audit.js` | **passed** — **169** files audited (`command-readers.js` is the one more than item 92's count), `CLEAN`, exit `0` |
+            | `node tools\issue-hygiene.js` | **passed** — **31** open issues (#137 is the new one), no body names a person and none opens with provenance, exit `0` |
+            | `cargo test -p goon-core --lib audit::` after this item was inserted | **passed** — exit `0`, **4 passed / 0 failed**, `fixture_urls_in_the_repo_are_never_real` included, so this item's own text reads the same way item 92's did when it failed. That is the reason this row is measured after the insert rather than before it |
+            | commits | `c6ce8da` *Swap Link folder for Open Folder*, `326bc9b` *Count bare click handlers*, this record rides in the doc commit after them |
+
+            **Read from the plugin's source, not measured at runtime**
+
+            | fact | how it is known |
+            | --- | --- |
+            | `open_path` as a **Rust** call does no scope check | `plugins-workspace` v2 `plugins/opener/src/open.rs`: the free function calls `::open::that_detached`. The scope check lives only in the `#[tauri::command]` wrapper in `commands.rs`. So the button's path is chosen by the backend, and no page-supplied path reaches the shell |
+            | what `opener:default` grants a page | `plugins/opener/permissions/default.toml` (fetched, HTTP `200`): `allow-open-url`, `allow-reveal-item-in-dir`, `allow-default-urls`. It does **not** include `allow-open-path` |
+            | a page cannot open a path today | `scope.rs::is_path_allowed` builds an fs scope from the capability's allowed path entries and returns false when none match. This capability grants **no** path entries, so the plugin's `open_path` **command** stays refused for the webview even though `allow-open-path` is listed |
+
+            **Not measured**
+
+            | not measured | why |
+            | --- | --- |
+            | an Explorer window appearing on screen | the check that would name it has to drive a native shell window; nothing here started Explorer. What was measured is the command's return value path and that the plugin call type-checks and links into the binary |
+            | **Open Folder** through a real vault item, end to end in the dialog | needs a running app on a real vault with an archive-sourced game; the folder rule itself is measured in the unit tests above |
+            | that `preview_mod` is dead in the sense of having no future caller | the tool names it as a wire entry with no caller **today**. Whether the card that added it wanted it for a future surface is not something the tool can know |
+            | the plugin's JS command being refused | read from `scope.rs`, not driven. Nothing in this app calls it |
 
 ## 4. House rules that prevent whole classes of damage
