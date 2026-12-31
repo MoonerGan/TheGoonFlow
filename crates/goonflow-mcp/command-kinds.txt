@@ -1,0 +1,106 @@
+# #134: read or write, one line per command in `tauri::generate_handler!`
+# (apps\desktop\src-tauri\src\lib.rs). `build.rs` reads both and fails the build when the macro
+# and this table disagree in either direction, so a new command cannot reach tools/list without
+# being said either to read the vault or to change it.
+#
+# `read` answers a question and leaves the vault as it was. `write` changes anything: a row, a
+# setting, a file, a window, a running process, or a network probe whose verdict the vault keeps.
+# The split is what card #132 uses to decide what a client may do without asking a person first.
+
+app_status                read
+build_info                read
+open_window               write
+list_windows              read
+close_window              write
+pair_browser              write
+default_vault_dir         read
+list_volumes              read
+create_vault              write
+attach_vault              write
+unlock                    write
+lock                      write
+nuke_vault                write
+reset_pointer             write
+kind_stats                read
+site_stats                read
+search_items              read
+search_item_ids           read
+filter_suggest            read
+get_thumbs                read
+media_for_item            read
+media_frame_bytes         read
+disk_play_url             read
+link_play_url             read
+source_images             read
+store_source_image        write
+update_item               write
+delete_item               write
+set_complete              write
+clip_url                  write
+get_item                  read
+add_item_tag              write
+remove_item_tag           write
+known_sites               read
+get_site_settings         read
+set_site_setting          write
+check_site_cookie         write
+clear_site_cookie         write
+check_updates             write
+list_updates              read
+pairing_suggestions       read
+dismiss_pair              write
+merge_items               write
+import_game_folder        write
+import_game_exe           write
+import_game_archive       write
+import_image_files        write
+import_bookmarks          write
+import_video_files        write
+facts_status              read
+measure_files             write
+re_enrich_item            write
+re_enrich_items           write
+store_selected            write
+add_source                write
+remove_source             write
+delete_items              write
+preview_launch            read
+game_folder               read
+open_game_folder          write
+launch_item               write
+set_launch_path           write
+find_matches              read
+list_match_suggestions    read
+dismiss_suggestion        write
+clear_item_suggestions    write
+video_info                read
+store_video               write
+remove_stored_video       write
+extract_plan              read
+extract_game              write
+archive_contents          read
+archive_entry             read
+list_mods                 read
+add_mod                   write
+delete_mod                write
+preview_mod               read
+launch_mod                write
+apply_mod                 write
+revert_mod                write
+get_proxy                 read
+set_proxy                 write
+panic_info                read
+panic_status              read
+set_panic_hotkey          write
+nuke_drill                write
+get_chrome                read
+set_chrome                write
+scrub_now                 write
+get_scrub_settings        read
+set_scrub_on_lock         write
+get_playback_settings     read
+set_playback_settings     write
+list_jobs                 read
+cancel_job                write
+get_mcp_settings          read
+set_mcp_enabled           write

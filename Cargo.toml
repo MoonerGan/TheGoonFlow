@@ -4,6 +4,7 @@ members = [
     "crates/vault",
     "crates/locator",
     "crates/goon-core",
+    "crates/goonflow-mcp",
     "apps/desktop/src-tauri",
 ]
 

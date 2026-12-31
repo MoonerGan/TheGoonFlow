@@ -17,6 +17,7 @@ mod importer;
 mod ingest;
 mod jobs;
 mod launcher;
+mod mcp_pointer;
 mod media_serve;
 mod mods;
 mod queue;
@@ -769,6 +770,9 @@ fn create_vault(
     state.locked.store(false, Ordering::SeqCst);
     drop(inner);
     start_media_stream(&state);
+    // #134: same rule as `unlock` — a vault this app has just opened is the only state in which an
+    // MCP pointer file may exist.
+    mcp_pointer::refresh(&state);
     Ok(())
 }
 
@@ -804,6 +808,8 @@ fn unlock(
     drop(inner);
     register_panic_keys(&app, stored.as_deref());
     start_media_stream(&state);
+    // #134: the vault is open, so this is the moment an MCP pointer file may exist.
+    mcp_pointer::refresh(&state);
     Ok(())
 }
 
@@ -832,6 +838,11 @@ fn end_vault_session(app: &tauri::AppHandle) {
         if let Some(session) = state.media.lock().unwrap().take() {
             session.stop();
         }
+        // #134: the MCP pointer file is part of the session in the same way the media stream is —
+        // a live door into decrypted bytes, torn down on this one path so no lock route can leave
+        // it behind. The panic tap, the hold-erase, the Lock button and "Forget pointer" all end
+        // the session here, and none of them has a second way out.
+        mcp_pointer::clear_for(&state);
     }
     // #22: a second window is another page, and a page holds its own decrypted bytes. The
     // event is the polite way to tell it; a window that is hidden may not run its handler
@@ -3895,6 +3906,8 @@ pub fn run() {
             set_scrub_on_lock,
             get_playback_settings,
             set_playback_settings,
+            mcp_pointer::get_mcp_settings,
+            mcp_pointer::set_mcp_enabled,
             list_jobs,
             cancel_job
         ])
@@ -3909,10 +3922,18 @@ pub fn run() {
     // once the loop is running, so push it on Ready.
     let chrome_exe_dir = app.state::<AppState>().exe_dir.clone();
 
-    app.run(move |app, event| {
-        if let tauri::RunEvent::Ready = event {
-            apply_chrome(app, &chrome_exe_dir);
+    app.run(move |app, event| match event {
+        tauri::RunEvent::Ready => apply_chrome(app, &chrome_exe_dir),
+        // #134: the pointer file is the app saying "there is a live door into my vault here". A run
+        // that is on its way out is not saying that, so the file goes on the way out — and again
+        // once the loop has ended, because a lock on the way out ends the vault session too and
+        // the second call is the one that catches an exit with the vault still open.
+        tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+            if let Some(state) = app.try_state::<AppState>() {
+                mcp_pointer::clear_for(&state);
+            }
         }
+        _ => {}
     });
 }
 

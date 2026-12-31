@@ -253,6 +253,11 @@ async fn handshake(State(shared): State<Shared>) -> Json<serde_json::Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "companion": 1,
         "locked": shared.locked.load(Ordering::Relaxed),
+        // #134: the MCP sidecar checks the pid in its pointer file against the pid of the process
+        // that answers, so a pointer left behind by a dead run — or a port somebody else has taken
+        // — is named instead of used. It is loopback-only and the port already names the process
+        // to anything on this machine, so this gives away nothing the pointer file does not.
+        "pid": std::process::id(),
     }))
 }
 
@@ -305,8 +310,8 @@ async fn pair_page(State(shared): State<Shared>, Path(code): Path<String>) -> im
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>GoonFlow pairing</title>\
          <style>body{{font:16px/1.5 system-ui;margin:3rem auto;max-width:34rem;padding:0 1rem;\
-         color:#111;background:#fff}}h1{{font-size:1.25rem}}p{{color:#444}}\
-         #pair-state{{font-weight:600;color:#111}}</style></head>\
+         color:#e7e9ee;background:#171a21}}h1{{font-size:1.25rem}}p{{color:#9aa3b2}}\
+         #pair-state{{font-weight:600;color:#e7e9ee}}</style></head>\
          <body><h1>{headline}</h1><p id=\"pair-state\">{note}</p>\
          <p>The Goon Flow · loopback only · this page holds no token.</p></body></html>"
     );
@@ -501,8 +506,10 @@ async fn save_cookie(
     }
     if cookie.is_empty() {
         // No cookie in the body means "re-check what the vault already holds" —
-        // the extension's Check button. It never stores, and it never returns
-        // the cookie, only the verdict.
+        // it never stores, and it never returns the cookie, only the verdict.
+        // #121 deleted the extension's Check button, so nothing calls this variant
+        // of the route today; the app's own Settings page probes through the
+        // `check_site_cookie` command. Named rather than quietly kept.
         let saved = {
             let inner = shared.core.inner.lock().unwrap();
             match inner.opened.as_ref() {
@@ -682,6 +689,9 @@ mod tests {
             .unwrap();
         assert_eq!(h["app"], "TheGoonFlow");
         assert_eq!(h["locked"], true);
+        // #134: the MCP pointer file names a pid, and this is the answer it is checked against. A
+        // handshake that stops carrying it makes every sidecar call refuse (see `session`).
+        assert_eq!(h["pid"], std::process::id());
 
         // protected routes need the bearer token
         let r = client.get(format!("{base}/api/ping")).send().await.unwrap();
@@ -1080,6 +1090,12 @@ mod tests {
         assert!(
             html.contains("pair-state"),
             "the element the extension's content script writes into is there"
+        );
+        // #121: this is the one page the app serves in the clear, and it used to be
+        // white on a dark screen — the pairing half is the extension popup's palette.
+        assert!(
+            html.contains("background:#171a21") && !html.contains("#fff"),
+            "the pairing page is still light: {html}"
         );
         // the exchange is cross-origin from the page's point of view (the content
         // script fetches from the page's origin), so the page says CORS is fine

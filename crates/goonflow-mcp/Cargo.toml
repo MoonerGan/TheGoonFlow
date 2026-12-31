@@ -1,0 +1,30 @@
+[package]
+name = "goonflow-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# #134: the MCP sidecar. It is a separate exe on purpose — the app's release binary carries
+# no MCP code, and an MCP client spawns this by command line over stdio.
+#
+# No MCP SDK: the wire is 5 methods, and every crate here is one the workspace already builds.
+
+[lib]
+name = "goonflow_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "goonflow-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { version = "1", features = [
+    "rt",
+    "net",
+    "time",
+    "io-std",
+    "io-util",
+    "macros",
+] }

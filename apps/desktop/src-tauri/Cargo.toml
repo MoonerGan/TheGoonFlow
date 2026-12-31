@@ -22,6 +22,12 @@ path = "src/main.rs"
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
+# #134: the app writes an MCP pointer file; this dev-dependency is what proves the sidecar can read
+# it. A dev-dependency, not a dependency: the release binary carries no MCP code, and the only
+# thing that has to know the sidecar's parser is the test that meets it.
+[dev-dependencies]
+goonflow-mcp = { path = "../../../crates/goonflow-mcp" }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -233,6 +233,10 @@ crates/
   locator/      flow.cfg pointer + volume-label resolution (drive-letter agnostic)
   goon-core/    domain model, SQLite schema (v8), media pipeline (thumbnail gen,
                 sha256 dedup, BLOB storage)
+  goonflow-mcp/ #134: the MCP sidecar as its own exe — stdio MCP, a pointer file,
+                tools/list generated from tauri::generate_handler!, every failure
+                named in words. A dev-dependency of the desktop crate, never in
+                the release binary
 apps/desktop/
   src/          Svelte 5 (runes) + Vite frontend
     views/      LibraryView (tab shell) + GamesView / MediaView (separate views)
@@ -251,6 +255,9 @@ apps/desktop/
       video.rs      #16: opt-in vault video storage (cap, job, first-frame)
       videothumb.rs #16: first-frame grabs via the Windows Shell thumbnail handler
       companion.rs  127.0.0.1 axum API: handshake + ping + real /api/clip (#19)
+      mcp_pointer.rs #134: the MCP pointer file — written while the vault is open
+                and the MCP setting is on, deleted on lock, panic key, toggle off,
+                exit
       ingest.rs     DESIGN §6: one clip pipeline — classify(url) → fetch_meta → store
       importer.rs   D13: game-folder scan, engine fingerprinting, image import
       bookmarks.rs  D13: Netscape bookmark parse + polite per-site enrichment

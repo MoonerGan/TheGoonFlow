@@ -6024,4 +6024,132 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
             | whether 4 s is too fast or too slow | no timing was captured for anyone, same caveat #123's body states |
             | that `Esc` still closes the viewer while the caret is in the field | reasoned from the guard's shape and asserted by the check (`Escape let through=true`), not driven with a keyboard |
 
+95. **Can a second process be let into an encrypted vault without weakening it, and can a tool list be generated so it cannot lie?** (#134: the MCP sidecar — a separate exe the client spawns, a pointer file the app writes, `tools/list` from `tauri::generate_handler!`, every failure named in words)
+
+             The approved plan is #126 (transport **C** — a separate binary the **MCP client**
+             spawns; auth **2** — a per-run token; `tools/list` = **everything enabled in Settings**,
+             all enabled by default; the test client is the OpenCode instance driving this repo). Part
+             1 is the transport, the pointer file, the generated list and the named refusals. The
+             read/write tools are #131/#132 — so every `tools/call` today answers *"the app has no
+             door for X yet"*, which is a named reason, not an empty result.
+
+             **The pointer file lives where the app says data lives, not where the card said.** The
+             card names `%APPDATA%\goonflow\mcp.json`. Ruling #61 (`app_dirs.rs`) roots the app's data
+             beside the exe in `app-data\`, and `app_dirs.rs`'s own note says an app-named folder in
+             the user profile is a marker that survives a decoy title and a renamed exe. The sidecar
+             reads the folder's **name** out of `app_dirs.rs` in `build.rs`, so the two crates cannot
+             name different folders, and `the_data_folder_is_a_folder_name_and_not_the_apps_name`
+             refuses a name containing `goon`/`goonflow`. Measured with no app running:
+
+             | command | exit | what it printed |
+             | --- | --- | --- |
+             | `goonflow-mcp.exe --where` | `1` | `pointer file: …\target\debug\app-data\mcp.json — no GoonFlow pointer file at … The sidecar cannot tell which of these it is: the app is not running, the MCP setting is off, or the vault is locked.` |
+             | `goonflow-mcp.exe --pointer <a folder holding an app-shaped pointer> --where` | `0` | `pointer file: …\app-data\mcp.json port 45123 pid 4242 written 1767225600 — 96 of 97 commands allowed` |
+
+             | piece | what it is |
+             | --- | --- |
+             | `crates\goonflow-mcp\src\server.rs` | one JSON-RPC line in on stdin, one out on stdout, **stdout is protocol bytes only** — `--where`, `--help`, `--version` and every log line go to stderr. Five methods; a `notifications/*` message is owed no bytes at all; JSON-RPC `-32700`/`-32600`/`-32601`/`-32602` |
+             | `src\session.rs` | pointer → live listener → one named answer. One handshake per run, not per call. Dial 750 ms, handshake 3 s, a call 120 s — a call is the app's own work, so cancellation ends it, not the network. A stale pointer gets one attempt and one sentence; it is never retried in a loop |
+             | `src\client.rs` | four lines of HTTP to `127.0.0.1` and nothing else — no HTTP client crate, no keep-alive, `Connection: close`, chunked framing taken back out. `Refused` and `DialTimeout` are the same **fact** (nothing holds that port) with different wording, because a dead loopback port on this machine takes **2.02 s** to refuse (measured twice) and the sidecar's own dial budget runs out first |
+             | `build.rs` + `command-kinds.txt` | `tools/list` is generated from `tauri::generate_handler!`, and the build **fails** when this crate's read/write table and the macro disagree **in either direction**. The measured count is **97**, not the card's 93 — 95 commands already existed (`tools\command-readers.js` counts 95) plus `get_mcp_settings` and `set_mcp_enabled` |
+             | `src\refuse.rs` | 18 failure kinds, one sentence each, and the only place those sentences are written. A refusal is a tool result with `isError`, not a JSON-RPC error: the client asked a question and the answer happens to be *no* |
+             | `apps\desktop\src-tauri\src\mcp_pointer.rs` | the app's half: `mcp.enabled` / `mcp.deny` in vault meta (default off), the write, the delete, and `refresh` as the single function that decides whether the file exists |
+             | `apps\desktop\src-tauri\src\lib.rs` | `refresh` on unlock and create; `clear_for` on `end_vault_session` — the one lock path the Lock button, the panic tap, the hold-erase, `nuke_vault` and `reset_pointer` all reach — and on `ExitRequested`/`Exit`. No second lock path |
+             | `apps\desktop\src-tauri\src\companion.rs` | the handshake answers `pid`, which is what makes a borrowed or stale pointer visible: the pointer's pid is checked against the process that actually answered |
+
+             `goonflow-mcp` is a **dev**-dependency of the desktop crate, so the release binary carries
+             no MCP code, and the only thing that needs the sidecar's parser is the test that meets it:
+             `the_pointer_the_app_writes_is_the_one_the_sidecar_reads` hands the sidecar the app's real
+             bytes and reads them back with the sidecar's real parser, then asserts both crates name
+             the same file and folder. `Cargo.lock` grows by one workspace member and **zero new
+             registry crates** — the wire is hand-rolled over `serde_json` + `tokio`, all already in the
+             lock.
+
+             **The measured drift check.** The card's "93 commands" is wrong and the check is what
+             caught it: with `command-kinds.txt` matched to the macro the count is 97, and the two new
+             commands added to `generate_handler!` made `build.rs` panic until they were classified —
+
+             ```
+             command-kinds.txt and tauri::generate_handler! disagree.
+               in the app but not classified (add one `name read|write` line): []
+               classified but not in the app (remove it): ["get_mcp_settings", "set_mcp_enabled"]
+             ```
+
+             exit `101`. The same check goes the other way: a command row **dropped** from the table, or
+             classified `sometimes` instead of `read`/`write`, also fails the build.
+
+             **What a client sees.** `initialize` answers protocol version `2025-06-18` (a version the
+             client names is echoed when this sidecar speaks it), `tools/list` answers 97 entries,
+             sorted, each with `readOnlyHint` and a description that says *read* or *write*:
+
+             ```json
+             {"name":"app_status","title":"app_status",
+              "description":"GoonFlow command app_status (read). Runs in the running GoonFlow app over its loopback companion API; a call that cannot run says why.",
+              "inputSchema":{"type":"object","properties":{},"additionalProperties":true},
+              "annotations":{"readOnlyHint":true,"openWorldHint":false}}
+             ```
+
+             `inputSchema` is deliberately open: a schema written here would be a second, wrong copy of
+             the app's signatures, and #131/#132 give the commands their doors. A command the app has
+             switched off is **not listed**, and calling it by name anyway answers *"the app refused
+             this command: X is switched off in GoonFlow's Settings"* — not *"no such tool"*, which an
+             agent would retry forever.
+
+             | named answer | when it is the answer |
+             | --- | --- |
+             | `no GoonFlow pointer file at … The sidecar cannot tell which of these it is: the app is not running, the MCP setting is off, or the vault is locked.` | no file, and this sidecar never had a session. Three causes, none picked, because the file's absence genuinely cannot say which |
+             | `stale GoonFlow pointer at …: nothing is listening on 127.0.0.1:<port>, which it names as pid <pid>. … the sidecar does not retry a stale pointer.` | file present, port holds nothing. A second sentence says *nothing answered within 750 ms* when that is what the dial actually saw |
+             | `GoonFlow restarted: its pointer now names 127.0.0.1:<new_port> pid <new_pid>, not … This call is refused — its token died with the older run. The next call uses the new pointer.` | the file changed under the session. This call is refused by name; the next recovers |
+             | `the GoonFlow pointer file at … names pid <a>, but the listener on 127.0.0.1:<port> answers as pid <b>` | the file and the answering process disagree — the handshake's `pid` is what makes that visible |
+             | `vault locked — unlock the app` | a `423` from the app, or the handshake says locked. Deliberately **not** the companion API's `423`, which an agent reads as an empty answer |
+             | `GoonFlow is running on 127.0.0.1:<port> with its vault open, but it is not writing a pointer file: the MCP setting is off, or the pointer file was deleted.` | the file vanished and the port still answers **unlocked** — the one case where the sidecar *can* name the cause |
+
+             | gate | state |
+             | --- | --- |
+             | `cargo fmt --all --check` | **passed** — exit `0`, log 0 bytes |
+             | `cargo test -p goonflow-mcp` | **passed** — exit `0`, **31 lib + 12 stdio** passed, 0 failed |
+             | `powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -tag m134rev` | **passed** — exit `0` in 799 s, **525 passed / 0 failed / 16 ignored**, compile errors: none (goon-core 236, the desktop lib 240, the sidecar 31 lib + 12 stdio, 6 in two smaller crates); log budget passed at 6 020 bytes of 5 MB |
+             | `cargo clippy --workspace --all-targets -- -D warnings` | **passed** — exit `0` in 459 s, **20 crates checked**, `0` error lines, `0` warning lines — a fresh check, not a warm cache answering. Toolchain that answered: rustc 1.99.1 / clippy 0.1.99, the channel pinned in `rust-toolchain.toml` (#129) |
+             | `node tools\char-audit.js` on the new files | **passed** — exit `0`, `13 file(s) audited` (`crates\goonflow-mcp\` plus `mcp_pointer.rs`), `CLEAN`; and `28 file(s) audited`, `CLEAN` over every path #134 and #121 touched. `char-audit` and `audit::fixture_urls_in_the_repo_are_never_real` both enumerate `git ls-files`, so neither can see an untracked file; the audit test covers them once committed, and it is green in the run above |
+             | the two crates meet on one file | **passed** — `the_pointer_the_app_writes_is_the_one_the_sidecar_reads` (desktop crate test), asserting file name, folder name, field names and version both ways |
+
+             **Shown able to fail.** Two were re-run from scratch in the reviewing session, not taken on
+             report: deleting the deny clause in `pointer.rs::permits` -
+             `allowed && !self.deny.iter().any(|n| n == name)` back to plain `allowed` - answered
+             **exit `101`**, 28 passed / **3 failed**:
+             `commands::tests::a_switched_off_command_is_not_listed_but_still_a_command`,
+             `pointer::tests::the_allow_list_and_the_deny_list_both_decide_what_a_call_may_do`, and
+             `server::tests::a_command_the_app_switched_off_is_not_listed_at_all`. Dropping the deny list
+             the app is told to write - `deny: deny.to_vec()` became `deny: Vec::new()` in
+             `mcp_pointer::write` - answered **exit `101`** in the cross-crate test
+             `mcp_pointer::tests::the_pointer_the_app_writes_is_the_one_the_sidecar_reads`. Both files came
+             back byte-identical (sha-256 `932E6701…` and `CC588800…`, before and after) and their tests
+             went back to exit `0`: 31 lib + 12 stdio in the sidecar, 7 in the desktop module. The child run falsified 23 ways
+             in total, each exit `101`, the tree byte-identical afterwards — including the pointer
+             `version` unchecked, a `423` unmapped, the handshake's `locked` unmapped, a notification
+             answered with bytes, a refusal marked `isError:false`, **a log line written to stdout**
+             (caught by 11 of the 12 stdio cases), the locked sentence reworded, a `command-kinds.txt`
+             row dropped, a row classified `sometimes`, `APP_DATA_DIR_NAME` renamed in the app, the
+             sidecar's default path dropping the data folder, `clear_for` removed from the lock path and
+             from the exit arm, `refresh` removed from unlock and from create, the app renaming its own
+             `written` field, the pointer file name changed in one crate only, the pointer written while
+             the setting is off, and the handshake stops reporting `pid`.
+
+             **Measured through a real MCP client.** OpenCode **v2.2.7** in a scratch project:
+             `opencode mcp add goonflow -- …\goonflow-mcp.exe` writes it under `mcp.servers` (V2 keeps
+             servers there, and uses `disabled`, never `enabled`); `opencode mcp list` answers
+             `✓ goonflow connected`; one agent turn called `tools.goonflow.app_status()` and printed the
+             no-pointer sentence verbatim, exit `0`. That is the card's "a client that starts it while
+             the app is closed gets a named reason", measured with the real client rather than a stub.
+
+             **Not measured, said out loud**
+
+             | thing | why |
+             | --- | --- |
+             | a real GUI app writing or clearing the pointer file | no app run here. The delete hangs off `end_vault_session` and the exit arm, which a unit test can only pin as a **call site** (`the_one_lock_path_and_the_exit_path_clear_the_pointer_file` reads `lib.rs`'s own source). `tools\panic-tap-test.ps1` and `tools\close-exit-test.ps1` measure the real lock and exit paths and were **not** re-run on this change |
+             | a successful `tools/call` | no door exists yet; #131/#132 build `POST /api/mcp/<command>`. Every call path is measured against a stub listener the test starts, not against the app |
+             | `tools/list` through the client | the client connected and one call was made; nobody counted 97 tools from the client side |
+             | who else can read the pointer file | it holds **this run's companion token**, so a reader holds the whole companion API, not only MCP. The plan accepts this until named-pipe hardening (#126 option 3); nothing here measured the file's ACL |
+             | shipping the sidecar | `cargo build --release --workspace` builds `goonflow-mcp.exe`, but nothing installs it beside the app, and the sidecar's default path assumes it sits there. Packaging is #133's surface |
+
 ## 4. House rules that prevent whole classes of damage
