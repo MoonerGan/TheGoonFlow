@@ -5783,4 +5783,55 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
             | what removed 245 MiB from `goon-rarprobe` | the wipe is ruled out by measurement (0 files at scan time, not a candidate); the writer is not named by anything in this repo |
             | that wiping breaks nothing | nothing in the repo reads `%TEMP%\goon-*` across runs — `facts.rs`'s `stale_temp_dirs` is tag-scoped (`goonflow-facts-<tag>-`) by design and `Scratch` cleans its own folder, so a sweep of other families is not something the suite does. That is a reading of the tree, not a measurement of the wipe's effect on a later run |
 
+92. **Can the release path stop at a lint, and does the pin pick the toolchain?** (#129: "clippy
+            must report 0 warnings" was prose, the release path never ran clippy, and nothing pinned
+            a toolchain)
+
+            | what changed | before | after |
+            | --- | --- | --- |
+            | the lint gate | `run-release.ps1` built a release without ever running clippy; the rule lived only in `docs\DEVELOPMENT.md:2198-2201` | `cargo clippy --workspace --all-targets -- -D warnings` runs **first**, before the frontend build, and a non-zero exit aborts the release with exit `1` |
+            | what the release record says | no lint, no toolchain | `tools\last-build-summary.txt` gains two lines: the lint exit, its seconds, its error and warning line counts and **how many crates that pass actually checked** ("0 means a warm cache answered"), and the `rustc -vV` / `cargo clippy --version` answer plus the pin's `channel` line |
+            | the toolchain | whatever `stable` happens to be on each machine, so a newer clippy can turn committed code red with nobody having touched it | `rust-toolchain.toml` pins **1.99.1** and asks for the `clippy` and `rustfmt` components |
+            | how the lint log is written | a PowerShell pipeline puts a BOM on line 1 **and** decorates merged stderr lines (`cargo :    Compiling …`), and both defeat a count anchored at `^` | the log is written by `cmd /c "… > log 2>&1"` so the bytes in it are cargo's own. A BOM strip stays as a guard, not as the mechanism (#117 hit the same shape reading a test log written by `Out-File`) |
+
+            **Measured - the gate goes red, and going red costs nothing but the lint.**
+
+            | check | state |
+            | --- | --- |
+            | put the lint back and run a release | **passed** - item 88's one-line patch (`const _: () = assert!(` to `assert!(` in `video.rs`) and `run-release.ps1 -tag i129` answered **exit `1` in 15 s**: `ABORT: clippy exit=101 with 2 error lines and 0 warning lines`, with the toolchain line `rustc 1.99.1 (58cf8f9c3 2026-10-13) / clippy 0.1.99 (58cf8f9c35 2026-10-13)`. The lint log (**41** lines) names `assertions_on_constants` twice, so the failure is the injected lint and not something else in the workspace |
+            | the abort stops before the expensive work | **passed** - `target\release\GoonFlow.exe` mtime **2026-12-30T00:46:24 on both sides**, `tools\last-build-summary.txt` unchanged, `apps\desktop\dist` mtime and both asset file names unchanged, and the running app kept **PID 9404** before and after: the kill step sits after the frontend build, so an aborted release never closes someone's app. `tools\last-build.lock` was released |
+            | the restore is proven by git, not by the script's own print | **passed** - after `git checkout`, `git status --porcelain -- apps/desktop/src-tauri/src/video.rs` prints **nothing**. The script's own `injected form present=true` line means nothing: `assert!(` is a substring of the clean `const _: () = assert!(`. Reading the code would not have caught that; the git check does |
+
+            **Measured - the pin.**
+
+            | check | state |
+            | --- | --- |
+            | the pin selects a toolchain | **passed** - inside the repo `rustup show active-toolchain` answers `1.99.1-x86_64-pc-windows-msvc (overridden by 'C:\Source\TheGoonFlow\rust-toolchain.toml')`; in `C:\Users\Admin` and in `%TEMP%` it answers `stable-x86_64-pc-windows-msvc (default)`. The file changes what the repo means, and nothing else |
+            | a machine that does not have it | **passed** - measured first in a throwaway folder, so the repo was never touched: rustup refused with `error: toolchain '1.99.1-x86_64-pc-windows-msvc' is not installed`, then answered the next `cargo --version` by auto-installing it in **32 s**, and `.rustup` went **1 330.0 to 2 660.1 MiB**. That **+1 330 MiB** is the price of a pin on a box that only has `stable`. Under the pin: `clippy 0.1.99 (58cf8f9c35)` and `rustfmt 1.10.0-stable` |
+            | the gate passes on clean code | **passed** - with `tools\dev-env.ps1` loaded: **exit `0`**, **0 error lines and 0 warning lines**, **465 s**, **21** crates checked, `goonflow` among them, so the answer came from compiling the crate rather than from a cache |
+            | and what a warm cache costs | **passed** - the same command again: **exit `0` in 1 s**, log **1 line**, **0** crates checked. That is exactly the answer `docs\DEVELOPMENT.md:2199-2201` warns about, and it is why the release record now prints the checked-crate count instead of only the exit |
+            | the dev env is not optional | **passed** - the same command **without** the dev env died in `dav1d-sys`: **exit `101`, 1 error line**, 0 crates checked. That is not a lint result, and a release path that skipped the dev env would print it as one. `run-release.ps1:21` loads it before the lint |
+
+            **Gates.**
+
+            | check | state |
+            | --- | --- |
+            | `run-release.ps1` and `run-test.ps1` parse | **passed** - `[ScriptBlock]::Create((Get-Content -Raw …))` on both, exit `0` |
+            | `rust-toolchain.toml` is ASCII with no BOM | **passed** - non-ASCII count **0**, BOM **false** |
+            | a full release run through the new gate | **passed** - `run-release.ps1 -tag m129b` at `ea6e490`: release **exit `0`**, `build ran to completion: yes`, `cargo build --release exit: 0`, and the record's new lines read `clippy … exit=0 in 3s, 0 error lines, 0 warning lines, **1 crates checked**` and `toolchain that answered: rustc 1.99.1 (58cf8f9c3 2026-10-13) / clippy 0.1.99 (58cf8f9c35 2026-10-13); rust-toolchain.toml present: yes - channel = "1.99.1"` |
+            | `tools\verify-artifact.ps1` at that HEAD | **passed** - **11 passed / 0 failed / 0 not measured**, exit `0`, `VERDICT: all checks passed`. exe sha256 `35D09C287B0B6FED735FDA147B13A8E6334B28948A29BFFE89C2E5F93615F32B`; steps 4a-4e tie those bytes to the record, the record's frontend digest to the tree, and the record to `ea6e490`. Step 2's three questions (close exits, panic tap hides and survives, a second launch hands off) all **pass**, and the run leaves **0** processes behind |
+            | the crate count printed `0` on the first release run, and that was a defect | **found and fixed** - the first gate was written as `cargo clippy … 2>&1 | Out-File`. PowerShell merges stderr into the pipeline **decorated** (`cargo :    Compiling goonflow-desktop v0.1.0 …`), and every count in the step is anchored at `^`, so the m129 release record said `0 crates checked` while the lint log held the crate line. Fixed by redirecting through `cmd /c` (`ea6e490`); the same command after the fix counts **1** crate in a 16-line red log and **1** in this green run. The BOM strip stays as a guard, not as the mechanism |
+            | `node tools\char-audit.js` after this insert | **passed** — **168** files audited (`rust-toolchain.toml` is the one more than item 91's count), `CLEAN`, exit `0` |
+            | `node tools\issue-hygiene.js` | **passed** — **30** open issues, no body names a person and none opens with provenance, exit `0` |
+            | commit | `f881184` `Gate release lint, pin toolchain` and `ea6e490` `Redirect the lint log raw`; this record rides in the commit after them, all pushed |
+
+            **Not measured, said out loud.**
+
+            | not measured | why |
+            | --- | --- |
+            | deleting the pin lets the release report a different version | `stable` on this box **is** 1.99.1, so both answers print the same `rustc -vV`. What was measured is which toolchain rustup selects, above. The card's version-drift case cannot be manufactured here without installing a second, different toolchain on purpose |
+            | that every machine pays the first-run re-check | the 21-crate re-check after the switch is **one run on one box**, and there is no second fresh machine to compare it with. Recorded as one measurement, not as a rule |
+            | that a pinned clippy stays clean | pinning does not make code clean. It stops a *newer* clippy re-deciding committed code; it proves nothing about code that has not been written yet |
+            | that the lint gate makes the release faster or slower overall | the lint pass is **1 s** warm and **465 s** cold; what that adds to a full release run is the release row above, which names one run, not an average |
+
 ## 4. House rules that prevent whole classes of damage
