@@ -5639,7 +5639,7 @@ mod tests {
 
     /// The process-wide floor, checked where it is the only thing standing between two writes and
     /// the same stamp: callers that stamp one item at a time (`now_epoch_text` in a loop, which is
-    /// what `+ zip`, `+Images` and the clip path do) never get a tie. Without the floor this fails,
+    /// what `+ archive`, `+Images` and the clip path do) never get a tie. Without the floor this fails,
     /// because 500 calls fit inside a few microseconds of the clock.
     #[test]
     fn fast_single_stamps_never_tie() {

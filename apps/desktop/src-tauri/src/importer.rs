@@ -157,7 +157,7 @@ fn describe_empty_scan(root: &Path, notes: &ScanNotes) -> String {
     );
     if notes.archives > 0 {
         msg.push_str(&format!(
-            "; {archives} archive file{ext} seen — games inside 7z/rar archives must be extracted first (a .zip game can be added with + Game zip)",
+            "; {archives} archive file{ext} seen — a game in a .zip or a .rar is added with + archive, a 7z or a split archive must be extracted first",
             archives = notes.archives,
             ext = if notes.archives == 1 { "" } else { "s" },
         ));
@@ -259,19 +259,20 @@ pub fn import_game_exe(
     Ok(report)
 }
 
-/// Import a zipped game: fingerprint engine files inside the archive,
-/// extract title + cover art from the zip itself. The zip stays where it is;
-/// the vault stores a pointer to it.
-pub fn import_game_zip(
+/// Import a game that still lives inside an archive — `.zip` or `.rar` (#120).
+/// The container picks the reader; the engine files, the title and the cover art
+/// all come from inside it. The archive stays where it is: the vault stores a
+/// pointer to it.
+pub fn import_game_archive(
     state: &Core,
-    zip_path: String,
+    archive_path: String,
     job: &JobHandle,
 ) -> Result<GameImportReport, String> {
-    let path = PathBuf::from(&zip_path);
+    let path = PathBuf::from(&archive_path);
     if !path.is_file() {
-        return Err("zip file does not exist".into());
+        return Err("archive file does not exist".into());
     }
-    job.set_progress(0, 1, &zip_path);
+    job.set_progress(0, 1, &archive_path);
     job.set_note("inspecting archive…");
 
     let mut report = GameImportReport::default();
@@ -287,7 +288,7 @@ pub fn import_game_zip(
         return Ok(report);
     }
 
-    match zip_engine_info(&path) {
+    match archive_engine_info(&path) {
         Ok(info) => {
             let raw_name = path
                 .file_stem()
@@ -317,7 +318,8 @@ pub fn import_game_zip(
             db::insert_item(conn, &item).map_err(|e| e.to_string())?;
             db::insert_source(conn, &id, "local", &url, None, Some(&now))
                 .map_err(|e| e.to_string())?;
-            // The zip is the file this item points at, so `ext:zip` is a fact.
+            // The archive is the file this item points at, so `ext:zip` or
+            // `ext:rar` is a fact.
             tag_local_extension(conn, &id, &path);
             if let Some(tag) = info.tag {
                 if let Ok(tag_id) = db::tag_get_or_create(conn, tag, db::TYPE_SITE_FLAG) {
@@ -332,7 +334,7 @@ pub fn import_game_zip(
             report.imported += 1;
             report.titles.push(title);
         }
-        Err(e) => report.failures.push(format!("{zip_path}: {e}")),
+        Err(e) => report.failures.push(format!("{archive_path}: {e}")),
     }
     Ok(report)
 }
@@ -618,54 +620,79 @@ pub fn import_video_files(
     Ok(report)
 }
 
-// ---------- zip archives ----------
+// ---------- archives: zip and rar ----------
 
-/// Same fingerprinting as on-disk folders, but reading the archive's central
-/// directory (we only touch the handful of tiny files that carry metadata).
-pub struct ZipEngineInfo {
+/// Same fingerprinting as on-disk folders, but reading the container's own index
+/// (we only touch the handful of tiny files that carry metadata).
+pub struct ArchiveEngineInfo {
     pub tag: Option<&'static str>,
     pub title: Option<String>,
     pub cover_bytes: Option<Vec<u8>>,
 }
 
-pub fn zip_engine_info(path: &Path) -> Result<ZipEngineInfo, String> {
-    let file = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut za = zip::ZipArchive::new(file).map_err(|e| format!("unreadable zip: {e}"))?;
+/// The largest entry a cover read touches, and the largest one a title read
+/// touches.
+const COVER_CAP: u64 = 20 * 1024 * 1024;
+const TEXT_CAP: u64 = 2 * 1024 * 1024;
 
-    let names: Vec<String> = za
-        .file_names()
-        .map(|n| n.replace('\\', "/"))
-        .filter(|n| !n.ends_with('/'))
-        .collect();
-    if names.is_empty() {
-        return Err("zip contains no files".into());
+/// Everything a rule matches on, from either container: the entry names as that
+/// container lists them (`/` separated, directories dropped — the zip path does
+/// that here, `archive::contents` has already done it for rar), with the shared
+/// top folder stripped and a lower-cased copy for matching. Repacks often wrap
+/// everything in one top folder: `GameName/www/...`. A read is asked for by index
+/// into the names these were built from, and the caller keeps those.
+struct Entries {
+    rel: Vec<String>,
+    lower: Vec<String>,
+}
+
+impl Entries {
+    fn of(names: &[String]) -> Entries {
+        let prefix = common_zip_prefix(names);
+        let rel: Vec<String> = names
+            .iter()
+            .map(|n| n[prefix.len()..].to_string())
+            .collect();
+        let lower: Vec<String> = rel.iter().map(|s| s.to_lowercase()).collect();
+        Entries { rel, lower }
     }
 
-    // Repacks often wrap everything in one top folder: `GameName/www/...`.
-    let prefix = common_zip_prefix(&names);
-    let rel: Vec<String> = names
-        .iter()
-        .map(|n| n[prefix.len()..].to_string())
-        .collect();
-    let lower: Vec<String> = rel.iter().map(|s| s.to_lowercase()).collect();
+    fn find(&self, pred: impl Fn(&str) -> bool) -> Option<usize> {
+        self.lower.iter().position(|n| pred(n))
+    }
+}
 
-    let find = |pred: &dyn Fn(&str) -> bool| lower.iter().position(|n| pred(n));
+fn read_text(read: &mut dyn FnMut(usize, u64) -> Option<Vec<u8>>, idx: usize) -> Option<String> {
+    read(idx, TEXT_CAP).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
 
+/// The engine rules, run over whatever a container lists. `read` answers one
+/// entry's bytes with a cap; a read that fails is no bytes, which costs a title
+/// or a cover and never the tag. Why a whole container cannot be read at all is
+/// the caller's sentence, not this function's — #120: `.zip` and `.rar` share
+/// these rules, and only the reader differs.
+fn probe_engine(
+    read: &mut dyn FnMut(usize, u64) -> Option<Vec<u8>>,
+    e: &Entries,
+) -> Option<ArchiveEngineInfo> {
     // Cover image candidates.
-    let cover_bytes = find(&|n| {
-        n.starts_with("www/img/titles/")
-            || n.starts_with("graphics/titles1/")
-            || n.starts_with("graphics/title1/")
-            || n == "game/gui/window_icon.png"
-            || n == "game/images/ui/window_icon.png"
-    })
-    .and_then(|i| zip_read(&mut za, &names, i, 20 * 1024 * 1024));
+    let cover_bytes = e
+        .find(|n| {
+            n.starts_with("www/img/titles/")
+                || n.starts_with("graphics/titles1/")
+                || n.starts_with("graphics/title1/")
+                || n == "game/gui/window_icon.png"
+                || n == "game/images/ui/window_icon.png"
+        })
+        .and_then(|i| read(i, COVER_CAP));
 
     // RPG Maker MV/MZ
-    if find(&|n| n == "game.rmmzproject" || n == "game.rmvproject").is_some() {
+    if e.find(|n| n == "game.rmmzproject" || n == "game.rmvproject")
+        .is_some()
+    {
         let title = usable_title(
-            find(&|n| n == "www/data/system.json")
-                .and_then(|i| zip_read_text(&mut za, &names, i))
+            e.find(|n| n == "www/data/system.json")
+                .and_then(|i| read_text(&mut *read, i))
                 .and_then(|raw| {
                     serde_json::from_str::<serde_json::Value>(&raw)
                         .ok()?
@@ -674,16 +701,17 @@ pub fn zip_engine_info(path: &Path) -> Result<ZipEngineInfo, String> {
                         .map(str::to_string)
                 }),
         );
-        return Ok(ZipEngineInfo {
+        return Some(ArchiveEngineInfo {
             tag: Some("rpg-maker"),
             title,
             cover_bytes,
         });
     }
     // RPG Maker XP/VX/Ace
-    if find(&|n| n == "game.exe").is_some() && find(&|n| n == "game.ini").is_some() {
-        let title = find(&|n| n == "game.ini")
-            .and_then(|i| zip_read_text(&mut za, &names, i))
+    if e.find(|n| n == "game.exe").is_some() && e.find(|n| n == "game.ini").is_some() {
+        let title = e
+            .find(|n| n == "game.ini")
+            .and_then(|i| read_text(&mut *read, i))
             .and_then(|raw| {
                 raw.lines()
                     .find_map(|l| l.trim().strip_prefix("Title="))
@@ -691,7 +719,7 @@ pub fn zip_engine_info(path: &Path) -> Result<ZipEngineInfo, String> {
                     .filter(|t| !t.is_empty())
                     .map(str::to_string)
             });
-        return Ok(ZipEngineInfo {
+        return Some(ArchiveEngineInfo {
             tag: Some("rpg-maker"),
             title,
             cover_bytes,
@@ -700,7 +728,7 @@ pub fn zip_engine_info(path: &Path) -> Result<ZipEngineInfo, String> {
     // Ren'Py — releases ship *compiled* scripts: `game/script-xxxx.rpa`
     // archives, often with no `.rpy` sources and no `renpy/` folder (same
     // blind spot the folder import had — one fingerprint, both paths).
-    if find(&|n| {
+    if e.find(|n| {
         (n.starts_with("game/")
             && (n.ends_with(".rpy") || n.ends_with(".rpa") || n.ends_with(".rpyc")))
             || n.starts_with("renpy/")
@@ -708,42 +736,44 @@ pub fn zip_engine_info(path: &Path) -> Result<ZipEngineInfo, String> {
     })
     .is_some()
     {
-        return Ok(ZipEngineInfo {
+        return Some(ArchiveEngineInfo {
             tag: Some("renpy"),
             title: None,
             cover_bytes,
         });
     }
     // Unity: a top-level `X_Data/` folder.
-    if let Some(i) = lower
+    if let Some(i) = e
+        .lower
         .iter()
         .position(|n| n.split('/').next().is_some_and(|s| s.ends_with("_data")) && n.contains('/'))
     {
-        let name = rel[i]
+        let name = e.rel[i]
             .split('/')
             .next()
             .unwrap_or_default()
             .trim_end_matches("_Data")
             .trim()
             .to_string();
-        return Ok(ZipEngineInfo {
+        return Some(ArchiveEngineInfo {
             tag: Some("unity"),
             title: Some(name),
             cover_bytes,
         });
     }
     // GameMaker
-    if find(&|n| n == "data.win").is_some() {
-        return Ok(ZipEngineInfo {
+    if e.find(|n| n == "data.win").is_some() {
+        return Some(ArchiveEngineInfo {
             tag: Some("gamemaker"),
             title: None,
             cover_bytes,
         });
     }
     // NW.js / HTML5
-    if find(&|n| n == "package.json").is_some() && find(&|n| n == "index.html").is_some() {
-        let title = find(&|n| n == "package.json")
-            .and_then(|i| zip_read_text(&mut za, &names, i))
+    if e.find(|n| n == "package.json").is_some() && e.find(|n| n == "index.html").is_some() {
+        let title = e
+            .find(|n| n == "package.json")
+            .and_then(|i| read_text(&mut *read, i))
             .and_then(|raw| {
                 let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
                 ["title", "name"]
@@ -758,21 +788,110 @@ pub fn zip_engine_info(path: &Path) -> Result<ZipEngineInfo, String> {
                     })
                     .map(str::to_string)
             });
-        return Ok(ZipEngineInfo {
+        return Some(ArchiveEngineInfo {
             tag: Some("html5"),
             title,
             cover_bytes,
         });
     }
-    // Generic: any exe at zip root.
-    if find(&|n| !n.contains('/') && n.ends_with(".exe")).is_some() {
-        return Ok(ZipEngineInfo {
+    // Generic: any exe at the container's root.
+    if e.find(|n| !n.contains('/') && n.ends_with(".exe"))
+        .is_some()
+    {
+        return Some(ArchiveEngineInfo {
             tag: Some("pc-game"),
             title: None,
             cover_bytes,
         });
     }
-    Err("no recognizable game files inside the zip (exe at root, game/ Ren'Py files, engine project files, ...)\nif the game came from a 7z or rar archive, extract it first and use + Game folder".to_string())
+    None
+}
+
+/// Nothing in this container matched a fingerprint. The advice half names only
+/// what this build cannot read at all, so it never tells a person to extract a
+/// container the app can open (#120).
+fn no_game_inside(word: &str) -> String {
+    format!(
+        "no recognizable game files inside the {word} (exe at root, game/ Ren'Py files, engine project files, ...)\nif the game came from a 7z archive, or a rar split across volumes, extract it first and use + folder"
+    )
+}
+
+pub fn zip_engine_info(path: &Path) -> Result<ArchiveEngineInfo, String> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut za = zip::ZipArchive::new(file).map_err(|e| format!("unreadable zip: {e}"))?;
+
+    let names: Vec<String> = za
+        .file_names()
+        .map(|n| n.replace('\\', "/"))
+        .filter(|n| !n.ends_with('/'))
+        .collect();
+    if names.is_empty() {
+        return Err("zip contains no files".into());
+    }
+
+    let e = Entries::of(&names);
+    probe_engine(&mut |i, cap| zip_read(&mut za, &names, i, cap), &e)
+        .ok_or_else(|| no_game_inside("zip"))
+}
+
+/// #120: a game inside a `.rar` goes through the same rules as one inside a
+/// `.zip`. What differs is the reader: `archive.rs` reads a rar entry **whole**
+/// (there is no partial read in that library), so the names come from its
+/// listing and every read is one `read_entry` call inside the caps that module
+/// already holds — the cover cap stays 20 MiB, and a cover over it is no cover.
+pub fn rar_engine_info(path: &Path) -> Result<ArchiveEngineInfo, String> {
+    let c = crate::archive::contents(path);
+    // A whole-archive answer — no reader, a volume missing from a split set, a
+    // truncated file — *is* the reason this import cannot happen, so it is the
+    // sentence `archive.rs` already prints. "The rar holds no files" would hide
+    // it, and an empty answer would hide it quietly.
+    if !c.notes.is_empty() {
+        return Err(c.notes.join("; "));
+    }
+    let names: Vec<String> = c
+        .entries
+        .iter()
+        .filter(|en| en.media != "dir")
+        .map(|en| en.name.clone())
+        .collect();
+    if names.is_empty() {
+        return Err("rar contains no files".into());
+    }
+    let e = Entries::of(&names);
+    let mut read = |i: usize, cap: u64| {
+        crate::archive::read_entry(path, &names[i], cap)
+            .ok()
+            .map(|b| b.bytes)
+    };
+    match probe_engine(&mut read, &e) {
+        Some(info) => Ok(info),
+        // Nothing matched. When the listing already said an entry cannot be read,
+        // that sentence is the answer: a password-protected archive is not an
+        // archive with nothing in it.
+        None => {
+            let why: Vec<String> = c
+                .entries
+                .iter()
+                .filter_map(|en| en.problem.clone())
+                .collect();
+            if why.is_empty() {
+                Err(no_game_inside("rar"))
+            } else {
+                Err(why.join("; "))
+            }
+        }
+    }
+}
+
+/// The container the path names decides the reader; the rules are shared. A
+/// container this build has no reader for answers with `archive.rs`'s own
+/// sentence, never a guess — `contents` always says one for those two cases.
+pub fn archive_engine_info(path: &Path) -> Result<ArchiveEngineInfo, String> {
+    match crate::archive::container_of(path) {
+        Some(crate::archive::Container::Zip) => zip_engine_info(path),
+        Some(crate::archive::Container::Rar) => rar_engine_info(path),
+        _ => Err(crate::archive::contents(path).notes.join("; ")),
+    }
 }
 
 fn zip_read(
@@ -787,14 +906,6 @@ fn zip_read(
         .read_to_end(&mut buf)
         .ok()?;
     Some(buf)
-}
-
-fn zip_read_text(
-    za: &mut zip::ZipArchive<fs::File>,
-    names: &[String],
-    idx: usize,
-) -> Option<String> {
-    zip_read(za, names, idx, 2 * 1024 * 1024).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 fn common_zip_prefix(names: &[String]) -> String {
@@ -1303,5 +1414,274 @@ mod tests {
         let info = zip_engine_info(&path).unwrap();
         assert_eq!(info.tag, Some("renpy"));
         let _ = fs::remove_file(&path);
+    }
+
+    // ---------- rar (#120) ----------
+
+    /// A cover test needs bytes that *decode*, not magic bytes: `put_thumbnail`
+    /// runs `image::load_from_memory`. So this is a real 2×2 PNG, written by hand —
+    /// the `image` crate is not a dependency of this one. The IDAT is a zlib stream
+    /// of one stored deflate block, so nothing here needs a compressor.
+    fn real_png() -> Vec<u8> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut table = [0u32; 256];
+            for (i, v) in table.iter_mut().enumerate() {
+                let mut c = i as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+                *v = c;
+            }
+            let mut crc = 0xFFFF_FFFFu32;
+            for b in bytes {
+                crc = table[((crc ^ (u32::from(*b))) & 0xFF) as usize] ^ (crc >> 8);
+            }
+            crc ^ 0xFFFF_FFFF
+        }
+        fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(body);
+            out.extend_from_slice(&crc32(&[kind.as_slice(), body].concat()).to_be_bytes());
+            out
+        }
+
+        // Two scanlines: each starts with filter byte 0 and holds two opaque RGBA
+        // pixels (18 bytes, which is what the zlib stream below wraps).
+        let raw = vec![
+            0u8, 10, 200, 30, 255, 10, 200, 30, 255, // row 0
+            0, 10, 200, 30, 255, 10, 200, 30, 255, // row 1
+        ];
+        let (mut a, mut b) = (1u32, 0u32);
+        for x in &raw {
+            a = (a + u32::from(*x)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        let mut idat = vec![0x78, 0x01, 0x01];
+        idat.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+        idat.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
+        idat.extend_from_slice(&raw);
+        idat.extend_from_slice(&((b << 16) | a).to_be_bytes());
+
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&chunk(b"IHDR", &ihdr));
+        png.extend_from_slice(&chunk(b"IDAT", &idat));
+        png.extend_from_slice(&chunk(b"IEND", &[]));
+        png
+    }
+
+    /// The door, one file, one finished job: one job per kind runs at a time, so a
+    /// second run of the same door has to wait for the first to finish.
+    fn import_one(core: &Core, path: &Path) -> GameImportReport {
+        let job = core
+            .jobs
+            .start("games", &path.display().to_string())
+            .unwrap();
+        let r = import_game_archive(core, path.to_string_lossy().to_string(), &job).unwrap();
+        job.finish("done");
+        r
+    }
+
+    /// The door that imports a game out of a `.zip` imports one out of a `.rar`:
+    /// engine tag, title from `System.json`, version from the file name, and the
+    /// cover inside the archive as the tile.
+    #[test]
+    fn a_rar_game_imports_through_the_same_door_as_a_zip() {
+        use crate::archive::tests::rar4;
+        let (core, tmp) = crate::scratch_core("import-rar", true);
+        let rar = tmp.join("Pumpkin Days [v1.02].rar");
+        fs::write(
+            &rar,
+            rar4(&[
+                // the backslash an old Windows rar writes; the listing answers `/`
+                ("Pumpkin Days\\game.rmmzproject", b"RPG Maker MZ"),
+                // a title the file name does not already say, so the read is proven
+                (
+                    "Pumpkin Days\\www\\data\\System.json",
+                    br#"{"gameTitle":"Pumpkin Days Deluxe"}"#,
+                ),
+                ("Pumpkin Days\\www\\img\\titles\\000.png", &real_png()),
+            ]),
+        )
+        .unwrap();
+
+        let report = import_one(&core, &rar);
+        assert_eq!(
+            (report.imported, report.skipped, report.with_thumb),
+            (1, 0, 1),
+            "failures: {:?}",
+            report.failures
+        );
+        assert_eq!(report.titles, vec!["Pumpkin Days Deluxe".to_string()]);
+
+        let url = format!("file:///{}", rar.to_string_lossy().replace('\\', "/"));
+        let inner = core.inner.lock().unwrap();
+        let conn = &inner.opened.as_ref().unwrap().conn;
+        let id = db::source_item_id(conn, "local", &url).expect("the rar landed a source row");
+        let d = db::get_item(conn, &id).unwrap().expect("the item exists");
+        assert_eq!(
+            (d.title.as_str(), d.version.as_deref()),
+            ("Pumpkin Days Deluxe", Some("1.02"))
+        );
+        assert!(d.has_thumb, "the cover inside the rar became the tile");
+        let tags: Vec<String> = d.tags.iter().map(|t| t.name.clone()).collect();
+        assert!(tags.iter().any(|t| t == "rpg-maker"), "tags: {tags:?}");
+        assert!(
+            tags.iter().any(|t| t == "rar"),
+            "the file's own extension is a fact: {tags:?}"
+        );
+    }
+
+    /// The dedupe is the same door for a rar: a second run skips, it does not put a
+    /// second row on the same file.
+    #[test]
+    fn the_same_rar_imports_once_and_the_second_run_skips() {
+        use crate::archive::tests::rar4;
+        let (core, tmp) = crate::scratch_core("import-rar-twice", true);
+        let rar = tmp.join("twice.rar");
+        fs::write(
+            &rar,
+            rar4(&[
+                ("Game.exe", b"MZ"),
+                ("Game.ini", b"[Game]\r\nTitle=Twice Game\r\n"),
+            ]),
+        )
+        .unwrap();
+
+        let first = import_one(&core, &rar);
+        assert_eq!(
+            (first.imported, first.skipped),
+            (1, 0),
+            "failures: {:?}",
+            first.failures
+        );
+
+        let second = import_one(&core, &rar);
+        assert_eq!(
+            (second.imported, second.skipped, second.titles.len()),
+            (0, 1, 0),
+            "failures: {:?}",
+            second.failures
+        );
+
+        let inner = core.inner.lock().unwrap();
+        let conn = &inner.opened.as_ref().unwrap().conn;
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "the second run wrote a row anyway");
+    }
+
+    /// `crypted.rar` is a real archive whose one entry wants a password. The import
+    /// answers the archive's own sentence, never "there is nothing in here".
+    #[test]
+    fn a_password_rar_answers_its_own_sentence_at_the_import_door() {
+        let (core, _tmp) = crate::scratch_core("import-rar-crypted", true);
+        let r = import_one(&core, &crate::archive::tests::rar_fixture("crypted.rar"));
+        assert_eq!(
+            (r.imported, r.skipped, r.with_thumb),
+            (0, 0, 0),
+            "titles: {:?}",
+            r.titles
+        );
+        assert_eq!(r.failures.len(), 1, "failures: {:?}", r.failures);
+        assert!(
+            r.failures[0].contains("\".gitignore\" is password-protected"),
+            "said: {:?}",
+            r.failures
+        );
+    }
+
+    /// A `.part1.rar` lying on its own: the reason is the volume that is not beside
+    /// it, and split volumes stay out of scope for this card.
+    #[test]
+    fn a_split_rar_answers_the_missing_volume_at_the_import_door() {
+        let (core, _tmp) = crate::scratch_core("import-rar-split", true);
+        let r = import_one(
+            &core,
+            &crate::archive::tests::rar_fixture("archive.part1.rar"),
+        );
+        assert_eq!(
+            (r.imported, r.skipped, r.with_thumb),
+            (0, 0, 0),
+            "titles: {:?}",
+            r.titles
+        );
+        let why = r.failures.join(" ");
+        assert!(why.contains("volume"), "said: {why}");
+        assert!(
+            !why.contains("no recognizable"),
+            "a set with a volume missing is not a container with no game in it: {why}"
+        );
+    }
+
+    /// 7z has no reader in this build, and the import door says that rather than
+    /// pretending the file holds no game.
+    #[test]
+    fn a_7z_is_refused_for_having_no_reader_at_the_import_door() {
+        let (core, tmp) = crate::scratch_core("import-7z", true);
+        let packed = tmp.join("pack.7z");
+        fs::write(&packed, b"7z\xbc\xaf\x27\x1c fake").unwrap();
+        let r = import_one(&core, &packed);
+        assert_eq!(
+            (r.imported, r.skipped, r.with_thumb),
+            (0, 0, 0),
+            "titles: {:?}",
+            r.titles
+        );
+        let why = r.failures.join(" ");
+        assert!(why.contains("no 7z reader in this build"), "said: {why}");
+    }
+
+    /// A rar game ships videos, and `archive.rs` refuses to read a rar video whole.
+    /// That refusal is about *playing* the file, not about importing the game: the
+    /// engine markers still decide, so the game lands.
+    #[test]
+    fn a_rar_game_with_an_unreadable_video_still_imports() {
+        use crate::archive::tests::rar4;
+        let (core, tmp) = crate::scratch_core("import-rar-video", true);
+        let rar = tmp.join("with-movie.rar");
+        fs::write(
+            &rar,
+            rar4(&[
+                ("game.rmmzproject", b"RPG Maker MZ"),
+                ("www\\data\\System.json", br#"{"gameTitle":"Cinema Night"}"#),
+                ("movie.mkv", b"\x1a\x45\xdf\xa3matroska"),
+            ]),
+        )
+        .unwrap();
+        let r = import_one(&core, &rar);
+        assert_eq!(r.imported, 1, "failures: {:?}", r.failures);
+        assert_eq!(r.titles, vec!["Cinema Night".to_string()]);
+    }
+
+    /// A rar that lists files but no game says so about the rar, and points only at
+    /// what this build really cannot read — the advice no longer sends a rar owner
+    /// to extract the thing the app can open.
+    #[test]
+    fn a_rar_with_no_game_files_names_the_rar_and_the_real_dead_end() {
+        let b = crate::Scratch::named("goon-rar-nogame");
+        let r = b.join("artpack.rar");
+        fs::write(
+            &r,
+            crate::archive::tests::rar4(&[("page.png", b"not a game")]),
+        )
+        .unwrap();
+        let e = match rar_engine_info(&r) {
+            Ok(_) => panic!("an art pack in a rar is not a game"),
+            Err(e) => e,
+        };
+        assert!(e.contains("inside the rar"), "said: {e}");
+        assert!(e.contains("7z"), "said: {e}");
+        assert!(!e.contains("or rar archive"), "said: {e}");
     }
 }

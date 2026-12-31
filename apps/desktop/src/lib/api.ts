@@ -509,8 +509,8 @@ export const importGameFolder = (dir: string) =>
   invoke<GameImportReport>("import_game_folder", { dir });
 export const importGameExe = (exe: string) =>
   invoke<GameImportReport>("import_game_exe", { exe });
-export const importGameZip = (zipPath: string) =>
-  invoke<GameImportReport>("import_game_zip", { zipPath });
+export const importGameArchive = (archivePath: string) =>
+  invoke<GameImportReport>("import_game_archive", { archivePath });
 export const importImageFiles = (paths: string[]) =>
   invoke<ImageImportReport>("import_image_files", { paths });
 export const importVideoFiles = (paths: string[]) =>

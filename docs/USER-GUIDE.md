@@ -117,7 +117,7 @@ place, and **Scrub now** clears the browsing data of whichever profile the app i
 Three tabs across the top — **Games**, **Media**, **Settings** — and each view
 carries only its own actions:
 
-- **Games** view: *+ Game folder / + Game zip / + Game .exe*, pipeline filters
+- **Games** view: *+ Game folder / + Game archive / + Game .exe*, pipeline filters
   (seen / tracking / wishlist / downloaded / played), Updates, Possible dupes,
   Online matches.
 - **Media** view: *+ Clip URL / + Images / + Bookmarks*, filters by **source
@@ -186,11 +186,17 @@ so it's safe to point at the same folder after adding games. If anything
 can't be stored, the answer says how many; click its line for the folder and
 the reason.
 
-### + Game zip
-A repacked game that still lives in a `.zip` (common with repack sites) can be
-added without extracting: the zip's own contents are fingerprinted for engine
-files and the real title/cover pulled out of the archive. The vault stores a
-pointer to the zip where it is — it is never moved or copied.
+### + Game archive
+A repacked game that still lives in a `.zip` or a `.rar` (common with repack sites)
+can be added without extracting: the archive's own contents are fingerprinted for
+engine files and the real title/cover pulled out of the archive. The vault stores a
+pointer to the archive where it is — it is never moved or copied. A `.7z`, and a
+`.rar` split across volumes, still has to be extracted first.
+
+Added this way the game is there to find, tag and look at; **▶ Launch stays dark**,
+because a launcher needs a folder and this build unpacks a `.zip` only
+(**Extract zip…**). Unpack a `.rar` with your own archiver and **+ folder** the
+result when you want it to run (#137).
 
 ### + Game .exe
 Already know the exact game? Pick its `.exe` and its containing folder is
@@ -602,9 +608,9 @@ proxy if you set one).
 | "that folder is not a goonflow vault" | You picked the wrong folder (e.g. the parent). Pick the one containing `vault.marker`. |
 | Wrong passphrase loop | No recovery — that's crypto, not a bug. Restore from a backup or nuke & restart. |
 | Import found 0 games | The scan goes 5 levels deep; the game folder itself must contain the engine files. A Ren'Py game is recognized even when it ships only compiled `game/*.rpa` files — if a folder still isn't recognized, the import's answer **names the counts and its
-  detail tells you exactly what it saw**: folders checked, archives found (7z/rar must be extracted first; a .zip game goes through *+ Game zip*), folders that almost matched, and the picked folder's top-level contents. Selecting the game's folder directly always works. |
+  detail tells you exactly what it saw**: folders checked, archives found (a .zip or .rar game goes through *+ Game archive*; a 7z, or a .rar split across volumes, must be extracted first), folders that almost matched, and the picked folder's top-level contents. Selecting the game's folder directly always works. |
 | Want to look inside an archive without unpacking it | Open the item: the **Archive contents** section lists what is in it and opens a picture or a clip straight out of the container, writing nothing next to the archive. |
-| That section says "no rar reader in this build" | This build has no reader for `.rar` or `.7z`, so it names the container it cannot read instead of showing an empty list. Unpack it with your own archiver, then **Link folder…** the result. |
+| That section says it has no reader for the container | `.7z` and a `.rar` split across volumes have no reader in this build, so it names the container it cannot read instead of showing an empty list. Unpack it with your own archiver, then **+ folder** the result. A `.zip` or a single-volume `.rar` is read |
 | Bookmark import feels slow | It's probably the *enrich online* fetch, which is deliberately polite (one request per site, several seconds apart for some sites). The activity strip shows exactly which link it's on. Hit **Stop** any time — everything imported so far is kept — and re-run with enrich off (or import again later with just the new bookmarks); duplicates are skipped automatically. |
 | Clip says "…is disabled — enable it under Settings" | That site is switched off (repack mirrors ship off). Turn it on in *Settings* and clip again. |
 | Clip says "can't identify that link" | It is not a media file and not a site the app knows yet. Site support grows over time; the link text itself is never lost if you keep it in your browser. |

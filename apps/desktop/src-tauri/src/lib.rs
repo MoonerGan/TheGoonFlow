@@ -3297,15 +3297,15 @@ async fn import_game_exe(
 }
 
 #[tauri::command]
-async fn import_game_zip(
+async fn import_game_archive(
     state: tauri::State<'_, AppState>,
-    zip_path: String,
+    archive_path: String,
 ) -> Result<importer::GameImportReport, String> {
     let job = state
         .jobs
-        .start("games", &zip_path)
+        .start("games", &archive_path)
         .ok_or("a game import is already running — see the activity strip")?;
-    let report = importer::import_game_zip(&state, zip_path, &job);
+    let report = importer::import_game_archive(&state, archive_path, &job);
     match &report {
         Ok(r) => job.finish(&format!("{} imported", r.imported)),
         Err(e) => job.finish(&format!("failed: {e}")),
@@ -3805,7 +3805,7 @@ pub fn run() {
             merge_items,
             import_game_folder,
             import_game_exe,
-            import_game_zip,
+            import_game_archive,
             import_image_files,
             import_bookmarks,
             import_video_files,

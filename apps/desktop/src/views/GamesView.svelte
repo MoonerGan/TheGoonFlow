@@ -17,7 +17,7 @@
     getThumbs,
     importGameExe,
     importGameFolder,
-    importGameZip,
+    importGameArchive,
     listMatchSuggestions,
     listUpdates,
     measureFiles,
@@ -363,11 +363,11 @@ import QuerySuggest from "../components/QuerySuggest.svelte";
       "game import failed",
     );
 
-  const doImportZip = () =>
+  const doImportArchive = () =>
     pickAndImport(
-      { title: "Zipped game (repack .zip)", filters: [{ name: "Zip archive", extensions: ["zip"] }] },
-      importGameZip,
-      "zip import failed",
+      { title: "Game in a zip or rar", filters: [{ name: "Zip / RAR archive", extensions: ["zip", "rar"] }] },
+      importGameArchive,
+      "archive import failed",
     );
 
   const doImportExe = () =>
@@ -598,7 +598,7 @@ import QuerySuggest from "../components/QuerySuggest.svelte";
 
 <div class="view-toolbar">
   <button disabled={importJob === "running"} onclick={doImportGames} title="scans the folder, nested layouts included">+ folder</button>
-  <button disabled={importJob === "running"} onclick={doImportZip} title="fingerprints the engine inside; the zip stays where it is">+ zip</button>
+  <button disabled={importJob === "running"} onclick={doImportArchive} title="a game in a .zip or a .rar; the archive stays where it is">+ archive</button>
   <button disabled={importJob === "running"} onclick={doImportExe} title="point at the launcher; its folder becomes the game">+ .exe</button>
   <span class="spacer"></span>
   {#if selectMode}
@@ -836,7 +836,7 @@ import QuerySuggest from "../components/QuerySuggest.svelte";
           <button class="ghost" onclick={() => rewrite("")}>clear the box</button>
         {:else}
           <span class="hint">
-            + folder, + zip, or + .exe. Everything imported is editable — click any card.
+            + folder, + archive, or + .exe. Everything imported is editable — click any card.
           </span>
         {/if}
       </div>

@@ -833,7 +833,7 @@ pub fn head_mime(path: &Path, name: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn scratch(tag: &str) -> crate::Scratch {
@@ -1553,7 +1553,7 @@ mod tests {
     // `a_handrolled_old_generation_rar_lists_and_reads` actually listing and
     // reading them.
 
-    fn rar_fixture(name: &str) -> PathBuf {
+    pub(crate) fn rar_fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("data")
@@ -1566,8 +1566,9 @@ mod tests {
     /// bits — 0x10 marks a directory. `declared` overrides the header's unpacked
     /// size the way `raw_zip_declared` does for zip, so a 100 MiB picture entry
     /// gets tested without 100 MiB of bytes; the number a refusal prints is the
-    /// number the archive really declared (#49).
-    fn rar4_declared(entries: &[(&str, u16, u64, &[u8])]) -> Vec<u8> {
+    /// number the archive really declared (#49). `importer`'s rar tests use this
+    /// builder as well (#120) — one builder, not a second copy that rots alone.
+    pub(crate) fn rar4_declared(entries: &[(&str, u16, u64, &[u8])]) -> Vec<u8> {
         let block_crc = |b: &mut Vec<u8>| {
             // The vendored reader's old-format CRC is CRC32 over the block with
             // the two CRC bytes skipped (`arcread.cpp` `GetCRC15`), low 16 bits.
@@ -1632,7 +1633,7 @@ mod tests {
         out
     }
 
-    fn rar4(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn rar4(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let v: Vec<(&str, u16, u64, &[u8])> = entries
             .iter()
             .map(|(n, d)| (*n, 0u16, d.len() as u64, *d))

@@ -1,7 +1,8 @@
 # Rar fixtures
 
-Four real `.rar` archives, 10.5 KB in total, used by the tests in
-`../../src` (`archive::tests`). Real archives are the only possible RAR5
+Four real `.rar` archives, 10.5 KB in total, used by the tests in `../../src`
+(`archive::tests`; `importer::tests` imports `crypted.rar` and `archive.part1.rar`
+through the game-import door, #120). Real archives are the only possible RAR5
 fixtures: the unrar library is read-only — its own licence forbids re-creating
 the compressor — and RAR5 headers are checked with BLAKE2sp, so nothing this
 build can synthesise parses as RAR5. The hand-rolled fixtures in the tests are
