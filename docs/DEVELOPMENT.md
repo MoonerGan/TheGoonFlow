@@ -249,7 +249,7 @@ apps/desktop/
       jobs.rs       job registry: progress, cancellation, one job per kind
       queue.rs      #15: per-site rate lanes shared by every network fetch
       http.rs       #24: single reqwest client policy (vault proxy_url)
-      extract.rs    #17: zip → launchable game folder (safe_join guards)
+      extract.rs    #17, #137: zip or rar → launchable game folder (safe_join guards)
       mods.rs       #25: tool launch recipes (mtool/cheat/other, {game} arg)
       launcher.rs   #18: engine-aware game-launch resolution + spawn
       video.rs      #16: opt-in vault video storage (cap, job, first-frame)
@@ -789,12 +789,17 @@ tools/
     `socks5://127.0.0.1:9150` (Tor Browser) work. Never construct a bare
     `reqwest::Client` in a command path — that silently bypasses the proxy.
     `http::wiring_tests` proves the route with a local stub proxy (no network).
-15. **Extraction (#17) writes only inside the destination folder.** Entry
-    names are pre-screened (`safe_join`: no `..`, no root, no drive prefix)
-    *before* any byte is written, cancel/partial runs delete the folder they
-    created, and the archive itself is never modified. The extracted folder
-    is attached as a `local` source; `local_source_path` prefers a
-    folder/exe over a loose zip so the launcher sees the playable copy.
+15. **Extraction (#17, rar added by #137) writes only inside the destination
+    folder.** Entry names are pre-screened (`safe_join`: no `..`, no root, no
+    drive prefix, no `:` and no trailing dot or space) *before* any byte is
+    written, cancel/partial runs delete the folder they created, and the archive
+    itself is never modified. A rar entry is read whole into memory, so its
+    declared size is answered against `extract::MAX_RAR_EXTRACT_ENTRY_BYTES`
+    before the read; a 7z (no reader in this build) and a split rar (volumes not
+    joined) answer a refusal that names the archive instead of a partial folder.
+    The extracted folder is attached as a `local` source; `local_source_path`
+    prefers a folder/exe over a loose archive so the launcher sees the playable
+    copy.
 16. **One vault, one job ledger, one politeness ledger (#19).** The shareable
     `Core { inner, jobs, queue }` (Deref'd by `AppState`) is handed to both
     the tauri commands and the companion HTTP API, so a browser clip runs
@@ -1877,9 +1882,15 @@ tools/
     windowed and a rar entry cannot be read partially at all, so a rar video is refused where it is
     listed rather than streamed at a ceiling, and a rar picture is read whole inside the inline
     ceiling. Both still mean the module writes nothing: the rar branch has no write call in it either,
-    and a census over a folder holding a rar stays unchanged after listing and reading.
+    and a census over a folder holding a rar stays unchanged after listing and reading. #137 put the
+    rar *unpacking* in `extract.rs`, which is the one module allowed to create a file; `archive.rs`
+    gained no write call for either container.
     `docs/TESTING.md` item 70 carries the measurements and the numbers they set.
 ## 5. Testing
+
+**Which gate runs when is `docs/GATES.md`** — Tier 1 per change (~15 s), Tier 2 per card (the
+crates that changed), Tier 3 once per push, `-Tier mutate` for the standing falsifications. The
+list below is the whole set; a tier is a subset of it, and one push produces one Tier-3 verdict.
 
 ```powershell
 . tools\dev-env.ps1

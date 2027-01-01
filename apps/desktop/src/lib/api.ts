@@ -789,9 +789,10 @@ export const getChrome = () => invoke<ChromeInfo>("get_chrome");
 export const setChrome = (title: string | null) =>
   invoke<ChromeInfo>("set_chrome", { title });
 
-// ---------- archive extraction (#17) ----------
+// ---------- archive extraction (#17, rar added by #137) ----------
 export type ExtractPlan = {
-  zip: string;
+  /** the archive that would be unpacked: a `.zip`, or since #137 a `.rar` */
+  archive: string;
   dest: string;
   alreadyExtracted: boolean;
 };

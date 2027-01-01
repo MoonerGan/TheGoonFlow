@@ -181,21 +181,32 @@ pub fn resolve(local_path: Option<&Path>, override_path: Option<&str>) -> Launch
                 pid: None,
             };
         }
-        let is_zip = path
-            .extension()
-            .is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case("zip"));
+        // A loose archive is not launchable, and the sentence says which door to use:
+        // `Extract…` for the containers this build can unpack, and the reader that does
+        // not exist for a 7z (#137 — the button and this note have to agree).
+        let kind = match path.extension().map(|x| x.to_string_lossy()).as_deref() {
+            Some(e) if e.eq_ignore_ascii_case("zip") => Some("zip"),
+            Some(e) if e.eq_ignore_ascii_case("rar") => Some("rar"),
+            Some(e) if e.eq_ignore_ascii_case("7z") => Some("7z"),
+            _ => None,
+        };
         return LaunchPlan {
             ok: false,
             exe: None,
             cwd: None,
             engine: None,
-            note: Some(if is_zip {
-                format!(
-                        "{} is a zip — press Extract zip below to extract it into a launchable folder (the archive is never touched)",
-                        path.display()
-                    )
-            } else {
-                format!("{} is not an executable", path.display())
+            note: Some(match kind {
+                Some(k @ ("zip" | "rar")) => format!(
+                    "{} is a {k} — press Extract… below to extract it into a launchable folder \
+                     (the archive is never touched)",
+                    path.display()
+                ),
+                Some(_) => format!(
+                    "{} is a 7z, and this build has no 7z reader — unpack it with your own \
+                     archiver and add that folder",
+                    path.display()
+                ),
+                None => format!("{} is not an executable", path.display()),
             }),
             pid: None,
         };
@@ -416,6 +427,31 @@ mod tests {
         let p = resolve(Some(&b.join("nope")), None);
         assert!(!p.ok);
         assert!(p.note.unwrap().contains("not reachable"));
+        // #137: a loose `.rar` gets the same door pointed at, and a `.7z` gets the
+        // sentence that says no reader exists here — it must not point at a button that
+        // can only ever fail, because `plan` shows no button for a 7z.
+        let r = b.join("game.rar");
+        std::fs::write(&r, b"Rar!\x1a\x07\x00").unwrap();
+        let p = resolve(Some(&r), None);
+        assert!(!p.ok);
+        let note = p.note.unwrap();
+        assert!(
+            note.contains("extract") && note.contains("Extract…") && note.contains("game.rar"),
+            "rar note was: {note}"
+        );
+        let z7 = b.join("game.7z");
+        std::fs::write(&z7, b"7z\xbc\xaf\x27\x1c").unwrap();
+        let p = resolve(Some(&z7), None);
+        assert!(!p.ok);
+        let note = p.note.unwrap();
+        assert!(
+            note.contains("no 7z reader") && note.contains("game.7z"),
+            "7z note was: {note}"
+        );
+        assert!(
+            !note.contains("Extract…"),
+            "a 7z points at a button this build never shows: {note}"
+        );
         std::fs::remove_dir_all(&b).unwrap();
     }
 

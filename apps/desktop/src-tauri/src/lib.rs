@@ -2721,7 +2721,8 @@ fn local_source_path(sources: &[goon_core::db::SourceRow]) -> Option<PathBuf> {
         .filter_map(|s| s.url.strip_prefix("file:///").map(PathBuf::from))
         .collect();
     // Prefer something launchable (folder or exe) over a loose archive, so an
-    // extracted folder (#17) wins over the zip it came from.
+    // extracted folder (#17 for a zip, #137 for a rar) wins over the archive it came
+    // from.
     locals
         .iter()
         .find(|p| {
@@ -2928,7 +2929,7 @@ fn remove_stored_video(state: tauri::State<'_, AppState>, item_id: String) -> Re
     video::remove_stored_video(&state, &item_id)
 }
 
-// ---------- archive extraction (#17 increment 1) ----------
+// ---------- archive extraction (#17, rar added by #137) ----------
 
 #[tauri::command]
 fn extract_plan(
@@ -2943,8 +2944,9 @@ fn extract_plan(
     Ok(extract::plan(&d.sources))
 }
 
-/// Unpack the item's zip source next to the archive and link the folder so
-/// the game can actually be launched. Runs as an observable job.
+/// Unpack the item's archive source — a zip, or since #137 a single-volume rar — next to
+/// the archive, and link the folder so the game can actually be launched. Runs as an
+/// observable job. A 7z and a split rar answer a refusal that names the archive.
 #[tauri::command]
 async fn extract_game(
     state: tauri::State<'_, AppState>,

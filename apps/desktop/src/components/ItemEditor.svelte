@@ -150,7 +150,7 @@
   let folder = $state<FolderTarget | null>(null);
   let openingFolder = $state(false);
 
-  // archive extraction + folder linking (#17, games only)
+  // archive extraction + folder linking (#17 zip, #137 rar; games only)
   let xplan = $state<ExtractPlan | null>(null);
   let extracting = $state(false);
   let confirmExtract = $state(false);
@@ -831,7 +831,7 @@
             </button>
             {#if xplan && !launchPlan?.ok}
               <button class="primary" disabled={extracting} onclick={() => (confirmExtract = true)}>
-                {extracting ? "Extracting… (see strip)" : "Extract zip…"}
+                {extracting ? "Extracting… (see strip)" : "Extract…"}
               </button>
             {/if}
             {#if folder}
@@ -1115,12 +1115,12 @@
           {#if xplan}
             <div class="fact-row">
               <span class="fact-key">Archive</span>
-              <span class="fact-val path">{xplan.zip}</span>
+              <span class="fact-val path">{xplan.archive}</span>
             </div>
             <div class="fact-row">
               <span class="fact-key">Unpacks to</span>
               <span class="fact-val path">
-                {xplan.dest}{#if xplan.alreadyExtracted} · already unpacked{/if}
+                {xplan.dest}{#if xplan.alreadyExtracted} · that folder is already there{/if}
               </span>
             </div>
           {/if}
@@ -1268,7 +1268,7 @@
 {#if confirmExtract && xplan}
   <ConfirmDialog
     title="Extract archive"
-    message={`Unpacks ${xplan.zip} into ${xplan.dest} and links that folder so the game can launch. The zip itself is never touched. If ${xplan.dest} already exists it is linked without re-extracting.`}
+    message={`Unpacks ${xplan.archive} into ${xplan.dest} and links that folder so the game can launch. The archive itself is never touched, and nothing already in ${xplan.dest} is overwritten.`}
     confirmLabel="Extract"
     onConfirm={() => { confirmExtract = false; void doExtract(); }}
     onCancel={() => (confirmExtract = false)}

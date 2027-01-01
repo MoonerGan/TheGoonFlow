@@ -190,13 +190,14 @@ the reason.
 A repacked game that still lives in a `.zip` or a `.rar` (common with repack sites)
 can be added without extracting: the archive's own contents are fingerprinted for
 engine files and the real title/cover pulled out of the archive. The vault stores a
-pointer to the archive where it is — it is never moved or copied. A `.7z`, and a
-`.rar` split across volumes, still has to be extracted first.
+pointer to the archive where it is — it is never moved or copied.
 
 Added this way the game is there to find, tag and look at; **▶ Launch stays dark**,
-because a launcher needs a folder and this build unpacks a `.zip` only
-(**Extract zip…**). Unpack a `.rar` with your own archiver and **+ folder** the
-result when you want it to run (#137).
+because a launcher needs a folder. **Extract…** unpacks a `.zip`, or a single-volume
+`.rar`, into a folder beside the archive and links that folder — which is what lights
+Launch up. A `.7z` has no reader in this build, and a `.rar` split across volumes has
+to be joined first: unpack those two with your own archiver and **+ folder** the
+result (#137).
 
 ### + Game .exe
 Already know the exact game? Pick its `.exe` and its containing folder is
@@ -388,12 +389,15 @@ proxy if you set one).
   exe named after the folder) and runs it with its own folder as the working
   directory. If auto-detect picks wrong, **Set launcher…** lets you point at
   the right `.exe` (saved per game; **Clear override** reverts). A game still
-  inside a `.zip` shows **Extract zip…**: it unpacks into a folder next to
-  the archive (the zip itself is never touched, the run is cancellable, and a
-  malicious archive that tries to write outside the folder is refused whole)
-  and links that folder, so **▶ Launch** lights up. **Open Folder** opens the
-  folder the game's files are in — for a game still inside an archive, that is
-  the folder holding the archive. The game keeps running if you close the app.
+  inside an archive shows **Extract…**: a `.zip`, or a single-volume `.rar`,
+  unpacks into a folder next to the archive and links that folder, so
+  **▶ Launch** lights up. The archive is never touched, the run is cancellable,
+  and nothing is overwritten: an archive that tries to write outside the folder
+  is refused whole, a rar entry bigger than this build can hold is refused by
+  name and size, and a `.7z` or a split `.rar` is refused by name too.
+  **Open Folder** opens the folder the game's files are in — for a game still
+  inside an archive, that is the folder holding the archive. The game keeps
+  running if you close the app.
   The editor shows **Last launched** (the date, or `never`), and the Games grid
   leads with the newest launch — games this app has never launched sit at the
   bottom, and one you started outside the app stays `never`.
@@ -444,8 +448,8 @@ proxy if you set one).
   bigger than it will stream). A `.rar` lists its entries and opens a picture out of it; a video
   inside one answers *extract it to play it*, because a rar is read whole and cannot be seeked.
   `.7z` has no reader in this build and says that instead of an empty list.
-  **Extract zip…** stays the way to make a game launchable; this
-  section writes no file anywhere.
+  **Extract…** (a zip or a single-volume rar) is the way to make a game
+  launchable; this section writes no file anywhere.
 - **Query** (sidebar, both views): one box, one grammar. A bare word is one tag
   (`renpy`); `tag:"…"` is an exact name with its namespace; a quoted phrase
   searches titles and circles; `source:` is provenance (`source:dlsite`,

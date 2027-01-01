@@ -608,8 +608,10 @@ fn archive_says(e: &zip::result::ZipError) -> String {
 
 /// The entry name as the listing spells it, slashes unified to `/` so the viewer
 /// sees one path shape from either container and [`escapes`] inspects the same
-/// string for both.
-fn rar_name(raw: &std::path::Path) -> String {
+/// string for both. `pub(crate)` since #137: `extract.rs` screens the same names it
+/// would write, and a second spelling rule would be a second answer to "which paths
+/// are safe".
+pub(crate) fn rar_name(raw: &std::path::Path) -> String {
     raw.to_string_lossy().replace('\\', "/")
 }
 
@@ -648,7 +650,8 @@ fn rar_entry_problem(name: &str, idx: &Index, media: &str, outside: bool) -> Opt
 /// for zip: keep the archive's own string, add only the sentence around it. The
 /// `{e:?}` shape (`Code@When (message)`) is the one the probe printed, so the
 /// words here are the words that were measured, not a guess at the Display impl.
-fn rar_says(e: &unrar::error::UnrarError) -> String {
+/// `pub(crate)` since #137: extraction names the same failures with the same words.
+pub(crate) fn rar_says(e: &unrar::error::UnrarError) -> String {
     use unrar::error::Code;
     match e.code {
         Code::MissingPassword | Code::BadPassword => {
@@ -665,8 +668,9 @@ fn rar_says(e: &unrar::error::UnrarError) -> String {
 
 /// The same error at **listing** time: the usual shape is a `.part1.rar` lying on
 /// its own, and the honest sentence is "another volume is missing" rather than
-/// the generic open failure.
-fn rar_listing_says(e: &unrar::error::UnrarError) -> String {
+/// the generic open failure. `pub(crate)` since #137: extraction lists before it
+/// writes, so it meets this failure first and says it in these words.
+pub(crate) fn rar_listing_says(e: &unrar::error::UnrarError) -> String {
     use unrar::error::Code;
     match e.code {
         Code::EOpen => format!("another volume of this set is not beside it ({e:?})"),
@@ -862,7 +866,10 @@ pub(crate) mod tests {
         zw.finish().unwrap();
     }
 
-    fn crc32(data: &[u8]) -> u32 {
+    /// The CRC32 both hand-built fixtures need. `pub(crate)` since #137 so that
+    /// `extract.rs` can re-spell one entry of a fixture (and re-stamp its block CRC)
+    /// without growing a second copy of this rule somewhere it can rot alone.
+    pub(crate) fn crc32(data: &[u8]) -> u32 {
         let mut table = [0u32; 256];
         for (i, v) in table.iter_mut().enumerate() {
             let mut c = i as u32;
@@ -953,8 +960,10 @@ pub(crate) mod tests {
     }
 
     /// Every file under `dir`, as `name\tsize`, sorted — what a folder looks like,
-    /// so a write anywhere shows up as a difference.
-    fn census(dir: &Path) -> Vec<String> {
+    /// so a write anywhere shows up as a difference. `pub(crate)` since #137: the
+    /// extraction tests ask the same question of a folder they just unpacked, and one
+    /// census is the honest number of copies.
+    pub(crate) fn census(dir: &Path) -> Vec<String> {
         let mut out = Vec::new();
         let mut stack = vec![dir.to_path_buf()];
         while let Some(d) = stack.pop() {

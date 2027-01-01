@@ -1,0 +1,136 @@
+# Gate tiers, batching, and the falsification catalogue
+
+The whole working flow, in one place. `AGENTS.md` (global and repo) points here; the honesty
+rules stay in `docs/DEVELOPMENT.md` invariant 42; `tools/gate.ps1` and `tools/mutate.js`
+implement it. Approved by the operator 2026-12-31 after #125 and #60 were measured.
+
+Baseline this replaced, measured on those two cards: 3 whole-workspace runs and 3 whole-workspace
+clippy runs across two cards, 501 s of falsification runs on one card, 45-50 machine minutes per
+card — two thirds of it duplicate runs of a gate that had already answered. Numbers for the new
+flow are reported per push below, and an escaped regression is counted too, so the quality cost is
+a number and not a feeling.
+
+## 1. Three tiers: which gate runs when
+
+| tier | what runs | cost | when |
+| --- | --- | --- | --- |
+| 1 | `tools/gate.ps1 -Tier 1` — `cargo fmt --check`, `ctrl-scan`, `char-audit` (tracked tree; a second row for new untracked files), `command-readers`, `job-kind-check` + `--self-check`, `extension-check --self-check`, `query-suggest-check`, `slide-pace-check`, `audit::` | under a minute measured (`m137t1`: 11 rows, every exit `0`) | every change, by the worker |
+| 2 | `tools/gate.ps1 -Tier 2 [-Crates <a,b>]` — Tier 1 plus `cargo test -p <crate> --lib`, `cargo clippy -p <crate> --all-targets -- -D warnings`, and `svelte-check` + the bundle when a file under `apps\desktop\src` changed | ~100 s of row time measured (`m137rev`: 15 rows — 80 s desktop lib warm, 9 s clippy, 5 s svelte-check, 2 s build, the rest seconds) | every card, by the worker, and once here on the reviewed tree |
+| 3 | `tools/gate.ps1 -Tier 3 -Tag <tag>` — whole-workspace `run-test.ps1`, whole-workspace clippy, the web half, the Tier-1 set, `audit::`, `plan-refs`, and the SHA it measured | ~15 min estimated; 820 s measured for the workspace half, 460 s for the clippy half | **once per push**, not per card |
+| mutate | `tools/gate.ps1 -Tier mutate` — the standing cases in `tools/mutate.js`, three build groups | not yet measured | once per push |
+
+An estimated row says so. A number that has not been measured is not a budget.
+
+| rule | detail |
+| --- | --- |
+| a card in review names its Tier-3 SHA | the comment says "crate gates passed on these bytes; the whole-workspace verdict is `<sha>`", and that SHA must contain the card's commits. A verdict for a SHA that does not contain them proves nothing |
+| **prose is code-bearing, so a docs edit re-runs `audit::`** | `crates\goon-core\src\audit.rs::fixture_urls_in_the_repo_are_never_real` reads the tracked tree, `.md` files included, so a docs round is inside what that test measures. It costs 0.2 s warm and runs in every tier. What does **not** re-run for prose is the 820 s workspace suite and the 460 s clippy — that verdict holds and is re-quoted, not re-run. #137 measured both halves of this distinction, and its own record quotes it against the rule as first written |
+| the bundle is Tier 3, and Tier 2 when the UI changed | #125 and #60 each produced a byte-identical bundle for type-only TS deletions, so a per-card `npm run build` proved nothing new. A card that touches a `.svelte` file is a different case: #137's bundle moved |
+| one gate at a time | `gate.ps1` holds `%TEMP%\goon-gate.lock` and refuses a second run, because two cargo runs on one target directory serialize on cargo's own lock and both get slower. A lock left by a killed run is refused too, until `-Force` takes it over |
+| a row's words stay in its log | each summary row carries a name, an exit, what was wanted, seconds and the log holding the program's own text. No tool output is copied through PowerShell on the way to the summary: this console's codepage destroys non-ASCII, which is how six mangled cells once got into a `docs\TESTING.md` table. A quoted sentence comes out of a log read by node |
+| a warm run says it is warm | a clippy or suite that answers in seconds with few crates re-checked is reported as warm, never as a fresh verdict |
+
+## 2. Falsifications: filtered per card, catalogue per push
+
+| scope | how |
+| --- | --- |
+| per card | break the rule the **new** test owns, run the narrowest filter that runs that test, restore byte-exact with the SHA-256 printed before and after. A warm filtered run costs 1-13 s; the whole crate lib costs 80-160 s for the same proof |
+| per push | `node tools\mutate.js --verify` (anchors present and unique, writes nothing), then `tools\gate.ps1 -Tier mutate` |
+| one build per group, not per case | every case in a group lands at once, the suite runs once, and each case is attributed to the **named test** it expects. That is what keeps a 12-case catalogue to minutes instead of half an hour |
+| a baseline runs before the first break | it proves the named tests pass on the bytes as shipped, and stands in for the green run afterwards, because the restore is verified byte-for-byte against what was read |
+| a compile error is never a falsification | a break that stops the crate building answers "the compiler works". The group reports **not measured** and the tier cannot pass. This happened on #137's own round, which is why the rule is in the tool rather than in a note |
+| a stale anchor is never a pass | `--verify` prints `STALE` for a case whose code moved, and `--run` refuses to touch a group holding one. Reported as **not measured**, then re-anchored. A case that silently stopped breaking its rule is worse than no case |
+| a card's own harness is separate | a card may write its own break script (`tools\mutate.js` is the standing set). What it must not do is report a break that fired for the wrong reason |
+
+The catalogue holds **standing rules**, not card trivia. Twelve cases today, each naming one
+shipped test:
+
+| standing rule | case |
+| --- | --- |
+| a nested handle must not write the row its owner owns (#49) | `a-nested-handle-writes-the-owners-numbers-again` |
+| a wire row carries each fact once; a deleted field stays deleted (#60) | `the-job-row-gets-a-second-copy-of-a-fact-back`, `the-clip-row-gets-a-second-count-back`, `the-settings-row-gets-the-cookie-flag-back` |
+| the sentence that replaced a deleted number still names it (#60) | `the-clip-sentence-loses-its-number` |
+| an unknown job kind prints its own name, never a borrowed label (#60) | `an-unknown-job-kind-borrows-another-words` |
+| `items.last_launched` is NULL until a launch, never a fake zero (#125) | `the-launch-column-gets-a-default` |
+| launching a game is not editing it (#125) | `a-launch-moves-the-edit-clock` |
+| a rar never writes into a folder that is already there (#137) | `the-rar-path-writes-into-an-existing-folder` |
+| an over-ceiling rar entry is refused before it is read (#137) | `the-rar-entry-ceiling-stops-answering` |
+| a split rar is refused by its own file name, and a 7z by name (#137) | `the-rar-volume-name-guard-is-gone`, `the-7z-refusal-stops-naming-the-archive` |
+
+Two things it deliberately does not attempt: a test whose guard does not exist
+(`a_link_entry_in_a_rar_cannot_become_a_link` — tripping it would mean writing the bug), and a rule
+the vendored reader enforces before this code sees the name
+(`a_colon_in_a_rar_entry_name_never_reaches_the_disk_as_a_colon`, folded at `arcread.cpp`). #137
+records both as not measured rather than leaving them off the list.
+
+## 3. The record: a block per card, one docs item per push
+
+The worker writes a block and **no docs**. It is a transcript, not an artifact: it lives in
+`%TEMP%\goon-dev\card-<n>-block.md` and is quoted in the worker's report. This session writes the
+`docs/TESTING.md` item **once per push**, from those blocks plus its own re-runs.
+
+| rule | detail |
+| --- | --- |
+| a gate line without an exit is `not measured` | the block carries exits; nothing is inferred from them |
+| a docs sentence with no exit behind it is not written | including "the run took N seconds", "no compile errors", and every falsification row |
+| the card comment carries the gate table | `TESTING.md` points at the item, the comment and the verdict log rather than restating them |
+| a number is never transcribed by hand | it is taken from the log the gate wrote. Hand-copying a tool's output is how both mangled glyphs and wrong counts got into a record |
+
+```text
+card: 137
+head-before: <sha>        files: extract.rs, archive.rs, launcher.rs, lib.rs, api.ts, ItemEditor.svelte
+gates:
+  - name: cargo test -p goonflow-desktop --lib extract::
+    exit: 0    seconds: 5     result: "test result: ok. 24 passed; 0 failed; 0 ignored"
+  - name: node tools/job-kind-check.js
+    exit: 0    seconds: 1     result: "VERDICT: pass - 51 assertions OK"
+falsifications:
+  - break: a traversal entry writes outside the folder
+    file: extract.rs    hash-before: <sha256>    hash-after: <sha256>
+    exit: 101    fired: extract::tests::a_rar_zip_slip_aborts_the_extract_and_leaves_no_folder
+not-measured:
+  - a real RAR5 repack: none exists, and RAR5 cannot be synthesised here
+```
+
+## 4. Batching cards per worker (operator's discretion, 2026-12-31)
+
+| rule | detail |
+| --- | --- |
+| one worker, 2-3 cards | when the cards are small and their files are disjoint. It amortizes the cold build, the context setup, the docs round and one Tier-3 run. Cap at three. The reason is context, not speed: a worker that reads four unrelated modules gets a worse diff |
+| never in one batch | two cards touching the same hot surface; a refactor plus a feature; anything needing a live browser alongside anything that does not |
+| hot surfaces | `apps/desktop/src-tauri/src/lib.rs` (the command list), `crates/goon-core/src/db.rs` (the migration chain), `crates/goon-core/src/query.rs` (the sort list), `apps/desktop/src/lib/api.ts` (wire mirrors), `docs/TESTING.md` (item numbers — this session renumbers at merge) |
+| one worker at a time | no parallel agents, no worktrees: `AGENTS.md` says why. A second agent splits attention instead of adding it |
+
+## 5. Pipelining with background commands
+
+```
+worker builds (cargo)              ->  this session reads the diff, writes the comment,
+Tier 3 / mutate from the previous      posts to the board
+push, queued as one background job
+```
+
+| rule | detail |
+| --- | --- |
+| never two cargo runs at once | they serialize on cargo's lock and both slow down. The queue drains before the next worker starts |
+| long runs go to the background with **no** timeout | the workspace suite is ~820 s. A 600 s timeout has already killed a falsification round mid-break and left broken bytes to restore |
+| a killed run is not a result | its log is incomplete, so it is reported as not measured, never as a partial pass |
+| read the log, not the console | `tools\gate-<tag>.log`, `tools\gate-<tag>-<check>.log`, `tools\cargo-test-<tag>.log`, `tools\last-test-summary.txt` |
+
+## 6. What stays mandatory whatever the tier
+
+| always | because |
+| --- | --- |
+| three-state reporting, a skipped half is never green, no unmeasured cause named | `docs/DEVELOPMENT.md` invariant 42 |
+| every new test shown able to fail, with a byte-exact restore | a check that cannot fail is not a pass |
+| `char-audit` and `ctrl-scan` | a `›`-style glyph and a stray control byte each slipped past once, and neither check sees the other's damage |
+| the ~1 s node checks | they have caught real drift for a few seconds each |
+| a test deletes only the `%TEMP%\goon-*` folder it made; a probe stops only its own processes | `docs/DEVELOPMENT.md` invariant 43, `tools/probe-guard.js` |
+| no real local path in a committed file | `crates/goon-core/src/audit.rs::fixture_urls_in_the_repo_are_never_real` reads the tracked tree |
+| a card comment states how to try it and where the logs are | the operator verifies by hand; every card says what to press and what file holds the evidence |
+
+## 7. Per-push numbers (the flow is measured, not assumed)
+
+| push | cards | machine min/card | Tier-3 runs per push | falsification s/card | review min/card | escaped regressions |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-31 `c4e9972` | 2 (#125, #60) | 45-50 | 3 | 250 | ~20 | 0 known |
+| first under this flow | #137 | | | | | |
