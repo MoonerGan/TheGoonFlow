@@ -405,6 +405,13 @@ fn store_one(
     if let Err(e) = db::insert_item(conn, &item) {
         return Stored::Failed(format!("could not store item: {e}"));
     }
+    // #112: a bookmarked gallery or gallery page carries the same key a clipped one does —
+    // the two import paths must not be two answers to "which gallery is this a page of".
+    if let Some((key, page)) = ingest::eh_group(cls, &bm.url) {
+        if let Err(e) = db::set_item_group(conn, &id, Some(&key), page) {
+            return Stored::Failed(format!("could not store item: {e}"));
+        }
+    }
     let created = db::insert_source(
         conn,
         &id,
@@ -541,6 +548,71 @@ mod tests {
             goon_core::db::page_items(conn, goon_core::query::Scope::Media, &local_plan, 100, None)
                 .unwrap();
         assert_eq!(local_only.len(), 2);
+        drop(inner);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// #112: a bookmark export of gallery page links carries the same key a clip writes, so
+    /// the grid's grouped read shows **one** entry for the gallery instead of one tile per
+    /// link. The three links are three rows and three sources — nothing here merges items —
+    /// and what changes is only how many tiles the grid prints for them.
+    #[tokio::test]
+    async fn gallery_page_bookmarks_carry_the_gallery_they_came_from() {
+        let (state, tmp) = test_state("groups");
+        let body = [
+            "https://e-hentai.org/s/aaaaaaaaaa/9000009-1",
+            "https://e-hentai.org/s/bbbbbbbbbb/9000009-2",
+            "https://e-hentai.org/g/9000009/0123456789/",
+            "https://konachan.com/post/show/9002",
+        ]
+        .join("\n");
+        let bm_file = tmp.join("bm.html");
+        fs::write(&bm_file, netscape(&body)).unwrap();
+
+        let job = state.jobs.start("bookmarks").unwrap();
+        let report = import_bookmarks(&state, bm_file.display().to_string(), false, &job)
+            .await
+            .unwrap();
+        job.finish("done");
+        assert_eq!(
+            report.imported, 4,
+            "every link is its own row, by_site {:?}",
+            report.by_site
+        );
+
+        let inner = state.inner.lock().unwrap();
+        let conn = &inner.opened.as_ref().unwrap().conn;
+        let plan = goon_core::query::Plan::default();
+        let grouped = goon_core::db::page_rows_grouped(
+            conn,
+            goon_core::query::Scope::Media,
+            &plan,
+            100,
+            None,
+        )
+        .unwrap()
+        .0;
+        let counts: Vec<Option<i64>> = grouped.iter().map(|i| i.pages).collect();
+        assert_eq!(
+            grouped.len(),
+            2,
+            "one gallery entry and one post, counts {counts:?}"
+        );
+        assert!(
+            counts.contains(&Some(2)),
+            "the gallery entry wears its two numbered pages, not the gallery row: {counts:?}"
+        );
+        assert!(
+            counts.contains(&None),
+            "the konachan post names no gallery, so it is a row of its own"
+        );
+        // The switch's other position is the row set this import always produced.
+        let plain =
+            goon_core::db::page_rows(conn, goon_core::query::Scope::Media, &plan, 100, None)
+                .unwrap()
+                .0;
+        assert_eq!(plain.len(), 4);
         drop(inner);
 
         let _ = std::fs::remove_dir_all(&tmp);

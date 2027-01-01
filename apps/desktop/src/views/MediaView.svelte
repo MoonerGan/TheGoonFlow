@@ -102,6 +102,16 @@
   let shapes = $state<string[]>([]);
   let hasMore = $state(false);
   let libraryCount = $state(0);
+  /** #112: one tile per gallery instead of one per clipped page. Off is the row set this
+   *  grid showed before the switch existed, and it is the **default, not a ruling** (the
+   *  card asks where the switch lives and what it does; nobody has answered). It lives here,
+   *  in the media view, for the length of the session — the games grid has no gallery keys
+   *  to group, so a global switch would offer a control that does nothing there, and saving
+   *  it would be a setting the card did not ask for.
+   *
+   *  It moves what is on screen and nothing else: the count line stays `total`, which counts
+   *  rows, and *Select all* still fills every matched page (`searchItemIds`). */
+  let grouped = $state(false);
   // A dense tag page can outlive the keystroke that started it, so the response that
   // is applied has to be the one the *current* query asked for. Without this, a slow
   // `big_breasts` page lands on top of the empty grid the user typed after it.
@@ -170,6 +180,7 @@
         PAGE,
         append ? (nextCursor ?? undefined) : undefined,
         withCount,
+        grouped,
       );
       if (mine !== seq) return;
       items = append ? [...items, ...page.items] : page.items;
@@ -184,7 +195,15 @@
       // A full page usually means another one exists, but when the total is known the
       // count is the authority: offering *Load more* over a result the count says is
       // exhausted is a button that can only ever do nothing.
-      hasMore = page.items.length === PAGE && (page.total === null || items.length < page.total);
+      //
+      // #112: that authority holds only while the page and the count measure the same
+      // thing. Grouped, the page counts **entries** and the count counts **rows** — a
+      // gallery is one entry and as many rows as it has clipped pages — so a short
+      // grouped page is the whole result and the total may not be allowed to overrule
+      // it, which would leave *Load more* offering a page that can only come back empty.
+      hasMore =
+        page.items.length === PAGE &&
+        (grouped || page.total === null || items.length < page.total);
       await loadThumbs();
     } catch (e) {
       if (mine !== seq) return;
@@ -224,6 +243,18 @@
     // The same query, only page 1 again, so the total is already paid for and this
     // request does not buy a second one (`runQuery` keeps the number it already has).
     void runQuery(total === null);
+  }
+
+  /** The gallery switch (#112). Moving it re-reads page 1 and nothing else: the query did
+   *  not change, so the total it paid for is still its total, and a page-2 cursor read
+   *  under the other position is a position in a row set that no longer matches what is on
+   *  screen. The count line does not move either way — grouping changes the tiles, not what
+   *  the query matched (the card's default, pinned in the backend by
+   *  `a_group_is_one_tile_on_screen_but_never_one_row_in_the_total`). */
+  function setGrouped(next: boolean) {
+    if (next === grouped) return;
+    grouped = next;
+    backToStart();
   }
 
   async function loadThumbs() {
@@ -534,6 +565,17 @@
   <label class="inline-check" title="during bookmark import only: fetch art and tags for known posts, one request at a time">
     <input type="checkbox" bind:checked={enrichOnline} />
     enrich online
+  </label>
+  <label
+    class="inline-check"
+    title="one tile per gallery, wearing the number of its clipped pages; the count line and Select all still count every page"
+  >
+    <input
+      type="checkbox"
+      checked={grouped}
+      onchange={(e) => setGrouped(e.currentTarget.checked)}
+    />
+    group galleries
   </label>
   <span class="spacer"></span>
   {#if selectMode}

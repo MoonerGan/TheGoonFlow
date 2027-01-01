@@ -285,6 +285,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if v < 18 {
         migrate_v18(conn)?;
     }
+    if v < 19 {
+        migrate_v19(conn)?;
+    }
     Ok(())
 }
 
@@ -814,6 +817,87 @@ fn migrate_v18(conn: &Connection) -> rusqlite::Result<()> {
         COMMIT;",
     )?;
     Ok(())
+}
+
+/// #112 (the card's named default of 2026-12-31: group the clipped pages of one gallery,
+/// keyed on the gallery id the clip already parses): two nullable columns, `items.group_key`
+/// and `items.group_page`, and they are the whole of the schema half of the card.
+///
+/// | column | what it answers | when it is NULL |
+/// | --- | --- | --- |
+/// | `group_key` | which gallery this row is one page of, spelled `<site>:<gallery id>` | a direct media URL, a game page, a local import — there is nothing to group it with |
+/// | `group_page` | which page of that gallery the link the clip was given names | the gallery page itself (`/g/<gid>/<token>/`) names no page |
+///
+/// Why that shape and not another:
+///
+/// * **NULL means "not grouped".** Every row in every vault that exists is already
+///   correct under this step, because the new class is the one that needs a value; an
+///   `ALTER TABLE` without a default is what leaves it that way. A `DEFAULT ''` would put
+///   every ungrouped row in one gallery named nothing, which is a fact stated wrongly
+///   rather than a fact left unknown (invariant 27). It is the same shape #17 used for
+///   `launch_path`, #125 for `last_launched` and #75 for `media.path`.
+/// * **The page number rides beside the key, not inside it.** The card's words are "the
+///   gallery id the clip already parses, plus the page index from the URL", and a key
+///   that carried the page would make every row its own group — the opposite of one entry
+///   per gallery. The number is what says which page of the gallery this row is, which is
+///   how the grouped grid picks a cover ([`GROUP_PAGE_ORDER`]); the key is what says which
+///   gallery it belongs to.
+/// * **The site is in the key.** Nothing measured here says a number clipped from
+///   e-hentai and the same number clipped from exhentai are one gallery this app should
+///   merge, so the key does not assume they are.
+/// * **No index.** The grouped read is one pass over the match set with one window per
+///   group ([`grouped_page_statement`]), not a seek per row, so there is no per-row cost
+///   for an index to take away; and invariant 46 in `docs/DEVELOPMENT.md` keeps the
+///   100 k-item measurement as the thing that would settle it, which has not been run.
+///   Written down rather than guessed.
+/// * **No backfill.** Working out which gallery each existing source row named means
+///   reading every source row at unlock, which is the minutes-of-blocking D15 refuses.
+///   A vault that predates this step groups what is clipped from now on; a backfill is a
+///   separate card, not a hidden pass in a migration.
+///
+/// Idempotent like every step above: each `ALTER` is guarded on [`has_column`], so a run
+/// that died between a column and the version row comes back through here and costs
+/// nothing — SQLite refuses a repeated `ADD COLUMN`, so the guard is what makes a
+/// half-finished upgrade recoverable.
+fn migrate_v19(conn: &Connection) -> rusqlite::Result<()> {
+    let mut adds: Vec<String> = Vec::new();
+    for (col, decl) in [("group_key", "TEXT"), ("group_page", "INTEGER")] {
+        if !has_column(conn, "items", col) {
+            adds.push(format!("ALTER TABLE items ADD COLUMN {col} {decl};"));
+        }
+    }
+    if !adds.is_empty() {
+        conn.execute_batch(&format!("BEGIN;\n{}\nCOMMIT;", adds.join("\n")))?;
+    }
+    conn.execute_batch(
+        "BEGIN;
+        UPDATE meta SET value = '19' WHERE key = 'schema_version';
+        COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// #112: the row is one page of this gallery. Spelled `<site>:<gallery id>` — the site
+/// because two hosts are two sources this app treats separately, and the number because
+/// that is what the clip parsed out of the link (`eh_gid` in the ingest layer).
+///
+/// Written once, at clip time, from the URL the clip was given. It is **not** a derived
+/// fact kept by a trigger (invariant 47 is about a fact the grid sorts or filters by, and
+/// a group key is neither): re-deriving it would mean re-parsing every source URL, and the
+/// site's own URL shape is not this crate's knowledge. A row that never gets stamped is a
+/// row that is never grouped, which is the card's rule for a direct media URL, a game and
+/// a local import.
+pub fn set_item_group(
+    conn: &Connection,
+    item_id: &str,
+    key: Option<&str>,
+    page: Option<i64>,
+) -> rusqlite::Result<bool> {
+    conn.execute(
+        "UPDATE items SET group_key = ?2, group_page = ?3 WHERE id = ?1",
+        params![item_id, key, page],
+    )
+    .map(|n| n > 0)
 }
 
 /// #97, second half (the operator's ruling of 2026-12-23: **the indexes get built**): an
@@ -1902,6 +1986,13 @@ pub struct ItemSummary {
     pub version: Option<String>,
     pub has_thumb: bool,
     pub updated_at: String,
+    /// #112: how many rows of the current result this entry stands for — the pages of one
+    /// gallery. `None` is a row that is not in a gallery (or a read with grouping off), so
+    /// the tile prints nothing for it; `Some(1)` is a gallery with one clipped page, which
+    /// prints nothing either. It is a count of **rows**, so it never changes what the paired
+    /// total counts (`count_matches` answers rows either way — the card's default, pinned by
+    /// `a_group_is_one_tile_on_screen_but_never_one_row_in_the_total`).
+    pub pages: Option<i64>,
 }
 
 fn map_item_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
@@ -1914,6 +2005,9 @@ fn map_item_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<ItemSummary> {
         version: r.get(4)?,
         has_thumb: r.get(5)?,
         updated_at: r.get(6)?,
+        // Every reader of this mapper answers the seven columns it has always read; the
+        // grouped page (`page_rows_with`) fills the count from its own extra column.
+        pages: None,
     })
 }
 
@@ -2470,6 +2564,105 @@ pub fn page_statement(
     (sql, params)
 }
 
+/// The order the rows of one gallery stand in (#112): a row that names no page first, then
+/// the numbered pages in page order, then the id.
+///
+/// "Names no page" covers two shapes and both belong at the front. `/g/<gid>/<key>/` is the
+/// gallery itself — its stored cover is the site's own cover art and its Sources list names
+/// every page — so it is the entry a person means when they click a gallery. A slideshow
+/// link whose tail carries no number (`/s/<key>/<gid>`) is the same gallery saying less, and
+/// leading with it costs nothing: either way the group is one entry with one cover.
+///
+/// What the order is for is a gallery nobody clipped the page of: its numbered rows then
+/// lead in page order, so the entry is page 1 rather than whichever page happens to carry
+/// the newest stamp — which is what the grid's own order would otherwise pick, and is the
+/// difference between a gallery tile and a random page of it.
+///
+/// That is the opposite of the nulls-last rule the *sortable* keys follow (invariant 46),
+/// and it has to be: there NULL is "a fact nobody measured", here NULL is "this row is the
+/// gallery", which is a measured fact and the leading one. Nothing in the grid sorts by this
+/// order — the grid's order is [`view_order`], and `group_page` is not a sortable field — so
+/// breaking the rule here costs no cursor anything.
+///
+/// Spelled once, as a constant, for the same reason [`GRID_ORDER`] is: the window that
+/// picks the entry, the count that rides beside it and the test that pins the cover all
+/// read this one sentence rather than paraphrasing it three ways.
+pub const GROUP_PAGE_ORDER: &str = "items.group_page IS NULL DESC, items.group_page, items.id";
+
+/// The count that rides on a gallery entry (#112): how many of the group's rows name a
+/// **page** of that gallery. The gallery's own row is not a page of it, so it is not in
+/// the number, and a vault that holds the gallery page alone gets `0` — no count, because
+/// nothing about it is a measurement of how much of the gallery was clipped.
+const GROUP_PAGES: &str = "SUM(items.group_page IS NOT NULL) OVER (PARTITION BY items.group_key)";
+
+/// The grid page **with the gallery grouping applied** (#112), as a statement, in the same
+/// `(sql, params)` shape [`page_statement`] answers so the cursor, the order and the limit
+/// code is shared by both.
+///
+/// One entry per gallery, at the row that gallery's first clipped page is, plus every row
+/// that names no gallery at all. Both halves come out of one pass over **the match set**,
+/// which is what makes the three rules hold without a second reader to drift:
+///
+/// * the entry is the group's first page **among the rows the query matches**, so a
+///   gallery whose page 1 the query excludes still shows — at the first page it does
+///   match, and that row is what the tile's cover and its click are about;
+/// * the count on the tile is the same window's [`GROUP_PAGES`], so the number a gallery
+///   entry wears is how many of the *matching* rows name a page of it, while
+///   [`count_matches`] keeps answering **rows** either way;
+/// * the cursor is read outside the window, so the next page continues after the last
+///   entry on screen and cannot hand back a second entry for a gallery that already showed
+///   on page 1.
+///
+/// What it costs is the price of those three rules: the window runs over the whole match
+/// set rather than the page, so grouping is one pass over the result instead of an
+/// early-stopping index walk. The ungrouped path keeps the statement it always had —
+/// [`page_statement`] is that path, byte for byte, which is why turning the switch off is
+/// today's row set rather than a hope (`grouping_off_shows_the_rows_the_grid_showed_before_grouping`).
+///
+/// Public for the same reason as [`page_statement`]: a probe or a review that wants to read
+/// the SQL the grouped grid runs reads the shipping string, not a paraphrase of it.
+pub fn grouped_page_statement(
+    scope: Scope,
+    plan: &Plan,
+    after: Option<&PageCursor>,
+    limit: i64,
+) -> (String, Vec<Value>) {
+    let sort = view_order(scope, plan);
+    // The same seven columns, in the same order, so `map_item_summary` and the `_keyN`
+    // cursor reads below column 7 are shared with the ungrouped path. The page count is
+    // the only addition, and it goes after the key columns for the same reason.
+    let mut keys = String::new();
+    for (i, s) in sort.iter().enumerate() {
+        keys.push_str(&format!(", {} AS _key{i}", s.field.expr()));
+    }
+    // The derived table is aliased `items`, which is what lets the cursor clause, the
+    // `ORDER BY` and the thumbnail `EXISTS` keep their `items.`-qualified spellings: every
+    // one of those columns is in `items.*`.
+    let mut sql = format!(
+        "SELECT id, kind, title, status, version,
+                EXISTS (SELECT 1 FROM media m WHERE m.item_id = items.id AND m.kind = 'thumb'),
+                updated_at{keys},
+                CASE WHEN items.group_key IS NULL THEN NULL ELSE items._pages END
+         FROM (SELECT items.*,
+                      ROW_NUMBER() OVER (PARTITION BY items.group_key ORDER BY {GROUP_PAGE_ORDER}) AS _rn,
+                      {GROUP_PAGES} AS _pages
+               FROM items{where}) AS items
+         WHERE (items.group_key IS NULL OR items._rn = 1)",
+        where = planned_where(scope, plan)
+    );
+    let mut params = plan.params.clone();
+    if let Some(cursor) = after {
+        if let Some((clause, cursor_params)) = after_clause(&sort, cursor) {
+            sql.push_str(&clause);
+            params.extend(cursor_params);
+        }
+    }
+    sql.push_str(&Sort::order_clause(&sort));
+    sql.push_str(" LIMIT ?");
+    params.push(Value::Int(limit));
+    (sql, params)
+}
+
 /// The grid, filtered by a parsed query: one page and the paired total.
 ///
 /// `after` is the cursor of the last visible row ([`PageCursor`]); `None` is page
@@ -2507,6 +2700,37 @@ pub fn search_items(
     with_count: bool,
 ) -> rusqlite::Result<SearchPage> {
     let (items, next_cursor) = page_rows(conn, scope, plan, limit, after)?;
+    Ok(SearchPage {
+        items,
+        total: with_count
+            .then(|| count_matches(conn, scope, plan))
+            .transpose()?,
+        needs_facts: plan.needs_facts() && facts_missing(conn, &plan.unmeasured)?,
+        shapes: plan.shapes.iter().map(|note| note.to_string()).collect(),
+        next_cursor,
+    })
+}
+
+/// The grid page with the gallery grouping on (#112): one entry per gallery, and each
+/// entry carries the number of pages it stands for.
+///
+/// **The paired total is the same number either way.** `count_matches` counts rows, and a
+/// group is one entry on screen but not one row in the total — that is the card's default,
+/// not a ruling, and it is pinned by
+/// `a_group_is_one_tile_on_screen_but_never_one_row_in_the_total`. It is also the only
+/// reading that keeps the count line honest about the query: the number beside "matches" is
+/// what the box selected, and a gallery whose pages the box matched is exactly that many
+/// pages. The alternative (counting groups) would make "20 matches" change when a switch
+/// moved, which reads as though the switch changed what the query matched.
+pub fn search_items_grouped(
+    conn: &Connection,
+    scope: Scope,
+    plan: &Plan,
+    limit: i64,
+    after: Option<&PageCursor>,
+    with_count: bool,
+) -> rusqlite::Result<SearchPage> {
+    let (items, next_cursor) = page_rows_grouped(conn, scope, plan, limit, after)?;
     Ok(SearchPage {
         items,
         total: with_count
@@ -2558,6 +2782,54 @@ pub fn page_rows(
     let mut cursor: Option<PageCursor> = None;
     while let Some(row) = rows.next()? {
         let summary = map_item_summary(row)?;
+        let mut values = Vec::with_capacity(keys);
+        for i in 0..keys {
+            values.push(read_key(row, 7 + i)?);
+        }
+        cursor = Some(PageCursor {
+            sort: spec.clone(),
+            keys: values,
+            id: summary.id.clone(),
+        });
+        items.push(summary);
+    }
+    Ok((items, cursor))
+}
+
+/// The same page, with the gallery grouping applied (#112): one entry per gallery instead
+/// of one entry per clipped page, each entry carrying the number of pages it stands for.
+///
+/// It is a **separate function**, not a flag on [`page_rows`], for one reason that matters
+/// more than tidiness: the switch's off position then runs the statement this file has
+/// always answered, byte for byte. A flag invites the two paths to share a rebuilt
+/// statement, and "off means what it meant before" would become a claim about a builder
+/// rather than the identity of a function. The test that pins the switch off
+/// (`grouping_off_reads_the_rows_the_grid_read_before_grouping`) compares the two functions'
+/// id lists, which is only a real check while they are two functions.
+///
+/// The cursor, the order and the `_keyN` read are the ones above: the cursor for the next
+/// page comes from the **entry** the page ended on, so a gallery that showed on page 1 does
+/// not show again on page 2.
+pub fn page_rows_grouped(
+    conn: &Connection,
+    scope: Scope,
+    plan: &Plan,
+    limit: i64,
+    after: Option<&PageCursor>,
+) -> rusqlite::Result<(Vec<ItemSummary>, Option<PageCursor>)> {
+    let sort = view_order(scope, plan);
+    let spec = Sort::spec(&sort);
+    let keys = sort.len();
+    let (sql, params) = grouped_page_statement(scope, plan, after, limit);
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+    let mut items: Vec<ItemSummary> = Vec::new();
+    let mut cursor: Option<PageCursor> = None;
+    while let Some(row) = rows.next()? {
+        let mut summary = map_item_summary(row)?;
+        // The count is the last column, after the key columns, so the cursor read above
+        // keeps its `7 + i` indexing either way.
+        summary.pages = row.get(7 + keys)?;
         let mut values = Vec::with_capacity(keys);
         for i in 0..keys {
             values.push(read_key(row, 7 + i)?);
@@ -6016,6 +6288,403 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(ids, vec![want], "{day} answered {ids:?}");
         }
+    }
+
+    /// #112: one gallery that arrived as several clipped links, a second gallery that
+    /// arrived as two, one link that names no page, and a row that names no gallery at all.
+    ///
+    /// The stamps are what the grid's order reads (`updated_at DESC, items.id`), and they are
+    /// set so that "the newest row of each group" is **not** the answer grouping gives: page 3
+    /// carries the newest stamp, the gallery's own clip sits mid-list, and the second
+    /// gallery's page 1 is older than its page 2. A grouped read that picked a group by
+    /// newest stamp would fail every test in this block.
+    ///
+    /// Every row also carries the source row its clip left behind, on the site the link was
+    /// clipped from, so a test can filter by site and see what grouping does to a **filtered**
+    /// result — the half where "the entry is the group's first page" could quietly mean "the
+    /// first page, whether the query matched it or not".
+    type GroupRow = (
+        &'static str,
+        &'static str,
+        i64,
+        Option<&'static str>,
+        Option<i64>,
+        &'static str,
+    );
+
+    fn group_fixture() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let rows: [GroupRow; 8] = [
+            // id, title, stamp, group key, page, the site the link was clipped from
+            (
+                "p3",
+                "first gallery, page 3",
+                8,
+                Some("ehentai:7000001"),
+                Some(3),
+                "ehentai",
+            ),
+            (
+                "p2",
+                "first gallery, page 2",
+                7,
+                Some("ehentai:7000001"),
+                Some(2),
+                "ehentai",
+            ),
+            (
+                "p1",
+                "first gallery, page 1",
+                6,
+                Some("ehentai:7000001"),
+                Some(1),
+                "ehentai",
+            ),
+            (
+                "g_all",
+                "the first gallery",
+                5,
+                Some("ehentai:7000001"),
+                None,
+                "ehentai",
+            ),
+            ("solo", "a booru post", 4, None, None, "e621"),
+            (
+                "b2",
+                "second gallery, page 2",
+                3,
+                Some("ehentai:7000002"),
+                Some(2),
+                "exhentai",
+            ),
+            (
+                "b1",
+                "second gallery, page 1",
+                2,
+                Some("ehentai:7000002"),
+                Some(1),
+                "ehentai",
+            ),
+            (
+                "loose",
+                "a link naming no page",
+                1,
+                Some("exhentai:7000003"),
+                None,
+                "exhentai",
+            ),
+        ];
+        for (id, title, n, key, page, site) in rows {
+            let stamp = format!("{n}00.000000");
+            insert_item(
+                &conn,
+                &Item {
+                    id: id.to_string(),
+                    kind: ItemKind::Gallery,
+                    title: title.to_string(),
+                    original_title: None,
+                    circle: None,
+                    status: Status::Seen,
+                    dnf: false,
+                    rating: None,
+                    notes: String::new(),
+                    version: None,
+                    created_at: stamp.clone(),
+                    updated_at: stamp.clone(),
+                },
+            )
+            .unwrap();
+            set_item_group(&conn, id, key, page).unwrap();
+            insert_source(
+                &conn,
+                id,
+                site,
+                &format!("https://{site}.org/{id}"),
+                None,
+                Some(&stamp),
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    /// The card's first answer, read off one fixture: one entry per gallery, led by the
+    /// gallery's own clip when there is one and by page 1 when there is not, with the number
+    /// of clipped pages beside it.
+    #[test]
+    fn grouping_shows_one_entry_per_gallery_wearing_its_page_count() {
+        let conn = group_fixture();
+        let (items, _) =
+            page_rows_grouped(&conn, Scope::Media, &Plan::default(), 300, None).unwrap();
+        let seen: Vec<(&str, Option<i64>)> =
+            items.iter().map(|i| (i.id.as_str(), i.pages)).collect();
+        assert_eq!(
+            seen,
+            [
+                // The gallery's own clip leads its three numbered pages and wears their number.
+                ("g_all", Some(3)),
+                // A row that names no gallery stays a row of its own, with nothing to print.
+                ("solo", None),
+                // Nobody clipped this gallery itself, so page 1 leads — not page 2, which is
+                // the row the grid's own order would have put here.
+                ("b1", Some(2)),
+                // One clipped link naming no page: an entry, and no count, because nothing
+                // about it measures how much of the gallery this vault holds.
+                ("loose", Some(0)),
+            ],
+            "the grouped grid answered {seen:?}"
+        );
+    }
+
+    /// The switch's off position is not "a page built the same way as the on position": it is
+    /// the page this file answered before the switch existed. Pinned three ways — the rows,
+    /// the silence about pages, and the statement itself, which must not read the new columns
+    /// at all. That last one is what makes the claim about the code rather than about the
+    /// result: two paths built by one builder would need this test forever, one path that is
+    /// the old function needs it once.
+    #[test]
+    fn grouping_off_shows_the_rows_the_grid_showed_before_grouping() {
+        let conn = group_fixture();
+        let plan = Plan::default();
+        let (rows, _) = page_rows(&conn, Scope::Media, &plan, 300, None).unwrap();
+        assert_eq!(
+            rows.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["p3", "p2", "p1", "g_all", "solo", "b2", "b1", "loose"],
+            "off is every clipped row, in the order the grid has always used"
+        );
+        assert_eq!(
+            rows.iter().map(|i| i.pages).collect::<Vec<_>>(),
+            vec![None; 8],
+            "the ungrouped read says nothing about pages"
+        );
+        let (sql, _) = page_statement(Scope::Media, &plan, None, 300);
+        assert!(
+            !sql.contains("group_key") && !sql.contains("group_page"),
+            "the ungrouped statement reads the group columns: {sql}"
+        );
+    }
+
+    /// The card's second open question, pinned as the default this work chose rather than as a
+    /// ruling: a group is one entry **on screen** and never one row **in the total**, and
+    /// *Select all* still selects every page. Both halves read the shipping entry points,
+    /// because the numbers a person compares are `SearchPage.total` and the id list the bulk
+    /// actions run on — not a count this test invented.
+    #[test]
+    fn a_group_is_one_tile_on_screen_but_never_one_row_in_the_total() {
+        let conn = group_fixture();
+        let plan = Plan::default();
+        let grouped = search_items_grouped(&conn, Scope::Media, &plan, 300, None, true).unwrap();
+        let plain = search_items(&conn, Scope::Media, &plan, 300, None, true).unwrap();
+        assert_eq!(grouped.items.len(), 4, "four entries on screen");
+        assert_eq!(plain.items.len(), 8, "eight rows with the switch off");
+        assert_eq!(
+            grouped.total, plain.total,
+            "the count line does not move when the switch does"
+        );
+        assert_eq!(
+            grouped.total,
+            Some(8),
+            "the count line counts rows, not entries"
+        );
+        // The half that costs a person real work: *Select all* fills from `search_item_ids`,
+        // so an entry standing in front of two pages selects those two pages as well.
+        let ids = search_item_ids(&conn, Scope::Media, &plan).unwrap();
+        assert_eq!(ids.len(), 8, "select all answers every matched row");
+        for hidden in ["p3", "p2", "b2"] {
+            assert!(
+                ids.iter().any(|i| i == hidden),
+                "{hidden} stands behind an entry and is still selected"
+            );
+        }
+    }
+
+    /// Paging is where a grouped read goes wrong quietly: the cursor comes from the **entry**
+    /// the page ended on, and every row standing behind that entry has to be behind it rather
+    /// than waiting on page 2 under the same gallery's name.
+    #[test]
+    fn a_grouped_page_walk_never_shows_the_same_gallery_twice() {
+        let conn = group_fixture();
+        let plan = Plan::default();
+        let mut seen: Vec<String> = Vec::new();
+        let mut cursor: Option<PageCursor> = None;
+        for _ in 0..6 {
+            let (items, next) =
+                page_rows_grouped(&conn, Scope::Media, &plan, 2, cursor.as_ref()).unwrap();
+            if items.is_empty() {
+                break;
+            }
+            seen.extend(items.iter().map(|i| i.id.clone()));
+            cursor = next;
+        }
+        assert_eq!(
+            seen.join(","),
+            "g_all,solo,b1,loose",
+            "four entries, two at a time, each gallery once"
+        );
+    }
+
+    /// The rule the derived table exists for: the window runs over **the rows the query
+    /// matched**, so a gallery whose page 1 the query excludes still shows — at the first page
+    /// it does match, wearing the number of pages it matched, while a gallery with no matched
+    /// row does not show at all.
+    ///
+    /// `source:` is the filter here because a site term reaches the same SQL whatever shape
+    /// #13 chose for the plan, so this test measures grouping rather than the shape rule.
+    #[test]
+    fn a_query_that_excludes_a_gallerys_first_page_shows_the_first_page_it_matched() {
+        let conn = group_fixture();
+        let plan = query::parse("source:exhentai", Scope::Media)
+            .unwrap()
+            .plan();
+        let grouped = search_items_grouped(&conn, Scope::Media, &plan, 300, None, true).unwrap();
+        let seen: Vec<(&str, Option<i64>)> = grouped
+            .items
+            .iter()
+            .map(|i| (i.id.as_str(), i.pages))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                // Page 1 of this gallery is on e-hentai, so the query does not match it: page
+                // 2 is the entry, and it stands for one matched page, not two clipped ones.
+                ("b2", Some(1)),
+                ("loose", Some(0)),
+            ],
+            "a filtered grid: {seen:?}"
+        );
+        assert_eq!(grouped.total, Some(2), "the total counts the matched rows");
+        let plain = search_items(&conn, Scope::Media, &plan, 300, None, false).unwrap();
+        assert_eq!(plain.items.len(), 2, "the same two rows, ungrouped");
+    }
+
+    /// v19 over a vault that predates it, in the rewind form the v16, v17 and v18 tests use:
+    /// `DROP COLUMN` both new columns, put the version back, and re-open. What has to be true
+    /// is that the step **adds a class without moving anything**: every row a vault already
+    /// holds names no gallery and carries no default, because a `DEFAULT ''` would file every
+    /// clipped row ever stored into one gallery named nothing (invariant 27 — an unknown stays
+    /// unknown rather than becoming a lie).
+    #[test]
+    fn a_vault_that_predates_the_gallery_group_names_no_gallery() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        let stamp = "1798156800.000000".to_string();
+        insert_item(
+            &conn,
+            &Item {
+                id: "old".to_string(),
+                kind: ItemKind::Gallery,
+                title: "a clipped gallery".to_string(),
+                original_title: None,
+                circle: None,
+                status: Status::Seen,
+                dnf: false,
+                rating: None,
+                notes: String::new(),
+                version: None,
+                created_at: stamp.clone(),
+                updated_at: stamp,
+            },
+        )
+        .unwrap();
+        set_item_group(&conn, "old", Some("ehentai:9000009"), Some(4)).unwrap();
+
+        conn.execute("ALTER TABLE items DROP COLUMN group_key", [])
+            .unwrap();
+        conn.execute("ALTER TABLE items DROP COLUMN group_page", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '18' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            !has_column(&conn, "items", "group_key"),
+            "the rewind did not rewind, so this test would prove nothing"
+        );
+
+        init_schema(&conn).unwrap(); // the first open after this card ships
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        for col in ["group_key", "group_page"] {
+            assert!(has_column(&conn, "items", col), "items.{col} missing");
+            let dflt: Option<String> = conn
+                .query_row(
+                    "SELECT dflt_value FROM pragma_table_info('items') WHERE name = ?1",
+                    params![col],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                dflt, None,
+                "a default would name a gallery this row never named"
+            );
+        }
+        let (key, page): (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT group_key, group_page FROM items WHERE id = 'old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (key.as_deref(), page),
+            (None, None),
+            "a row that predates the step is an ungrouped row"
+        );
+
+        // And the grid reads that vault the way it read it before the step: one row, no count.
+        let (rows, _) =
+            page_rows_grouped(&conn, Scope::Media, &Plan::default(), 300, None).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|i| (i.id.as_str(), i.pages))
+                .collect::<Vec<_>>(),
+            [("old", None)],
+            "a pre-grouping vault groups nothing until something is clipped into it"
+        );
+
+        // The shape a crash actually leaves behind: one column added and the version row not
+        // written yet. SQLite refuses a repeated `ADD COLUMN`, so a re-open has to finish the
+        // job by adding only what is missing - and what the interrupted run already stamped
+        // has to still be there when it finishes.
+        set_item_group(&conn, "old", Some("ehentai:9000009"), Some(4)).unwrap();
+        conn.execute("ALTER TABLE items DROP COLUMN group_page", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '18' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        assert!(has_column(&conn, "items", "group_key"));
+        assert!(!has_column(&conn, "items", "group_page"));
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        assert!(
+            has_column(&conn, "items", "group_page"),
+            "the pass did not finish the upgrade"
+        );
+        let (kept_key, kept_page): (Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT group_key, group_page FROM items WHERE id = 'old'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (kept_key.as_deref(), kept_page),
+            (Some("ehentai:9000009"), None),
+            "finishing the upgrade moved a row the interrupted pass had already stamped"
+        );
+
+        // And a plain re-open, with nothing missing, costs nothing.
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM items WHERE id = 'old'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 1, "a re-run neither duplicated nor dropped the row");
     }
 
     /// The claim the operator made: bookmark 12 of 102 and bookmark 13 of 102 must sort apart.

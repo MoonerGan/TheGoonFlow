@@ -113,6 +113,11 @@ export type ItemSummary = {
   version: string | null;
   hasThumb: boolean;
   updatedAt: string;
+  /** #112: how many clipped pages this entry stands for when the gallery switch is on.
+   *  `null` is a row that names no gallery, or any row while the switch is off; `0` is a
+   *  gallery this vault holds no numbered page of. Either way the tile prints nothing. It
+   *  never changes the count line, which still counts rows. */
+  pages: number | null;
 };
 
 export type SourceRow = {
@@ -366,6 +371,7 @@ export const searchItems = (
   limit = 300,
   after?: PageCursor,
   withCount = true,
+  grouped = false,
 ) =>
   invoke<SearchPage>("search_items", {
     view,
@@ -373,6 +379,7 @@ export const searchItems = (
     limit,
     after: after ?? null,
     withCount,
+    grouped,
   });
 
 /** Every id the query matches, in grid order, no page limit: what "select all"

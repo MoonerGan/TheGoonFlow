@@ -1129,6 +1129,50 @@ pub fn eh_is_show(url: &str) -> bool {
     path.starts_with("/s/")
 }
 
+/// The page number a slideshow link names: `7` in `/s/<imgkey>/<gid>-7` (#112).
+///
+/// `None` covers both ways a link can name no page — a gallery link
+/// (`/g/<gid>/<key>/`), which names the gallery and not a page of it, and a slideshow
+/// link with no `-<n>` tail, which names a page this app cannot place. Both rows still
+/// carry the gallery key, so they are grouped; what they do not claim is a position in the
+/// gallery, which is the difference between "one entry, cover unknown" and a page-2 clip
+/// quietly becoming the gallery's cover.
+fn eh_page_index(url: &str) -> Option<i64> {
+    if !eh_is_show(url) {
+        return None;
+    }
+    let (_host, path) = host_of(url);
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    // `rsplit_once` rather than `split('-').last()`: a bare `/s/<key>/<gid>` has no dash,
+    // and reading the gid as a page number is exactly the wrong-page bug this guard is for.
+    let tail = path.rsplit('/').next()?.rsplit_once('-')?.1;
+    (!tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()))
+        .then(|| tail.parse::<i64>().ok())
+        .flatten()
+}
+
+/// Which gallery a clipped link belongs to, and which page of it the link names (#112).
+///
+/// `None` means "this row is never grouped", which is the card's rule for a direct media
+/// URL, a game page and a local import: there is no gallery in those links to group with.
+/// It is also the rule for every other site, and that is a **default, not a ruling** —
+/// `remote_id` on a booru is a post id, and a group key made from it would say two posts
+/// are two pages of one gallery, which is a fact stated wrongly. Only
+/// [`Mode::Ehentai`] carries a gallery id that means "the gallery this page is in", so
+/// only that mode is stamped.
+///
+/// The site is inside the key. Nothing measured here says `9000009` on e-hentai and
+/// `9000009` on exhentai are one gallery this app should merge (they are usually the same
+/// gallery on the site, but merging items across two hosts, one of which needs a cookie
+/// this vault may not have, is a separate claim), so the key does not assume it.
+pub fn eh_group(cls: &SiteRef, url: &str) -> Option<(String, Option<i64>)> {
+    if !matches!(cls.mode, Mode::Ehentai) {
+        return None;
+    }
+    let gid = cls.remote_id.as_deref()?;
+    Some((format!("{}:{}", cls.site, gid), eh_page_index(url)))
+}
+
 /// One page of the slideshow, as its own page describes it.
 ///
 /// Measured 2026-11-14 on `https://e-hentai.org/s/aaaaaaaaaa/9000009-1` with
@@ -2372,6 +2416,12 @@ pub async fn clip(state: &Core, url: String) -> Result<ClipReport, String> {
     db::insert_item(conn, &item).map_err(|e| e.to_string())?;
     db::insert_source(conn, &id, &s.site, &url, s.remote_id.as_deref(), Some(&now))
         .map_err(|e| e.to_string())?;
+    // #112: a link that names a gallery says so on its own row, so the grid can show one
+    // entry for the gallery instead of one entry per clipped page. Written here, once, at
+    // the one moment the URL is in hand; nothing re-derives it later.
+    if let Some((key, page)) = eh_group(&s, &url) {
+        db::set_item_group(conn, &id, Some(&key), page).map_err(|e| e.to_string())?;
+    }
     // #76 S7: a direct file link names its own file, and the stored bytes carry a
     // mime; a post page names nothing, which is why the fallback exists.
     note_extension_tag(conn, &id, Some(&url), meta.store_bytes.as_deref());
@@ -3714,6 +3764,68 @@ mod tests {
         // #46 as reported: the gallery key missing from the url is an error the
         // site states in words, and it must not read as a gallery with no art.
         assert!(eh_is_gate("<html><head><title>Key Missing</title></head><body>Key missing, or incorrect key provided.</body></html>"));
+    }
+
+    /// #112: which gallery a clipped link belongs to, and which page of it the link names.
+    ///
+    /// The two shapes are the ones the site hands out — `/s/<imgkey>/<gid>-<n>` is one page,
+    /// `/g/<gid>/<key>/` is the gallery — and everything else has to answer `None`, because a
+    /// key on a row that names no gallery is a fact stated wrongly rather than a fact left
+    /// unknown.
+    #[test]
+    fn a_clipped_link_says_which_gallery_it_is_a_page_of() {
+        let show = "https://e-hentai.org/s/cccccccccc/9000009-7";
+        assert_eq!(
+            eh_group(&classify(show).unwrap(), show),
+            Some(("ehentai:9000009".to_string(), Some(7))),
+            "a slideshow link is page 7 of gallery 9000009"
+        );
+        // The number comes off the path, not off the url. A live show link carries
+        // `?nl=<gid>-<token>-<n>` as well (#46, measured above), so a read that took the
+        // last number of the url would return the third number of that parameter.
+        assert_eq!(
+            eh_page_index("https://e-hentai.org/s/cccccccccc/9000009-7?nl=9000009-01234-3#top"),
+            Some(7),
+            "the page index is the one after the gid"
+        );
+        // The gallery page names the gallery and no page: it leads its group rather than
+        // taking a position inside it.
+        let gallery = "https://e-hentai.org/g/9000009/0123456789/";
+        assert_eq!(
+            eh_group(&classify(gallery).unwrap(), gallery),
+            Some(("ehentai:9000009".to_string(), None)),
+            "the gallery and its pages carry the same key"
+        );
+        // A slideshow link whose tail carries no number still belongs to the gallery. What
+        // it does not get is a page number — which is why this is `rsplit_once('-')` and not
+        // a split that would read the gid itself as page 9000009.
+        assert_eq!(
+            eh_page_index("https://e-hentai.org/s/cccccccccc/9000009"),
+            None,
+            "a gid is not a page number"
+        );
+        // exhentai is its own source. Nothing measured here says the same number on two
+        // hosts, one of which may need a cookie this vault does not hold, is one gallery
+        // this app should merge — so the site stays inside the key.
+        let ex = "https://exhentai.org/s/cccccccccc/9000009-7";
+        assert_eq!(
+            eh_group(&classify(ex).unwrap(), ex).unwrap().0,
+            "exhentai:9000009"
+        );
+        // Nothing else is a page of a gallery: a post page (whose `remote_id` is a post id,
+        // not a gallery id), a direct file, the site's own front page, its favourites view,
+        // and a local import.
+        for url in [
+            "https://e621.net/posts/9000009",
+            "https://konachan.com/post/show/2",
+            "https://prod.example.net/prod/2026/12/cover.jpg",
+            "https://e-hentai.org/toplist.php",
+            "https://e-hentai.org/fav/aaaaaaaaaa/9000009/",
+            "file:///D:/example/clip-one.png",
+        ] {
+            let got = classify(url).as_ref().and_then(|cls| eh_group(cls, url));
+            assert_eq!(got, None, "{url} names no gallery, so it gets no group key");
+        }
     }
 
     /// #46, the 2026 gallery page: title, tags, page count and the sprite boxes

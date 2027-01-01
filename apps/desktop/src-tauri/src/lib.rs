@@ -2133,6 +2133,17 @@ fn planned(conn: &rusqlite::Connection, query: &goon_core::query::Query) -> goon
 /// time on the number the user has not asked for yet. `false` answers with
 /// `total: null`, and a view must render that as no total at all, never as zero.
 /// The default is `true`, so the committed query keeps the count.
+///
+/// `grouped` is the grid toolbar's gallery switch (#112). `true` shows one entry per
+/// e-hentai gallery — the pages clipped from it stand behind that entry, and the entry
+/// carries their number; `false`, the default, runs the page this command ran before the
+/// switch existed. It is a **default, not a ruling** (the card asks where the switch lives
+/// and what it does, and nobody has answered), it is per view rather than global, and the
+/// games grid never shows it because a game row carries no gallery key.
+///
+/// The switch moves what is **on screen** and nothing else: `total` is still the row count
+/// and `search_item_ids` still answers every matched row, so the count line and *Select
+/// all* keep the same numbers with the switch in either position.
 #[tauri::command]
 fn search_items(
     state: tauri::State<'_, AppState>,
@@ -2141,11 +2152,23 @@ fn search_items(
     limit: Option<i64>,
     after: Option<goon_core::db::PageCursor>,
     with_count: Option<bool>,
+    grouped: Option<bool>,
 ) -> Result<goon_core::db::SearchPage, String> {
     let (scope, parsed) = parsed_query(&view, query)?;
     let inner = state.inner.lock().unwrap();
     let opened = inner.opened.as_ref().ok_or("vault is locked")?;
     let plan = planned(&opened.conn, &parsed);
+    if grouped.unwrap_or(false) {
+        return goon_core::db::search_items_grouped(
+            &opened.conn,
+            scope,
+            &plan,
+            limit.unwrap_or(300),
+            after.as_ref(),
+            with_count.unwrap_or(true),
+        )
+        .map_err(err);
+    }
     goon_core::db::search_items(
         &opened.conn,
         scope,
