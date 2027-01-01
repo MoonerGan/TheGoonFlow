@@ -7141,6 +7141,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               | `cargo test -p goon-core --lib` | `0` | 255 passed; 0 failed; 3 ignored |
               | `cargo test -p goon-core --lib audit::` with the new tool staged | `0` | 4 passed; 0 failed - the fixture audit reads the **tracked** tree, so this is the row that says the new file carries no real path or URL |
               | `node tools\char-audit.js` (bare) | `0` | `190 file(s) audited` / `CLEAN` (189 at `1e905c3` plus this file) |
+              | `gate.ps1 -Tier 3 -Tag w139t3` at `999eab5`, once for this push | `0` | 19 rows, every one answered: workspace **819 s** `569 passed / 0 failed / 16 ignored` (the 16 **skipped, not green**), workspace clippy **459 s** (`in 7m 39s`), svelte-check `0 0`, bundle `BoZHhe2Z 179.82`, `plan-refs exit=1 want=1` standing, `tier-3-measured-head=999eab53c4746acdc60e1795b27d75f1b5475fbb` |
               | `node tools\mutate.js --verify` / `--self-check` after the new tracked file | `0` / `0` | 17/17 anchorable, 0 stale; 16/16 guards OK |
 
               Four real bugs were found and fixed while the tool was being written, each now a guard
