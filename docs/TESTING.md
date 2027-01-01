@@ -29,9 +29,10 @@ node tools\slide-pace-check.js                                         # #123: t
 node tools\extension-check.js                                          # #70: the two clip extension trees must still be one program - byte-identical files, or a difference the tool names; the same context-menu ids, route names, fetch call sites and host grants on both sides, and every route and cookie host also present in companion.rs. Quote both counts ("50 parity case(s), 5 documented delta(s), 0 failure(s)"). --self-check doctores copies of both trees under %TEMP% and prints "8/8 guard cases OK"; same rule as probe-guard-check - a parity check that never fired is not a pass
 powershell -ExecutionPolicy Bypass -File tools\gate.ps1 -Tier 1 -Tag <t>   # the cheap tier, run on every change: fmt, ctrl-scan, char-audit (twice — once over the tracked tree, once over the files named with `-Audit`, which is how a new untracked file gets looked at), command-readers, job-kind-check and its self-check, extension-check self-check, query-suggest-check, slide-pace-check, and goon-core's `audit::`. One row per check: name, the exit the program returned, what was wanted, seconds, a number pulled out of that program's own log by an ASCII-only pattern, and the log holding the rest. Measured 2026-12-31 as `m137t1` and `flow2`: 11 rows, every exit `0`, under a minute. Exit `0` every row answered what was wanted / `1` a row did not / `2` another gate holds the lock / `4` a row could not be measured, so nothing is claimed about it
 powershell -ExecutionPolicy Bypass -File tools\gate.ps1 -Tier 2 -Tag <t>   # Tier 1 plus the crates this card touched (`cargo test -p <crate> --lib`, `cargo clippy -p <crate> --all-targets -- -D warnings`, with the crates-rechecked count printed so a warm run says it is warm) and, when a file under `apps\desktop\src` changed, svelte-check and the bundle. Measured as `m137rev`: 15 rows, all exit `0` — 265/0/13 desktop lib in 80 s, clippy in 9 s with 19 crates re-checked, svelte-check 0 errors 0 warnings, `index-BoZHhe2Z.js` 179.82 kB. `-Tier 3` is the whole workspace and runs **once per push**; `-Tier mutate` runs the standing falsifications. Which tier runs when, and why, is `docs\GATES.md`
-node tools\mutate.js --verify                                       # the standing falsification catalogue without touching a file: every case's anchor must be present and hit exactly once. Exit 0 every anchor hits / 1 a case is stale and must be re-anchored before `--run` can prove anything. Measured 2026-12-31: 12 cases, 12/12 anchorable, 0 stale
-node tools\mutate.js --self-check                                   # the catalogue's own guards, run for real and cheap: an anchor that is absent must be reported stale rather than passed, an anchor that hits twice must be reported ambiguous, a crate that stopped compiling must not be credited as a fired case, and a cargo "test failed" line must not be read as a compile error. Measured 2026-12-31: **6/6 guards OK**, exit `0`. It found one of its own fixtures broken on the first run — the absent-anchor fixture was sitting in the file it was testing — which is what the guard is for
+node tools\mutate.js --verify                                       # the standing falsification catalogue without touching a file: every case's anchor must be present and hit exactly once, **and the test each case names must exist in the tracked tree** (`git grep` for `fn <name>`). Exit 0 every case anchorable / 1 a case is stale and must be re-anchored before `--run` can prove anything. Measured 2026-12-31: 12 cases, 12/12 anchorable, 0 stale; the name half found a case pointing at `tests::…` when the test sits in `mod integration_tests`, which no build was needed to learn
+node tools\mutate.js --self-check                                   # the catalogue's own guards, run for real and cheap: an anchor that is absent must be reported stale rather than passed, an anchor that hits twice must be reported ambiguous, a case naming a test that is not in the tree must be stale, a crate that stopped compiling or a build script that died must not be credited as a fired case, a red baseline is never green, a named test that did not run in the baseline is named before any break, a test line the `sqlcipher_mlock` refusal was spliced into still counts as having run, and a failing test is still named when its cargo line lost the marker. Measured 2026-12-31: **6/6 guards OK**, then **16/16** after the round item 100 records, exit `0` both times. It found its own fixtures broken twice — the absent-anchor fixture was sitting in the file it was testing, and one guard's comment quoted the anchor it tested — which is what the guard is for
 node tools\mutate.js --list                                         # the 12 standing rules, the shipped test each one must trip, and the sentence each rule is. A case that no longer breaks its rule is worse than no case, which is why the list is printed rather than remembered
+node tools\mutate.js --run [--only a,b]                             # break, run, restore, for real: every case in a group lands at once, the suite runs once, and each case must answer with the **named test** failing. Run it through `gate.ps1 -Tier mutate`, which sources the dev env. A group is **not measured** — never a pass — when its log is missing or empty, when the build or a build script died, when the baseline is not green (exit `0`, no `test result:` failure, and every named test present in that run), or when a break stopped the crate building. Measured 2026-12-31 as `m137mut3`: **12 fired, 12 measured, 12 in this run** in 265 s, every file restored byte-exact. Exit `0` every case fired / `1` one did not, or a restore was not byte-exact / `2` a stale anchor / `4` a group could not be measured
 ```
 
 **`cargo fmt --all --check` answers `0` on this tree as of 2026-12-31** — measured at `c4e9972`
@@ -6827,5 +6828,108 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               `apps\desktop\src-tauri\src`, `api.ts` and `ItemEditor.svelte` under
               `apps\desktop\src`, and `docs\TESTING.md`, `docs\DEVELOPMENT.md`,
               `docs\USER-GUIDE.md`.
+
+100. **Can a gate say honestly when it did not run?** (the flow itself — `docs\GATES.md`,
+              `tools\gate.ps1`, `tools\mutate.js` — measured on this push; no product code changed)
+
+              Tier 1 per change, Tier 2 per card, Tier 3 **once per push**, `-Tier mutate` per push
+              for the standing falsifications. It replaced a baseline measured on #125 and #60:
+              45-50 machine minutes a card, three whole-workspace runs and three whole-workspace
+              clippy runs across two cards, 501 s of falsification runs on one card, two thirds of it
+              re-running a gate that had already answered.
+
+              | tier | measured | what the row carries |
+              | --- | --- | --- |
+              | 1 | `flow6`: 10 rows, every exit `0` — `fmt 1 s`, `char-audit data=189 CLEAN`, `command-readers data=95`, `core-audit data=4 0 0`. `-Audit <files>` adds an 11th row (`flow4`) | the program's exit, what was wanted, seconds, and a number pulled from that program's own log by an ASCII-only pattern |
+              | 2 | `flow5`: 13 rows, every exit `0` — `test-goon-core data=245 0 3` in 7 s, `clippy-goon-core data=3.15s` | the same, plus `crates-checked=` so a 3 s clippy run says out loud that it is warm |
+              | 3 | `flow7` at `0e9bb35`: exit `0`, **15 rows, every one answered** — workspace **838 s** `data=559 0 16`, workspace clippy **465 s** `data=7m 44s`, svelte-check `0 0`, bundle `index-BoZHhe2Z.js 179.82 kB`, `plan-refs exit=1 want=1 passed data=115 209`, `tier-3-measured-head=0e9bb35ff29c…` | the same, plus the SHA it measured: a card quoting a SHA that does not contain its commits proves nothing |
+              | mutate | `m137mut3` exit `0`: **12 fired, 12 measured, 12 in this run**, 265 s. Desktop baseline 114 s (cargo: 265 passed, 0 failed, 13 ignored), broken run exit `101` with 12 failing names read; core baseline 10 s (245/0/3), broken run 9 s with 4; the node case fired and restored byte-exact (`activity.svelte.ts 87D7C083…9191DE7B`) | one build per group, a green baseline before any break, and **not measured** for anything else |
+
+              The 16 ignored tests inside the workspace row are **not green** — they are skipped, and
+              a skipped half is never reported as a pass. `plan-refs` exit `1` is standing: 115
+              citations failed and 209 were not measured, all of it in `docs\plan\76-*.md`, and Tier 3
+              asks for `want=1` rather than pretending it is clean.
+
+              **Tier 3 answered exit `4` on its first full run, and it was right to.** Every test row
+              had passed, but two rows could not read their own numbers: `run-test.ps1` prints four
+              lines and puts the counts in `tools\last-test-summary.txt`, and cargo prints a long
+              clippy duration as `in 7m 44s`, not `in 465.12s`. Both rows printed `data=NONE-FOUND`
+              and the tier refused to claim a verdict. Both patterns were fixed and re-measured —
+              `flow5` above, and `flow7`'s `data-from=tools\last-test-summary.txt` and `data=7m 44s` —
+              and a number that still cannot be read pulls the tier to `4`, never to `0`.
+
+              **The harness was broken on purpose, eight times.** Each row is a measured exit.
+
+              | break | what had to happen | measured |
+              | --- | --- | --- |
+              | `char-audit.js` named a path that cannot be opened | the row must fail, so the tier answers `1` | `char-audit-named exit=2 want=0 failed`, tier exit `1` (`f4bogus`). **Before the fix** the same run read `exit=2 want=0 NOT-MEASURED` and the tier answered `4` (`f1bogus`): the tool's own honest `ENOENT` text matched the shell's "program missing" test, so a row that had genuinely failed was filed as unmeasured |
+              | `char-audit.js tools\does-not-exist.js` printed `1 file(s) audited / CLEAN` and exit `0` having read nothing | count what was opened, and say so | measured before and after: now `0 file(s) audited`, `NOT MEASURED - nothing was read`, one `UNREADABLE` line naming the path, exit `2`. A directory and a comma-joined argument did the same thing before |
+              | a check whose script is gone (`tools\ctrl-scan.js` moved aside) | it must not be green | `ctrl-scan exit=1 want=0 failed`, tier exit `1`; restored byte-exact, sha `dd962e97…16ebae` before and after (`f6gone`) |
+              | a gate lock left by a killed run | refused, not silently taken over | exit `2` naming the owner; `-Force` takes it over, runs (`f3force` exit `0`) and releases it |
+              | `mutate --run` outside the dev env | a suite that never built cannot falsify anything | **both cargo groups answered `NOT MEASURED`** with the cause read from the log (`error: failed to run custom build command`, `dav1d-sys` / `pkg-config`), exit `4`, and the one node case still fired and restored byte-exact |
+              | `cargo` taken off `PATH` before `mutate --run` | a program that cannot start must not leave a row to read | exit `4`: `desktop group NOT MEASURED — the baseline produced nothing to read: the log is empty`, the same for core, 11 cases not measured, 1 fired. A row with no bytes to read is a verdict, not a crash |
+              | a stale `mutate-desktop.log` left from an earlier round | a run that never happened must not be read as one | found by running it: `-Tier mutate` once answered in **0 s** with `ENOENT: … baseline-mutate-desktop.log`, because `cmd /c "prog > "C:\path" 2>&1"` dies on cmd's quote stripping and never creates the file the tool then read. The child writes its own log through an open descriptor now, the previous log is deleted before the run, and an empty one is what the row above measures |
+              | `mutate.js --self-check` | each of its own honesty guards must fire | **16/16 guards OK**, exit `0` (6 before this round). Its own fixtures broke twice over: the "absent anchor" string was sitting inside the file it was meant to be absent from, and one guard's **comment quoted the anchor it tested**, so that anchor hit twice in the same file — the exact trap the guard exists for. Fixture anchors are built at runtime now |
+
+              **Two false sentences the tool was printing, both found by running it for real.**
+
+              * `mutate --run` outside the dev env ran a baseline that died in `dav1d-sys` with exit
+                `101` and printed *"every named test passes before a break"* — its build-failure list
+                missed `error: failed to run custom build command`. A baseline is now called green
+                only if its own exit is `0`, cargo's `test result:` rows report no failure, and **each
+                named test appears in that run**. Both halves are guarded in `--self-check`, and the
+                live run above is what showed them working.
+              * A test's answer was being read off the line that names the test. The scratch vault's
+                `sqlcipher_mlock` refusal is written by the C library straight to the process's
+                stderr, so it lands **inside** cargo's own line: measured on a 319 MB desktop
+                baseline, 280 lines start with `test ` and only **234** end in `ok` / `FAILED` /
+                `ignored`, and one `ok` went out on a line of its own (that log, line 2538724). Three
+                catalogue cases were reported as "not passing before anything was broken" **in a run
+                whose own summary row said 265 passed, 0 failed**. A test's answer now comes from
+                cargo's rows: `test result:` totals decide green, a name starting a `test ` line
+                proves it ran, and a failure is named by `---- <name> stdout ----` and by the list
+                under cargo's last `failures:` header — checked against `tools\mutate-core.log`, where
+                that list is exactly the 4 names that failed. `-Tier mutate` then fired **12 of 12**,
+                the six desktop cases among them, in 265 s.
+              * Same round, same reading, one stale case: the cookie case named
+                `tests::the_cookie_box_gates_on_one_row_and_not_two` while the test sits in
+                `mod integration_tests` (`apps\desktop\src-tauri\src\lib.rs:3959`), so it could never
+                fire. The name is fixed and `--verify` now greps the tracked tree for `fn <name>`, so
+                a case naming a test that does not exist is stale before anything is built. The exact
+                module path is confirmed at run time by the baseline, because only cargo knows it.
+
+              **One falsification did not fire, and stays not measured.** Removing
+              `C:\Program Files\nodejs` from `PATH` before a Tier-1 run was meant to make the gate's
+              node rows print `NOT-MEASURED` and the tier answer `4` (`f5nonode`); every row still ran
+              and the tier answered `0`, so the PATH edit did not take effect and the gate's own "a
+              program cannot be started" path is still untested. The same experiment run against
+              `mutate --run` did fire (the row above), so the shape is proven in one place and not the
+              other. What is measured twice over is the exit-4 path: a row whose number could not be
+              read pulled the tier to `4` in `f1bogus` and in `m137ship`.
+
+              **A `.ps1` file's own bytes are a measurement, not a style choice.** Windows PowerShell
+              reads a script with no BOM as ANSI, so a literal em dash in the source arrives in the
+              output as mojibake: `tools\gate-f1bogus.log` carried `窶・where the source said `—`. Every
+              **output** string in `gate.ps1` is ASCII now. The scan that measured it found non-ASCII
+              in three other `tools\*.ps1`, all of it in **comments**, where it never reaches a record;
+              left as it is, and named.
+
+              **A log is local evidence; the doc is the record.** One Tier-2 row had written a 303 MB
+              log and `tools\` held 323 log files / 5.9 GB. A gate row's stream now goes through the
+              noise filter #117 shipped (measured on `gate-flow4-core-audit.log`: 246 951 B in,
+              69 890 B out, the row says `log-filtered`), the raw stream lives in one rolling
+              `%TEMP%` file that the next check replaces instead of one copy per check, and every
+              row's numbers are taken from the **raw** bytes before filtering — a `crates-checked=`
+              count read from a filtered log would be wrong. `test-log-prune.js --delete` removed 32 uncited
+              logs / 84.7 MiB (exit `0`). Its blind spot is named rather than fixed here: it globs
+              only `cargo-test-*.log`, so `gate-*.log`, `baseline-mutate-*.log` and the rest sit
+              outside its policy.
+
+              | not measured | why |
+              | --- | --- |
+              | the gate's "program cannot be started" row | `f5nonode` did not fire; see above |
+              | machine minutes per card under the new flow | this push held no product card, and #137's round was measured against the old flow. The next product push is where that number gets written |
+              | review minutes per card | not measured on either flow |
+              | a real app launch writing `last_launched`, a successful MCP `tools/call`, the pairing page re-photographed, a real RAR5 repack | unchanged from #125, #126, #121 and #137 — none of them became measurable in a harness round |
 
 ## 4. House rules that prevent whole classes of damage

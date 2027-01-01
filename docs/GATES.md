@@ -16,7 +16,7 @@ a number and not a feeling.
 | --- | --- | --- | --- |
 | 1 | `tools/gate.ps1 -Tier 1` — `cargo fmt --check`, `ctrl-scan`, `char-audit` (tracked tree; a second row for new untracked files), `command-readers`, `job-kind-check` + `--self-check`, `extension-check --self-check`, `query-suggest-check`, `slide-pace-check`, `audit::` | under a minute measured (`m137t1`: 11 rows, every exit `0`) | every change, by the worker |
 | 2 | `tools/gate.ps1 -Tier 2 [-Crates <a,b>]` — Tier 1 plus `cargo test -p <crate> --lib`, `cargo clippy -p <crate> --all-targets -- -D warnings`, and `svelte-check` + the bundle when a file under `apps\desktop\src` changed | ~100 s of row time measured (`m137rev`: 15 rows — 80 s desktop lib warm, 9 s clippy, 5 s svelte-check, 2 s build, the rest seconds) | every card, by the worker, and once here on the reviewed tree |
-| 3 | `tools/gate.ps1 -Tier 3 -Tag <tag>` — whole-workspace `run-test.ps1`, whole-workspace clippy, the web half, the Tier-1 set, `audit::`, `plan-refs`, and the SHA it measured | **826 s + 459 s measured** (`m137ship`: workspace suite, then workspace clippy; its other 13 rows together took under 20 s) | **once per push**, not per card |
+| 3 | `tools/gate.ps1 -Tier 3 -Tag <tag>` — whole-workspace `run-test.ps1`, whole-workspace clippy, the web half, the Tier-1 set, `audit::`, `plan-refs`, and the SHA it measured | **838 s + 465 s measured** (`flow7` at `0e9bb35`: workspace suite, then workspace clippy; the other 13 rows together took 17 s). Its first full run (`m137ship`) answered exit `4` instead of `0`, because two rows could not read their own numbers | **once per push**, not per card |
 | mutate | `tools/gate.ps1 -Tier mutate` — the standing cases in `tools/mutate.js`, three build groups | **265 s measured** (`m137mut3`: 12 cases, 12 fired. The four cargo rows — desktop baseline 114 s, desktop broken run 130 s, core 10 s, core broken run 9 s — add up to 263 s of the tier's 265 s) | once per push |
 
 An estimated row says so. A number that has not been measured is not a budget.
@@ -126,7 +126,7 @@ push, queued as one background job
 | --- | --- |
 | three-state reporting, a skipped half is never green, no unmeasured cause named | `docs/DEVELOPMENT.md` invariant 42 |
 | every new test shown able to fail, with a byte-exact restore | a check that cannot fail is not a pass |
-| `char-audit` and `ctrl-scan` | a guillemet got into a shipped file once, and a stray control byte got into a doc once; `char-audit` sees glyph classes and not bytes, `ctrl-scan` sees bytes and not glyph classes, so neither covers the other's damage. This very file carried a forbidden glyph on its first landing and the bare audit caught it |
+| `char-audit` and `ctrl-scan` | a guillemet got into a shipped file once, and a stray control byte got into a doc once; `char-audit` sees glyph classes and not bytes, `ctrl-scan` sees bytes and not glyph classes, so neither covers the other's damage. This very file carried a forbidden glyph on its first landing and the bare audit caught it. Measured gap, named: `ctrl-scan` reads **changed** files, so on a clean tree it audits nothing — `flow7` printed `data=0` — which means its byte half only earns its keep before the commit, and the tree-wide byte check is still an open item (#138) |
 | the ~1 s node checks | they have caught real drift for a few seconds each |
 | a test deletes only the `%TEMP%\goon-*` folder it made; a probe stops only its own processes | `docs/DEVELOPMENT.md` invariant 43, `tools/probe-guard.js` |
 | no real local path in a committed file | `crates/goon-core/src/audit.rs::fixture_urls_in_the_repo_are_never_real` reads the tracked tree |
@@ -137,4 +137,10 @@ push, queued as one background job
 | push | cards | machine min/card | Tier-3 runs per push | falsification s/card | review min/card | escaped regressions |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-31 `c4e9972` | 2 (#125, #60) | 45-50 | 3 | 250 | ~20 | 0 known |
-| first under this flow | #137 | | | | | |
+| 2027-01-01 `0e9bb35` — the harness round; #137's Tier-3 SHA lives here | 0 product cards | not measured | 1 (`flow7`: 838 s + 465 s + 17 s of cheap rows = **1 320 s**) | **265 s** for all 12 standing cases, once for the push instead of 501 s on one card | not measured | 0 known |
+| #137 | 1 | not measured end to end; its Tier-2 row time was ~100 s (`m137rev`) and its own 26 falsifications cost 501 s | 0 of its own — it rides `flow7` above | 501 s of per-card breaks, of which 4 are now standing cases | not measured | 0 known |
+
+Two harness bugs found by running the harness on this push — a tier that answered in 0 s by reading
+a log its own command had failed to create, and a tool that printed *"every named test passes before
+a break"* for a baseline that never built. Both are now rules in the tool with guards in
+`--self-check`, so they are reported rather than remembered.
