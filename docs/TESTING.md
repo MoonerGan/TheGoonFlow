@@ -7220,6 +7220,7 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               | `node tools\command-readers.js` | `0` | **98** commands (95 + the three Settings ones), `invoke()` naming a command that is not registered: 0, forgiven list unchanged |
               | `node tools\wire-readers.js` | `4` | 68 rows, **363 keys**; all six new `MediaStoreSettings` keys have a reader; findings unchanged at **65** - nothing was deleted to silence this |
               | `wire-readers --self-check`, `char-audit`, `doc-headings`, `mutate --verify` / `--self-check` | all `0` | 21/21 guards; `191 file(s) audited CLEAN`; `17 file(s) audited CLEAN`; 17/17 anchorable, 0 stale; 16/16 guards |
+| `gate.ps1 -Tier mutate -Tag w75102mut` at `c7321cf`, once for this push | `0` | verify `17 17 0`, self-check `16 16`, run **17 fired / 17 measured / 17 in this run** in 270 s - the standing catalogue still fires over the new media code |
 
               **Fifteen falsifications in shipping code, each with a green baseline on the same
               filter first** - and the baseline was not ceremony. The first batch **measured
