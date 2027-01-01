@@ -5706,6 +5706,35 @@ mod tests {
     }
 
     #[test]
+    fn a_glob_that_matches_no_tag_answers_nothing_and_invents_nothing() {
+        let conn = globbed_library();
+        // "Nothing is invented about a tag that does not exist" is the card's own guard
+        // rail. The ruling spent the reporting half (no expansion is shown), so the
+        // honest answer to a glob that names no tag is the empty set - the same answer a
+        // bare tag that does not exist gives, and the same shape the grid already shows.
+        assert_eq!(matched(&conn, "fixture_nosuch*"), Vec::<String>::new());
+        assert_eq!(matched(&conn, "*zzzz*"), Vec::<String>::new());
+        // The empty side matters most inside an OR: a branch that matches nothing must
+        // not swallow the branch that does, and a query where neither matches must not
+        // answer the whole library.
+        assert_eq!(
+            matched(&conn, "fixture_lactation ~ fixture_nosuch*"),
+            vec!["i_huge"],
+            "an OR with one empty side stopped answering the side that matched"
+        );
+        assert_eq!(
+            matched(&conn, "fixture_nosuch* ~ fixture_zzz"),
+            Vec::<String>::new()
+        );
+        let plan = media("fixture_nosuch*").plan();
+        assert!(
+            plan.sql.contains("t.fold LIKE ? ESCAPE"),
+            "a glob that matches nothing is not written some other way: {}",
+            plan.sql
+        );
+    }
+
+    #[test]
     fn a_glob_becomes_a_like_pattern_and_every_other_wildcard_stays_literal() {
         assert_eq!(glob_to_like("lac*tion"), "lac%tion");
         assert_eq!(glob_to_like("*a*b*"), "%a%b%");
