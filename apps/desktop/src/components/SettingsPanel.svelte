@@ -3,11 +3,13 @@
   // need it gone, and how the browser extension pairs. Explanations live in tooltips
   // (#87); the panel itself is labels and controls.
   import { onMount } from "svelte";
+  import { open } from "@tauri-apps/plugin-dialog";
   import {
     checkSiteCookie,
     clearSiteCookie,
     getBuildInfo,
     getChrome,
+    getMediaStoreSettings,
     getPanicInfo,
     getProxy,
     getScrubSettings,
@@ -18,6 +20,8 @@
     pairBrowser,
     scrubNow,
     setChrome,
+    setMediaStoreFolder,
+    setMediaStoreThreshold,
     setPanicHotkey,
     setProxy,
     setScrubOnLock,
@@ -28,6 +32,7 @@
     type ChromeInfo,
     type CompanionStatus,
     type CookieVerdict,
+    type MediaStoreSettings,
     type PanicInfo,
     type SiteCount,
     type SiteInfo,
@@ -63,6 +68,18 @@
   let scrubbing = $state(false);
   let chrome = $state<ChromeInfo | null>(null);
   let chromeDraft = $state("");
+  /** #75 + #102: where a big clip's bytes live. Read from the vault, because the rule is
+   *  the vault's, not this machine's, and the panel has to print what it has already done. */
+  let media = $state<MediaStoreSettings | null>(null);
+  let mediaMbDraft = $state("");
+
+  const mediaOut = $derived(
+    media
+      ? `${media.onDiskRows} file${media.onDiskRows === 1 ? "" : "s"} · ${(
+          media.onDiskBytes / (1024 * 1024)
+        ).toFixed(1)} MB outside the vault`
+      : "",
+  );
   /** #99: what this window is running. Read once - the answer is a property of the
    *  file, not of the session, and reading it means hashing the exe. */
   let build = $state<BuildInfo | null>(null);
@@ -97,6 +114,9 @@
     } catch {}
     // #108: how a clip plays lives in the vault, and the viewer reads the same record.
     await loadPlayback();
+    try {
+      media = await getMediaStoreSettings();
+    } catch {}
     try {
       chrome = await getChrome();
     } catch {}
@@ -275,13 +295,50 @@
     try {
       const r = await scrubNow();
       const line = `webview ${r.webviewCleared ? "cleared" : "not cleared"} · thumbcache ${r.thumbcacheRemoved} gone`;
-      toast(line, r.webviewCleared ? "info" : "warn", 0, [
-        `${r.thumbcacheLocked} thumbnails still held by Explorer`,
-      ]);
+      const notes = [`${r.thumbcacheLocked} thumbnails still held by Explorer`];
+      if (r.mediaFolderThumbs > 0) {
+        notes.push(`${r.mediaFolderThumbs} Explorer thumbnails gone from the media folder`);
+      }
+      toast(line, r.webviewCleared ? "info" : "warn", 0, notes);
     } catch (e) {
       bad(`scrub failed: ${e}`);
     } finally {
       scrubbing = false;
+    }
+  }
+
+  /** #102: the folder big clips may live in. The dialog is the one the vault's own folder
+   *  uses, and only this app's subfolder inside it is ever written. */
+  async function pickMediaFolder() {
+    const picked = await open({
+      directory: true,
+      title: "Folder to keep big clips in",
+      defaultPath: media?.folder || undefined,
+    });
+    if (typeof picked === "string") await saveMediaFolder(picked);
+  }
+
+  async function saveMediaFolder(folder: string | null) {
+    try {
+      media = await setMediaStoreFolder(folder);
+      info(folder ? `big clips go to ${media.subfolder} in there` : "every byte back in the vault");
+    } catch (e) {
+      bad(`could not use that folder: ${e}`);
+    }
+  }
+
+  async function saveMediaSize(draft: string) {
+    const mb = draft.trim() === "" ? media?.defaultThresholdMb : Number.parseInt(draft, 10);
+    if (mb === undefined || !Number.isInteger(mb) || mb < 1) {
+      warn(`the size is a whole number of MB, or blank for ${media?.defaultThresholdMb}`);
+      return;
+    }
+    try {
+      media = await setMediaStoreThreshold(mb);
+      mediaMbDraft = "";
+      info(`over ${media.thresholdMb} MB goes to the folder`);
+    } catch (e) {
+      bad(`could not set the size: ${e}`);
     }
   }
 
@@ -400,6 +457,42 @@
   Local files
 </div>
 {@render siteRows(localSites)}
+
+<div class="field-label" title="game clips and animated originals bigger than this can live as plain files in a folder you pick; everything else stays encrypted in the vault">
+  Media on disk
+</div>
+<div class="row">
+  <span
+    class="chip token-chip"
+    title="only the {media?.subfolder} folder inside it is written; your own files in there are never touched, and Nuke destroys what this app put in it"
+    >{media?.folder || "no folder — everything stays in the vault"}</span
+  >
+  <button onclick={pickMediaFolder}>Choose</button>
+  {#if media?.folder}
+    <button class="ghost" onclick={() => void saveMediaFolder(null)} title="new items go back into the vault; files already out there stop playing until a folder is picked again">
+      Clear
+    </button>
+  {/if}
+</div>
+<div class="row">
+  <input
+    type="text"
+    class="proxy-input"
+    inputmode="numeric"
+    placeholder={String(media?.defaultThresholdMb ?? 32)}
+    title="MB, whole numbers only; blank means the default; it decides what you store from now on, not what is already stored"
+    bind:value={mediaMbDraft}
+    onkeydown={(e) => e.key === "Enter" && void saveMediaSize(mediaMbDraft)}
+  />
+  <button onclick={() => void saveMediaSize(mediaMbDraft)} title="turns the rule on as soon as a folder is picked">Set</button>
+  {#if media && media.thresholdMb !== media.defaultThresholdMb}
+    {@const back = media.defaultThresholdMb}
+    <button class="ghost" onclick={() => void saveMediaSize(String(back))} title="the size this app ships with">
+      Default
+    </button>
+  {/if}
+  <span class="hint" title="what this vault keeps outside itself right now">{mediaOut}</span>
+</div>
 
 <div class="group-title" title="how a clip plays when you open one; kept with the vault, not this machine">
   Player

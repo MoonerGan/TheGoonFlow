@@ -155,6 +155,40 @@ pub fn nuke(dir: &Path) -> Result<(), VaultError> {
     if keyfile.is_file() {
         shred_file(&keyfile)?;
     }
+    shred_files_in(dir)
+}
+
+/// #75: the same erase, over the folder the vault keeps its **plain** files in.
+///
+/// A file-class media row holds decrypted bytes the key cannot reach — that is what
+/// makes the file playable by anything on the machine — so destroying the vault is not
+/// enough to destroy the vault's content. This is the same `shred_file`, the same
+/// overwrite-then-delete, over one more folder rather than a second implementation of
+/// the erase: the rule in `docs/DEVELOPMENT.md` is that nuke has one path, and two
+/// implementations of an erase are two things that can drift apart.
+///
+/// Every file under `dir`, at any depth, then the folders once they are empty. Callers
+/// hand it a folder this application owns outright (#75 keeps its own bytes under one
+/// subfolder name of its own inside the folder the user picked), which is what keeps a
+/// user's neighbouring files out of reach.
+pub fn shred_tree(dir: &Path) -> Result<(), VaultError> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    shred_files_in(dir)?;
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            shred_tree(&path)?;
+        }
+    }
+    let _ = fs::remove_dir(dir);
+    Ok(())
+}
+
+/// Every plain file directly inside `dir`, shredded — the loop `nuke` has always run,
+/// named so [`shred_tree`] can reach a second folder through the same code.
+fn shred_files_in(dir: &Path) -> Result<(), VaultError> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.is_file() {

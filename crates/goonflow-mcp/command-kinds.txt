@@ -100,6 +100,9 @@ get_scrub_settings        read
 set_scrub_on_lock         write
 get_playback_settings     read
 set_playback_settings     write
+get_media_store_settings  read
+set_media_store_folder    write
+set_media_store_threshold write
 list_jobs                 read
 cancel_job                write
 get_mcp_settings          read

@@ -282,6 +282,9 @@ pub fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     if v < 17 {
         migrate_v17(conn)?;
     }
+    if v < 18 {
+        migrate_v18(conn)?;
+    }
     Ok(())
 }
 
@@ -755,6 +758,64 @@ fn migrate_v17(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// #75 (the operator's ruling of 2026-12-31: bytes go in the vault, **and on disk** for
+/// games and animated content over a size the user sets, in a folder the user picks): one
+/// nullable column, `media.path`, and it is the whole of the schema half of the ruling.
+///
+/// A row answers its own storage class out of that column:
+///
+/// | `path` | the row is | `data` holds | its size fact comes from |
+/// | --- | --- | --- | --- |
+/// | NULL | a vault row — everything the app stored before this step, and everything that stays in the vault after it | the bytes | `length(data)`, as it always has |
+/// | `goon-media/<hash>.<ext>` | a file row | **nothing** — an empty BLOB | the `bytes` fact the store wrote at the same moment |
+///
+/// Why that shape and not another:
+///
+/// * **NULL means vault, not a sentinel string.** Every row in every vault that exists is
+///   already a vault row, so the new class is the one that needs a value; a vault row needs
+///   nothing, and an `ALTER TABLE ADD COLUMN` without a default gives exactly that. It is
+///   also the same trick #17 used for `launch_path` and #125 for `last_launched`: the
+///   absence of a value is the honest answer for a thing that never happened.
+/// * **A name, not a path.** The column holds a name inside this app's own subfolder of
+///   the folder the user picked, so the database still carries no location: moving the
+///   folder does not invalidate a vault, and a stolen database cannot name a drive or a
+///   user's name. It is also why [`crate::media::DiskStore::path_of`] refuses anything it
+///   did not write — text in a column is not a trustworthy description of a file.
+/// * **`data` stays `NOT NULL` and holds an empty BLOB.** SQLite cannot drop a `NOT NULL`
+///   with `ALTER TABLE`, and rebuilding `media` to change it would rewrite every byte in
+///   the vault during unlock — the opposite of what a size rule is for. An empty BLOB is
+///   four bytes of header and no content, which is exactly the claim being made: *the
+///   database holds no copy of these bytes*. `docs/TESTING.md` and the leak test read that
+///   as the rule it is: a file-class row, plus the whole database file, leaks nothing
+///   viewable.
+/// * **`bytes` becomes the size fact for a file row.** Every size read in this crate was
+///   `length(data)`; for an empty BLOB that would answer 0, which is a fact stated wrongly
+///   rather than a fact left unknown (invariant 27). The store writes `bytes` in the same
+///   statement that writes the row, and every read now goes through
+///   `IFNULL(bytes, length(data))`.
+/// * **No index on `path`.** It is read on the delete path only, and the 100 k-item
+///   measurement that would settle whether it wants one has not been run — invariant 46 in
+///   `docs/DEVELOPMENT.md` again, written down rather than guessed.
+///
+/// Idempotent the same way as every step above: the ALTER is guarded on
+/// [`has_column`], so a vault that half-applied this upgrade, or one that reached it from a
+/// fresh database where the column already exists, runs no DDL at all.
+fn migrate_v18(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_column(conn, "media", "path") {
+        conn.execute_batch(
+            "BEGIN;
+            ALTER TABLE media ADD COLUMN path TEXT;
+            COMMIT;",
+        )?;
+    }
+    conn.execute_batch(
+        "BEGIN;
+        UPDATE meta SET value = '18' WHERE key = 'schema_version';
+        COMMIT;",
+    )?;
+    Ok(())
+}
+
 /// #97, second half (the operator's ruling of 2026-12-23: **the indexes get built**): an
 /// index for every typed order over a stored fact key, so a fact order is an index scan
 /// that stops at the page size instead of a `USE TEMP B-TREE FOR ORDER BY` over the whole
@@ -958,9 +1019,17 @@ pub fn refine_stored_facts(conn: &Connection, limit: usize) -> rusqlite::Result<
     {
         // probed_at is the progress marker: a row whose container would not answer
         // is still a row that was read, and must not be read again.
+        //
+        // `path IS NULL` keeps the other storage class out of this job (#75): a file
+        // row's `data` is an empty BLOB on purpose, so reading its atoms "out of the
+        // encrypted engine" here would read nothing, answer nothing, and **stamp the
+        // row as read** — leaving `length>` answering at neither polarity for a video
+        // whose duration is perfectly knowable (invariant 27). A file row is measured
+        // by [`crate::media::video_facts_in_hand`] at the moment it is written, from
+        // bytes already in hand, and stamped then, so it never reaches this query.
         let mut stmt = conn.prepare(
             "SELECT id, kind, bytes FROM media
-             WHERE kind IN ('full','video') AND probed_at IS NULL
+             WHERE kind IN ('full','video') AND probed_at IS NULL AND path IS NULL
              ORDER BY id LIMIT ?1",
         )?;
         let mapped = stmt.query_map(params![limit as i64], |r| {
@@ -3205,6 +3274,12 @@ pub fn update_item(
 
 /// Delete item + cascading sources/tags/media (FK cascade is on).
 pub fn delete_item(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    // #75: the names first, while the rows still say them. The cascade takes a
+    // file-class row's `path` with the row, and after that nothing in the vault says
+    // the file in the user's folder ever existed. Asked here rather than at the call
+    // sites because this is the one path every delete goes through — a rule a caller
+    // has to remember is a rule that gets forgotten.
+    let paths = crate::media::paths_for_items(conn, &[id.to_string()]);
     conn.execute("DELETE FROM items WHERE id = ?1", params![id])?;
     // pair_dismissals has no FK (a row names *two* items, not one), so clean it
     // by hand: an entry that no longer exists must not leave a pair permanently
@@ -3213,6 +3288,9 @@ pub fn delete_item(conn: &Connection, id: &str) -> rusqlite::Result<()> {
         "DELETE FROM pair_dismissals WHERE a_id = ?1 OR b_id = ?1",
         params![id],
     )?;
+    for rel in paths {
+        crate::media::release_if_last(conn, &rel);
+    }
     Ok(())
 }
 
@@ -4311,14 +4389,24 @@ pub fn merge_items(conn: &Connection, keep_id: &str, drop_id: &str) -> rusqlite:
         params![keep_id, drop_id],
     )?;
     conn.execute("DELETE FROM item_tags WHERE item_id = ?1", params![drop_id])?;
+    // #75: asked for while the rows are still there. The copy below can drop a row
+    // (`INSERT OR IGNORE` on a hash the kept item already holds), and a file whose row
+    // was skipped is a file nothing names any more — after the DELETE, nothing in the
+    // vault says it existed.
+    let dropped_paths = crate::media::paths_for_items(conn, &[drop_id.to_string()]);
     // Media rows: keep hashes distinct (UNIQUE item/kind/hash). The v10 fact
     // columns travel with the row — a merge must not un-probe what was measured.
+    // `path` travels too, or a file row becomes a vault row holding an empty BLOB,
+    // which is a lost file wearing the row's own facts (#75).
     conn.execute(
-        "INSERT OR IGNORE INTO media (item_id, kind, hash, mime, width, height, data, bytes, duration_ms, animated, probed_at)
-         SELECT ?1, kind, hash, mime, width, height, data, bytes, duration_ms, animated, probed_at FROM media WHERE item_id = ?2",
+        "INSERT OR IGNORE INTO media (item_id, kind, hash, mime, width, height, data, bytes, duration_ms, animated, probed_at, path)
+         SELECT ?1, kind, hash, mime, width, height, data, bytes, duration_ms, animated, probed_at, path FROM media WHERE item_id = ?2",
         params![keep_id, drop_id],
     )?;
     conn.execute("DELETE FROM media WHERE item_id = ?1", params![drop_id])?;
+    for rel in dropped_paths {
+        crate::media::release_if_last(conn, &rel);
+    }
     conn.execute(
         "INSERT OR IGNORE INTO updates (item_id, site, old_version, new_version, seen_at)
          SELECT ?1, site, old_version, new_version, seen_at FROM updates WHERE item_id = ?2",
@@ -10362,6 +10450,131 @@ mod tests {
             params.first(),
             Some(&Value::Text("1760000100".into())),
             "the first bind is the update stamp, since the launch key has nothing to bind"
+        );
+    }
+
+    /// v18 (#75) over a vault that predates it, in the same rewind form the v16 and v17
+    /// tests use: `DROP COLUMN` the new column, put the version back, and re-open. What has
+    /// to be true is that the migration **adds a class without moving anything**.
+    ///
+    /// Every media row already in a vault is a vault row: `path` NULL, `data` holding its
+    /// bytes, and its size still coming from `length(data)` because the `bytes` fact was
+    /// only written from v10 onward and a vault restored from before it has rows where even
+    /// that is NULL. `dflt_value` is checked at the schema rather than by convention, for
+    /// the reason #125 checked it: a default would make every old row answer a name it never
+    /// had, and a row that names a file it does not have is a row the reader refuses
+    /// (invariant 27 — an unknown stays unknown, it does not become a lie).
+    #[test]
+    fn a_vault_that_predates_the_media_folder_keeps_every_byte_it_had() {
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO items (id, kind, title, created_at, updated_at)
+             VALUES ('old','post','t','0','0')",
+            [],
+        )
+        .unwrap();
+        // One row with the `bytes` fact and one without it, which is what a vault that came
+        // up through v10 and one restored from before it both look like.
+        let png = crate::media::fixtures::sample_png();
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, data, bytes)
+             VALUES ('old','thumb','h1','image/png',?1,NULL)",
+            params![png],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, data, bytes)
+             VALUES ('old','full','h2','image/png',?1,?2)",
+            params![png, png.len() as i64],
+        )
+        .unwrap();
+
+        conn.execute("ALTER TABLE media DROP COLUMN path", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE meta SET value = '17' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            !has_column(&conn, "media", "path"),
+            "the rewind did not rewind, so this test would prove nothing"
+        );
+
+        init_schema(&conn).unwrap(); // the first open after this card ships
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        assert!(has_column(&conn, "media", "path"));
+        let dflt: Option<String> = conn
+            .query_row(
+                "SELECT dflt_value FROM pragma_table_info('media') WHERE name = 'path'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            dflt, None,
+            "a default would name a file that was never written"
+        );
+
+        for (kind, want_bytes) in [("thumb", None), ("full", Some(png.len() as i64))] {
+            let (path, data_len, bytes): (Option<String>, i64, Option<i64>) = conn
+                .query_row(
+                    "SELECT path, length(data), bytes FROM media
+                     WHERE item_id = 'old' AND kind = ?1",
+                    params![kind],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(path, None, "a row that predates this step is a vault row");
+            assert_eq!(
+                data_len,
+                png.len() as i64,
+                "{kind} still holds its own bytes"
+            );
+            assert_eq!(
+                bytes, want_bytes,
+                "the fact that was there is the fact that stayed"
+            );
+        }
+        // The readers follow: the size comes out of `IFNULL(bytes, length(data))`, so the
+        // row with no `bytes` answers its own length and the row with one answers that, and
+        // neither reads 0 because the new column exists. Asked per row: `frames_for` drops
+        // a tile once a real original exists, so it is not a way to see both.
+        let ids: Vec<(i64, String)> = conn
+            .prepare("SELECT id, kind FROM media WHERE item_id = 'old' ORDER BY id")
+            .and_then(|mut s| {
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap();
+        assert_eq!(ids.len(), 2, "both rows survived the step");
+        for (id, kind) in ids {
+            assert_eq!(
+                crate::media::meta_by_id(&conn, id).map(|m| m.size),
+                Some(png.len() as i64),
+                "the {kind} row's size survives this step"
+            );
+            assert!(
+                crate::media::bytes_for_id(&conn, id)
+                    .map(|b| b.data == png)
+                    .unwrap_or(false),
+                "and the {kind} row's bytes still come back"
+            );
+        }
+
+        // A second open re-runs nothing, which is what makes a run that died between the
+        // column and the version row recoverable — SQLite refuses a repeated `ADD COLUMN`.
+        init_schema(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), crate::SCHEMA_VERSION);
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM media WHERE path IS NULL", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            2,
+            "both rows are still vault rows"
         );
     }
 }

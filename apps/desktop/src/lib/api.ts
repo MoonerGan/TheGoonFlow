@@ -760,6 +760,7 @@ export type ScrubReport = {
   webviewCleared: boolean;
   thumbcacheRemoved: number;
   thumbcacheLocked: number;
+  mediaFolderThumbs: number;
 };
 export type ScrubSettings = { scrubOnLock: boolean };
 export const scrubNow = () => invoke<ScrubReport>("scrub_now");
@@ -782,6 +783,24 @@ export const setPlaybackSettings = (s: PlaybackSettings) =>
     showControls: s.showControls,
     muted: s.muted,
   });
+
+// ---------- media on disk (#75 + #102) ----------
+/** Where a clip's bytes live: in the vault, or as plain files under `folder` when they are
+ *  game or animated content over `thresholdMb`. `folder` empty is the rule off. */
+export type MediaStoreSettings = {
+  folder: string;
+  subfolder: string;
+  thresholdMb: number;
+  defaultThresholdMb: number;
+  onDiskRows: number;
+  onDiskBytes: number;
+};
+export const getMediaStoreSettings = () =>
+  invoke<MediaStoreSettings>("get_media_store_settings");
+export const setMediaStoreFolder = (folder: string | null) =>
+  invoke<MediaStoreSettings>("set_media_store_folder", { folder });
+export const setMediaStoreThreshold = (mb: number) =>
+  invoke<MediaStoreSettings>("set_media_store_threshold", { mb });
 
 // ---------- deniability / decoy chrome (#27) ----------
 export type ChromeInfo = { decoy: string | null };

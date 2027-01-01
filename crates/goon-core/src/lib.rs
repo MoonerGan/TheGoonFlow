@@ -16,6 +16,8 @@ mod audit;
 
 /// Storage schema version, tracked in `meta.schema_version`.
 ///
+/// 18 (#75) added `media.path` — the name a file-class row's bytes are filed under inside
+/// the folder the user picked, NULL for a vault row, whose `data` still holds the bytes;
 /// 17 (#125) added `items.last_launched` — the whole second this app last spawned a game,
 /// NULL until it does — which is what the games grid now orders itself by;
 /// 16 (#109) added `items.fact_tags` — the kept tag count `sort:tags` orders by — with the
@@ -26,7 +28,7 @@ mod audit;
 /// sort keys as columns on `items`; 11 (#76 stage S7 / #78) adds the two probe-note columns
 /// and the "still waiting to be measured" partial indexes; 10 (#76 stage S1) is the
 /// tag-provenance and media-facts rebuild.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// True when a game's self-reported title identifies the *tool* rather than the
 /// game. Repack installers and RPG Maker / NW.js projects ship placeholder

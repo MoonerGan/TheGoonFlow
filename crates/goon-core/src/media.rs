@@ -4,7 +4,8 @@
 
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, Write};
+use std::path::{Path, PathBuf};
 
 pub const THUMB_MAX: u32 = 360;
 
@@ -567,6 +568,528 @@ pub fn mime_extension(mime: &str) -> Option<&'static str> {
     })
 }
 
+// ---------- #75: two storage classes, decided once, at store time ----------
+//
+// The ruling of 2026-12-31: *"bytes go in the vault, and on disk for games and animated
+// content over a size the user sets, in a folder the user picks, with a default stated in
+// Settings."* That is two families, one size rule, one user-chosen folder, and the vault
+// still the answer for everything else. How each family lands:
+//
+// | what the row is | class |
+// | --- | --- |
+// | a `video` row — the only bytes of a game the vault ever holds are its clips | file, over the threshold |
+// | a `full` row whose own container says it moves (`animated = true`) | file, over the threshold |
+// | a `full` row that is a still picture, at any size, on any item | vault, always |
+// | a generated `thumb` row | vault, always |
+//
+// `games` arrives as the `video` family because that is where a game's bytes actually
+// are: a game is never copied into `media` (it stays a folder on disk, launched in place,
+// #73), so the only media rows a game item gets are its clips and its cover art — and
+// cover art is a still picture, which the "a still never lands on disk" rule outranks.
+// A `None` from [`is_animated`] is an unknown, and an unknown stays where it has always
+// been (invariant 27): the vault, at any size.
+//
+// Why the decision lives **inside the store functions** rather than in a parameter every
+// caller passes: the vault has exactly one store path per family, and a rule a caller can
+// forget to pass is a rule that gets forgotten. Reading it here means the six call sites
+// that store an original and the one that stores a clip all get the same answer, and a
+// new call site cannot miss it. The settings live in `meta`, read by [`DiskStore::from_conn`].
+
+/// The one folder name this application owns inside the folder the user picked. The
+/// folder the user picks is *theirs* — it can hold anything — so every byte this app
+/// writes under it goes under this one name. That is what lets Nuke destroy this app's
+/// files without reaching the user's, and what lets a row record a name instead of an
+/// absolute path.
+pub const MEDIA_SUBFOLDER: &str = "goon-media";
+
+/// What "big" means until the user says otherwise. The ruling asks for the default to be
+/// **stated**, so it is a name here, printed in Settings, and not a number inferred from
+/// an empty box. 32 MiB is the size at which a BLOB starts to cost the vault real work:
+/// `bytes_range` is measured at 3 ms per 1 MiB window on a 64 MiB row, and an image body
+/// is capped at [`MAX_MEDIA_BYTES`], so every eligible row is inside the read path.
+pub const DEFAULT_SPILL_MB: i64 = 32;
+
+/// Which class a row's bytes live in (#75). The row records its own answer in `path`:
+/// `path IS NULL` is [`StorageClass::Vault`], a name is [`StorageClass::File`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageClass {
+    Vault,
+    File,
+}
+
+/// Is this content one of the two families the ruling put on disk? See the table above:
+/// a video container is animated content, an original counts only when its own container
+/// says it moves, and a `thumb` — which is always a re-encoded still — never does.
+pub fn animated_family(kind: &str, mime: &str, animated: Option<bool>) -> bool {
+    match kind {
+        "video" => true,
+        // A `full` row's mime is always an image mime (`detect_mime`), and a video mime
+        // here would mean a caller stored a container this module knows moves; either
+        // way it is not a still picture.
+        "full" => animated == Some(true) || mime.starts_with("video/"),
+        _ => false,
+    }
+}
+
+/// The class these bytes belong to, given the folder rule in force (`None` = the
+/// feature is off, which is the whole of "folder empty means everything stays in the
+/// vault"). Both halves of the ruling are here and nowhere else: family **and** size.
+pub fn storage_class(
+    store: Option<&DiskStore>,
+    kind: &str,
+    mime: &str,
+    animated: Option<bool>,
+    len: u64,
+) -> StorageClass {
+    match store {
+        // Over, not at: "over a size the user sets". A 0 threshold would make every
+        // non-empty row a file, which is why [`DiskStore::from_conn`] refuses 0.
+        Some(s) if len > s.threshold && animated_family(kind, mime, animated) => StorageClass::File,
+        _ => StorageClass::Vault,
+    }
+}
+
+/// The folder the user picked, plus the size rule that decides when a row goes to it.
+/// Cheap to build and read from `meta` on every store, so a Settings change takes effect
+/// on the next row written rather than needing a restart.
+#[derive(Debug, Clone)]
+pub struct DiskStore {
+    folder: PathBuf,
+    dir: PathBuf,
+    threshold: u64,
+}
+
+impl DiskStore {
+    /// The rule this vault holds right now, or `None` when the feature is off.
+    ///
+    /// An empty or absent `media.folder` is **off**, not "use somewhere else": the
+    /// ruling says the user picks the folder, so a folder nobody picked is a folder
+    /// nothing may be written to. The threshold falls back to [`DEFAULT_SPILL_MB`],
+    /// and a stored 0 or garbage is treated as the default rather than as "everything".
+    pub fn from_conn(conn: &Connection) -> Option<DiskStore> {
+        let folder = crate::db::get_meta(conn, "media.folder")?;
+        let folder = folder.trim().to_string();
+        if folder.is_empty() {
+            return None;
+        }
+        let mb = crate::db::get_meta(conn, "media.threshold_mb")
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(DEFAULT_SPILL_MB);
+        let folder = PathBuf::from(folder);
+        let dir = folder.join(MEDIA_SUBFOLDER);
+        Some(DiskStore {
+            threshold: (mb as u64).saturating_mul(1024 * 1024),
+            folder,
+            dir,
+        })
+    }
+
+    /// The folder the user picked, verbatim.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The only folder this application writes in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn threshold(&self) -> u64 {
+        self.threshold
+    }
+
+    /// The name these bytes are filed under: their own content hash, plus the extension
+    /// that mime spells its files with. Content-addressed for the same reason
+    /// `media_hash_idx` dedups a row by hash — two items holding the same bytes get one
+    /// file — and because a name that comes from the bytes cannot be chosen by a page,
+    /// cannot collide with anything else in the user's folder, and cannot be a path.
+    pub fn name_for(hash: &str, mime: &str) -> String {
+        match mime_extension(mime) {
+            Some(ext) => format!("{hash}.{ext}"),
+            None => hash.to_string(),
+        }
+    }
+
+    /// The path a row records: relative to the folder the user picked. A vault row's
+    /// bytes live inside the encrypted database and its row holds no path at all; a file
+    /// row's row holds a name, so **the database still carries no location** — moving the
+    /// folder does not invalidate the vault, and a stolen database cannot name a drive.
+    pub fn rel_for(hash: &str, mime: &str) -> String {
+        format!("{MEDIA_SUBFOLDER}/{}", Self::name_for(hash, mime))
+    }
+
+    /// A stored name joined back onto the folder this store was made from, or `None` when
+    /// the stored text is not a name this application could have written.
+    ///
+    /// `path` is a TEXT column, and text in a database is not a trustworthy description
+    /// of a file: a hand-edited vault, a restored folder from an older copy, or a row
+    /// written by a future version all get to name things. What this accepts is exactly
+    /// the shape [`DiskStore::rel_for`] writes — one slash, our folder name, then a hash
+    /// with an extension — so a row cannot name a parent folder, a drive, a UNC share,
+    /// or a `.part` file that never finished being written.
+    pub fn path_of(&self, rel: &str) -> Option<PathBuf> {
+        let rest = rel.strip_prefix(&format!("{MEDIA_SUBFOLDER}/"))?;
+        if !is_our_name(rest) {
+            return None;
+        }
+        Some(self.dir.join(rest))
+    }
+
+    /// Put these bytes in the folder and answer with the name to record, or the reason
+    /// they could not be filed.
+    ///
+    /// **The order inside this function is the whole of the "nothing decrypted is ever
+    /// written to that folder" rule**, so it is spelled out: the bytes go to a `.part`
+    /// name that no row can point at, they are written, flushed and synced, the length on
+    /// disk is checked against the length handed over, and only then does the name become
+    /// the final one. Every failure path deletes the `.part` it made and answers with the
+    /// reason. Nothing is written *first* and cleaned up *later* by somebody else, and
+    /// nothing that is not going to become a row is ever written at all — which is why
+    /// the check for "this item already holds these bytes" happens in the store function,
+    /// before this is reached.
+    pub fn write(&self, hash: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
+        let rel = Self::rel_for(hash, mime);
+        let path = self
+            .path_of(&rel)
+            .ok_or("the name these bytes would be filed under is not one this folder accepts")?;
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| format!("{} cannot be created: {e}", self.dir.display()))?;
+        let part = part_path(&path);
+        // A `.part` under this name belongs to this same content hash. If it is there, a
+        // run died in the middle of writing it; it is not a kept file, so it is cleared
+        // before anything is written into it, and it is never read by anything.
+        if part.exists() {
+            let _ = std::fs::remove_file(&part);
+        }
+        let written = (|| -> std::io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&part)?;
+            f.write_all(bytes)?;
+            f.flush()?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{} could not be written: {e}", part.display()));
+        }
+        let on_disk = std::fs::metadata(&part)
+            .map(|m| m.len())
+            .unwrap_or(u64::MAX);
+        if on_disk != bytes.len() as u64 {
+            // A short write is the half-finished store the rule is about: the file is
+            // deleted here rather than left for a later run to serve a truncated body.
+            let _ = std::fs::remove_file(&part);
+            return Err(format!(
+                "the file holds {on_disk} of {} bytes and was deleted",
+                bytes.len()
+            ));
+        }
+        if path.exists() {
+            // Same content hash, already filed: the file that is there is the one to
+            // keep (it is these same bytes), and the copy just written goes.
+            let _ = std::fs::remove_file(&part);
+        } else if let Err(e) = std::fs::rename(&part, &path) {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{} could not be named: {e}", path.display()));
+        }
+        Ok(rel)
+    }
+
+    /// Every name in this application's subfolder that no row holds any more, removed,
+    /// and the count of what went.
+    ///
+    /// This is the half of the store rule that a per-write cleanup cannot reach. The
+    /// write and the row are two different kinds of thing — a file on a filesystem and a
+    /// row in SQLite — so no ordering of them is atomic: a process killed between
+    /// [`DiskStore::write`] and the INSERT leaves a decrypted file in the user's folder
+    /// that nothing names, and the same is true of a row deleted by a version that
+    /// crashed on the way out. Anything sitting in this subfolder is this application's
+    /// copy of decrypted content, and if no row names it then no part of the vault can
+    /// show it, so it is not the user's file and it goes.
+    ///
+    /// Two things bound what it can touch:
+    ///
+    /// * only `goon-media` — the folder the user picked is theirs, and a file anywhere
+    ///   else in it is not this application's to delete, whatever its name says;
+    /// * only names [`is_our_name`] accepts, so a directory the user dropped in there, or
+    ///   a file from some other program, is left alone rather than swallowed.
+    ///
+    /// It runs at unlock and when the folder is set or changed — not on every store,
+    /// because a directory scan on the ingest hot path costs more than the crash window
+    /// it closes.
+    pub fn sweep_orphans(&self, conn: &Connection) -> usize {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            // No folder at all means nothing stored yet, which is the ordinary first run.
+            Err(_) => return 0,
+        };
+        let mut gone = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy().into_owned();
+            if !is_our_name(&name) && !name.ends_with(".part") {
+                continue;
+            }
+            let base = name.strip_suffix(".part").unwrap_or(&name);
+            if !is_our_name(base) {
+                continue;
+            }
+            let rel = format!("{MEDIA_SUBFOLDER}/{name}");
+            let named = conn
+                .query_row(
+                    "SELECT count(*) FROM media WHERE path = ?1",
+                    params![rel],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(1);
+            if named > 0 {
+                continue;
+            }
+            if std::fs::remove_file(entry.path()).is_ok() {
+                gone += 1;
+            }
+        }
+        gone
+    }
+
+    /// Read one stored name. `Err` carries why, in the row's own words — a missing file
+    /// is a named refusal, never an empty body that would be delivered as a zero-length
+    /// picture or a video that never starts.
+    fn read(&self, id: i64, rel: &str, want_len: i64) -> Result<Vec<u8>, ReadRefusal> {
+        let path = self.path_of(rel).ok_or(ReadRefusal::UnsafePath { id })?;
+        let got = std::fs::read(&path).map_err(|_| ReadRefusal::MissingFile {
+            id,
+            rel: rel.to_string(),
+        })?;
+        check_len(id, rel, want_len, got.len() as i64)?;
+        Ok(got)
+    }
+
+    /// One window of a stored name, read without pulling the whole file — the same shape
+    /// [`bytes_range`] keeps for a vault row, so a player seeking around a file costs the
+    /// window instead of the file.
+    fn read_window(
+        &self,
+        id: i64,
+        rel: &str,
+        want_len: i64,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, ReadRefusal> {
+        let path = self.path_of(rel).ok_or(ReadRefusal::UnsafePath { id })?;
+        let mut f = std::fs::File::open(&path).map_err(|_| ReadRefusal::MissingFile {
+            id,
+            rel: rel.to_string(),
+        })?;
+        let total = f.metadata().map(|m| m.len()).unwrap_or(0);
+        check_len(id, rel, want_len, total as i64)?;
+        if len == 0 || offset >= total {
+            return Ok(Vec::new());
+        }
+        let take = (len.min(total - offset)) as usize;
+        f.seek(std::io::SeekFrom::Start(offset))
+            .map_err(|_| ReadRefusal::MissingFile {
+                id,
+                rel: rel.to_string(),
+            })?;
+        let mut buf = vec![0u8; take];
+        f.read_exact(&mut buf)
+            .map_err(|_| ReadRefusal::MissingFile {
+                id,
+                rel: rel.to_string(),
+            })?;
+        Ok(buf)
+    }
+}
+
+/// A name a row is allowed to hold, and the only shape [`DiskStore::rel_for`] writes:
+/// sixty-four lower-case hex characters — a SHA-256 in the spelling this crate uses —
+/// then at most one dot and a short lower-case extension. No separator, no `..`, no
+/// drive letter, not a `.part`.
+///
+/// Stated as a shape rather than as a list of bad characters because the threat is a
+/// name the vault did not write: a hand-edited database, a folder restored from an older
+/// copy, or a row written by some future version. A name that is not these sixty-four
+/// characters cannot be a content hash, so opening it would be trusting text over asking
+/// what it is — and the same test is what keeps [`DiskStore::sweep_orphans`] from
+/// swallowing a file the user dropped into the folder themselves.
+fn is_our_name(rest: &str) -> bool {
+    let (hash, ext) = match rest.split_once('.') {
+        Some((h, e)) => (h, Some(e)),
+        None => (rest, None),
+    };
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && ext.is_none_or(|e| {
+            !e.is_empty()
+                && e.len() <= 8
+                && e.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// The name written while the bytes are still being written. Nothing reads one: a file
+/// the folder holds under this name is a store that did not finish.
+fn part_path(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_os_string();
+    p.push(".part");
+    PathBuf::from(p)
+}
+
+/// Why a media row cannot hand over its bytes (#75). Every case names itself: an empty
+/// body and "there are no bytes to give" are different answers, and a delivery layer that
+/// cannot tell them apart paints a 0-byte picture or hands the player a file that never
+/// starts.
+#[derive(Debug)]
+pub enum ReadRefusal {
+    /// No such row in this vault.
+    NoSuchRow,
+    /// A file-class row, and the name its row holds is not in the configured folder.
+    MissingFile { id: i64, rel: String },
+    /// A file-class row, and the file is not the size its row says it is — a truncated
+    /// write, or a folder restored from an older copy.
+    WrongSize {
+        id: i64,
+        rel: String,
+        expected: i64,
+        found: i64,
+    },
+    /// The stored name is not one this application could have written (see
+    /// [`DiskStore::path_of`]).
+    UnsafePath { id: i64 },
+    /// The row is a file-class row and no folder is configured, so there is nothing to
+    /// read it from. Reaching Settings and picking the folder back is the fix; an empty
+    /// answer here would be the vault lying about a file it still has.
+    NoFolder,
+}
+
+impl std::fmt::Display for ReadRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadRefusal::NoSuchRow => write!(f, "no media row with that id in this vault"),
+            ReadRefusal::MissingFile { id, rel } => write!(
+                f,
+                "media {id}: the file {rel} is not in the media folder this vault points at"
+            ),
+            ReadRefusal::WrongSize {
+                id,
+                rel,
+                expected,
+                found,
+            } => write!(
+                f,
+                "media {id}: {rel} holds {found} bytes, the row says {expected}"
+            ),
+            ReadRefusal::UnsafePath { id } => write!(
+                f,
+                "media {id}: the path its row holds is not a name this app writes, so it is not opened"
+            ),
+            ReadRefusal::NoFolder => write!(
+                f,
+                "this row's bytes are on disk and no media folder is set — pick one in Settings"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ReadRefusal {}
+
+fn check_len(id: i64, rel: &str, expected: i64, found: i64) -> Result<(), ReadRefusal> {
+    if expected >= 0 && expected != found {
+        return Err(ReadRefusal::WrongSize {
+            id,
+            rel: rel.to_string(),
+            expected,
+            found,
+        });
+    }
+    Ok(())
+}
+
+/// The class for these bytes, and the file when the class is the file one.
+///
+/// `None` means "keep the row in the vault", which is what the vault class is, and also
+/// what a folder that cannot be written to becomes: the bytes are never *lost* by a
+/// folder that failed, they stay where they have always been and the reason is printed.
+/// `Some(rel)` means the file exists under that name right now.
+fn spill_to(
+    conn: &Connection,
+    kind: &str,
+    mime: &str,
+    animated: Option<bool>,
+    bytes: &[u8],
+) -> Option<String> {
+    let store = DiskStore::from_conn(conn)?;
+    if storage_class(Some(&store), kind, mime, animated, bytes.len() as u64) != StorageClass::File {
+        return None;
+    }
+    let hash = sha256_hex(bytes);
+    match store.write(&hash, mime, bytes) {
+        Ok(rel) => Some(rel),
+        Err(reason) => {
+            eprintln!("media folder: {reason} — the row stays in the vault");
+            None
+        }
+    }
+}
+
+/// One media row, read as the class it says it is: a vault row's bytes come out of the
+/// database, a file row's come out of the folder, and the caller does not branch.
+fn row_of(conn: &Connection, row: &MediaRow) -> Result<Vec<u8>, ReadRefusal> {
+    match &row.path {
+        None => Ok(row.data.clone()),
+        Some(rel) => DiskStore::from_conn(conn)
+            .ok_or(ReadRefusal::NoFolder)
+            .and_then(|s| s.read(row.id, rel, row.bytes)),
+    }
+}
+
+/// A media row as stored, including which class it is. `bytes` is the row's own size
+/// fact, which is the size of a file row's file (`data` is empty for that class by
+/// design — see the v18 migration).
+struct MediaRow {
+    id: i64,
+    kind: String,
+    mime: String,
+    data: Vec<u8>,
+    path: Option<String>,
+    bytes: i64,
+}
+
+const ROW_COLS: &str = "id, kind, mime, data, path, IFNULL(bytes, length(data))";
+
+/// The same row without its BLOB: the window read needs the class and the size, and
+/// asking for `data` to get them would copy a whole video to learn where it starts.
+const ROW_COLS_LIGHT: &str = "id, kind, mime, path, IFNULL(bytes, length(data))";
+
+fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRow> {
+    Ok(MediaRow {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        mime: r.get(2)?,
+        data: r.get(3)?,
+        path: r.get(4)?,
+        bytes: r.get(5)?,
+    })
+}
+
+fn map_row_light(r: &rusqlite::Row<'_>) -> rusqlite::Result<MediaRow> {
+    Ok(MediaRow {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        mime: r.get(2)?,
+        data: Vec::new(),
+        path: r.get(3)?,
+        bytes: r.get(4)?,
+    })
+}
+
 /// Store the video bytes as the item's single `video` row (deduped by hash).
 /// The mime that gets **recorded** is the one the bytes show (#46/#50); the
 /// caller's mime — usually read off a file name or URL suffix — is only the
@@ -575,58 +1098,232 @@ pub fn mime_extension(mime: &str) -> Option<&'static str> {
 ///
 /// `bytes` is written because we are holding them; `duration_ms`/`width`/
 /// `height` are not guessed here — the facts probe (76-rulings B) fills them
-/// from the container, and NULL means "not probed, never matches".
+/// from the container, and NULL means "not probed, never matches". A **file-class**
+/// row is the one exception, and it is measured here instead: see
+/// [`video_facts_in_hand`].
 pub fn put_video(conn: &Connection, item_id: &str, mime: &str, bytes: &[u8]) -> bool {
     let sniffed = detect_video_mime(bytes).unwrap_or(mime);
-    conn.execute(
-        "INSERT OR IGNORE INTO media (item_id, kind, hash, mime, width, height, data, bytes)
-         VALUES (?1, 'video', ?2, ?3, NULL, NULL, ?4, ?5)",
+    let hash = sha256_hex(bytes);
+    // Asked **before** anything is written: an item that already holds these bytes must
+    // not get a second copy of them in the user's folder, which is the same fact
+    // `media_hash_idx` settles inside the vault.
+    if row_exists(conn, item_id, "video", &hash) {
+        return true;
+    }
+    let rel = spill_to(conn, "video", sniffed, None, bytes);
+    let file = rel.is_some();
+    let (duration_ms, width, height, note) = if file {
+        video_facts_in_hand(bytes)
+    } else {
+        (None, None, None, None)
+    };
+    let ins = conn.execute(
+        "INSERT OR IGNORE INTO media
+             (item_id, kind, hash, mime, width, height, data, bytes, duration_ms, probe_note,
+              probed_at, path)
+         VALUES (?1, 'video', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             item_id,
-            sha256_hex(bytes),
+            hash,
             sniffed,
-            bytes,
-            bytes.len() as i64
+            width,
+            height,
+            // The file class keeps an **empty** BLOB: the database must carry no copy of
+            // bytes that live in the folder, and `data` is NOT NULL (SQLite cannot drop
+            // a NOT NULL with ALTER TABLE), so empty is what a file row holds. v18.
+            if file { &[] as &[u8] } else { bytes },
+            bytes.len() as i64,
+            duration_ms,
+            note,
+            file.then_some(crate::db::now_epoch_text()),
+            rel.as_deref(),
         ],
+    );
+    match ins {
+        Ok(n) if n == 0 && file => {
+            // Nothing was inserted, so nothing names the file: it goes.
+            if let Some(rel) = rel {
+                release_if_last(conn, &rel);
+            }
+            true
+        }
+        Ok(_) => true,
+        Err(_) => {
+            if let Some(rel) = rel {
+                release_if_last(conn, &rel);
+            }
+            false
+        }
+    }
+}
+
+/// The facts a **file-class** video row has to carry from the moment it is written.
+///
+/// `refine_stored_facts` measures a stored video by reading its atoms out of the row's
+/// BLOB *inside* SQLCipher, in at most two slices. A file row's BLOB is empty by design,
+/// so that job would "measure" it as nothing, stamp it read, and leave `length>` answering
+/// at neither polarity forever — a fact that exists shown as one that does not (invariant
+/// 27). These bytes are already in hand, so the same two reads the job would make are made
+/// here from memory: a head slice and, when the container asks for one, one more.
+pub fn video_facts_in_hand(
+    bytes: &[u8],
+) -> (Option<i64>, Option<i64>, Option<i64>, Option<String>) {
+    let head_len = (bytes.len() as u64).min(crate::facts::HEAD_CAP) as usize;
+    let head = &bytes[..head_len];
+    let slice: &[u8];
+    let mut second: Option<(u64, &[u8])> = None;
+    if let Some(what) = crate::facts::plan_second(head, Some(bytes.len() as u64)) {
+        let (offset, from, to) = match what {
+            crate::facts::Second::At { offset, len } => {
+                let start = usize::try_from(offset).unwrap_or(bytes.len());
+                let take = usize::try_from(len).unwrap_or(0).min(bytes.len() - start);
+                (offset, start, start + take)
+            }
+            crate::facts::Second::Tail { len } => {
+                let take = usize::try_from(len).unwrap_or(0).min(bytes.len());
+                (crate::facts::END_OF_FILE, bytes.len() - take, bytes.len())
+            }
+        };
+        if to > from {
+            slice = &bytes[from..to];
+            second = Some((offset, slice));
+        }
+    }
+    let f = crate::facts::video_facts(head, second);
+    let note = f
+        .answered_any()
+        .then(|| "stored media file: ".to_string() + crate::facts::NOTES_NO_ATOMS);
+    (
+        f.duration_ms,
+        f.width.map(|w| w as i64),
+        f.height.map(|h| h as i64),
+        note,
     )
-    .is_ok()
+}
+
+/// True when this item already holds a row for exactly these bytes.
+fn row_exists(conn: &Connection, item_id: &str, kind: &str, hash: &str) -> bool {
+    conn.prepare("SELECT 1 FROM media WHERE item_id = ?1 AND kind = ?2 AND hash = ?3")
+        .and_then(|mut s| s.exists(params![item_id, kind, hash]))
+        .unwrap_or(false)
+}
+
+/// Delete a stored file when no row names it any more. Two items holding the same bytes
+/// share one file, exactly as the vault shares one row's content, so the file goes with
+/// the last row that named it and not before.
+///
+/// This is a **delete**, not the crypto-erase: the one path that overwrites bytes before
+/// removing them is `goon_vault::nuke`, and it reaches these files too (#75's nuke rule).
+/// Nothing here reimplements it.
+pub fn release_if_last(conn: &Connection, rel: &str) {
+    let named = conn
+        .query_row(
+            "SELECT count(*) FROM media WHERE path = ?1",
+            params![rel],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(1);
+    if named > 0 {
+        return;
+    }
+    if let Some(store) = DiskStore::from_conn(conn) {
+        if let Some(path) = store.path_of(rel) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// How much of this vault lives in the user's folder right now: rows and bytes. Settings
+/// prints it, because a rule about where bytes went is only worth having if the screen
+/// says what it did. Both counts read the row's own `bytes` fact, which is the file's
+/// size for this class, so no file is opened to answer the question.
+pub fn disk_usage(conn: &Connection) -> (i64, i64) {
+    conn.query_row(
+        "SELECT count(*), IFNULL(sum(bytes), 0) FROM media WHERE path IS NOT NULL",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap_or((0, 0))
+}
+
+/// Every file-class name an item holds, asked for **before** its rows are deleted: after
+/// a cascade nothing in the vault says the file existed, and a name nobody can read is a
+/// name nothing can remove (#75).
+pub fn paths_for_items(conn: &Connection, item_ids: &[String]) -> Vec<String> {
+    if item_ids.is_empty() {
+        return Vec::new();
+    }
+    let holes = item_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql =
+        format!("SELECT DISTINCT path FROM media WHERE path IS NOT NULL AND item_id IN ({holes})");
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    stmt.query_map(rusqlite::params_from_iter(item_ids), |r| {
+        r.get::<_, String>(0)
+    })
+    .map(|rows| rows.flatten().collect())
+    .unwrap_or_default()
 }
 
 /// (mime, byte size) of the stored video, if the item has one.
 pub fn has_video(conn: &Connection, item_id: &str) -> Option<(String, i64)> {
     conn.query_row(
-        "SELECT mime, length(data) FROM media WHERE item_id = ?1 AND kind = 'video' LIMIT 1",
+        "SELECT mime, IFNULL(bytes, length(data)) FROM media WHERE item_id = ?1 AND kind = 'video' LIMIT 1",
         params![item_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .ok()
 }
 
-pub fn get_video_bytes(conn: &Connection, item_id: &str) -> Option<Vec<u8>> {
-    conn.query_row(
-        "SELECT data FROM media WHERE item_id = ?1 AND kind = 'video' LIMIT 1",
-        params![item_id],
-        |r| r.get(0),
-    )
-    .ok()
+/// The item's stored video as one body.
+///
+/// #75 changed what a refusal means here. A vault row whose BLOB is missing answers as it
+/// always did; a **file-class** row whose file is not in the folder answers with the
+/// reason it cannot be served, and never with an empty body. Serving `Some(vec![])` for a
+/// file that is gone would be the vault claiming it has a video it does not have: the
+/// caller would paint a 0-byte clip and the row would look fine in every list.
+pub fn get_video_bytes(conn: &Connection, item_id: &str) -> Result<Vec<u8>, ReadRefusal> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {ROW_COLS} FROM media WHERE item_id = ?1 AND kind = 'video' LIMIT 1"),
+            params![item_id],
+            map_row,
+        )
+        .ok()
+        .ok_or(ReadRefusal::NoSuchRow)?;
+    row_of(conn, &row)
 }
 
 /// The best viewable copy an item holds (#21): full-res original first,
-/// then a vault-stored video, then the thumbnail fallback.
+/// then a vault-stored video, then the thumbnail fallback. A file-class row's bytes come
+/// from the folder, which is why this reads through [`row_of`] rather than selecting a
+/// BLOB.
 pub fn best_for(conn: &Connection, item_id: &str) -> Option<MediaBlob> {
     for kind in ["full", "video", "thumb"] {
-        if let Ok(row) = conn.query_row(
-            "SELECT kind, mime, data FROM media WHERE item_id = ?1 AND kind = ?2 LIMIT 1",
+        // `match`, not `?`: the item may hold none of this kind, which is the ordinary
+        // case and means "look at the next kind", not "this item has nothing".
+        let row = match conn.query_row(
+            &format!("SELECT {ROW_COLS} FROM media WHERE item_id = ?1 AND kind = ?2 LIMIT 1"),
             params![item_id, kind],
-            |r| {
-                Ok(MediaBlob {
-                    kind: r.get(0)?,
-                    mime: r.get(1)?,
-                    data: r.get(2)?,
-                })
-            },
+            map_row,
         ) {
-            return Some(row);
+            Ok(row) => row,
+            Err(_) => continue,
+        };
+        match row_of(conn, &row) {
+            Ok(data) => {
+                return Some(MediaBlob {
+                    kind: row.kind,
+                    mime: row.mime,
+                    data,
+                })
+            }
+            // A copy that cannot be read is not the best viewable copy: the strip keeps
+            // looking at the item's other frames, and `media_frame_bytes` is where the
+            // reason gets said out loud.
+            Err(_) => continue,
         }
     }
     None
@@ -639,10 +1336,22 @@ pub struct MediaBlob {
 }
 
 pub fn delete_video(conn: &Connection, item_id: &str) {
+    let rels = conn
+        .prepare(
+            "SELECT path FROM media WHERE item_id = ?1 AND kind = 'video' AND path IS NOT NULL",
+        )
+        .and_then(|mut s| {
+            s.query_map(params![item_id], |r| r.get::<_, String>(0))
+                .map(|rows| rows.flatten().collect::<Vec<String>>())
+        })
+        .unwrap_or_default();
     let _ = conn.execute(
         "DELETE FROM media WHERE item_id = ?1 AND kind = 'video'",
         params![item_id],
     );
+    for rel in rels {
+        release_if_last(conn, &rel);
+    }
 }
 
 /// Store original image bytes as a `full` media row (deduped by content hash).
@@ -663,25 +1372,51 @@ pub fn put_full_image(conn: &Connection, item_id: &str, bytes: &[u8]) -> bool {
     let (w, h) = image_dimensions(bytes)
         .map(|(w, h)| (w as i64, h as i64))
         .unwrap_or((0, 0));
-    let animated = is_animated(bytes).map(|a| a as i64);
-    conn.execute(
-        "INSERT OR IGNORE INTO media (item_id, kind, hash, mime, width, height, data, bytes, animated, probed_at)
-         VALUES (?1, 'full', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    let animated = is_animated(bytes);
+    let hash = sha256_hex(bytes);
+    // Same rule as a video row: an item that already holds these bytes gets no second
+    // file, so the folder is not touched before the row is needed.
+    if row_exists(conn, item_id, "full", &hash) {
+        return true;
+    }
+    let rel = spill_to(conn, "full", mime, animated, bytes);
+    let file = rel.is_some();
+    let ins = conn.execute(
+        "INSERT OR IGNORE INTO media
+             (item_id, kind, hash, mime, width, height, data, bytes, animated, probed_at, path)
+         VALUES (?1, 'full', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             item_id,
-            sha256_hex(bytes),
+            hash,
             mime,
             // 0 is not a size: an undecodable header leaves the fact unknown
             // rather than claiming a 0 px picture.
             (w > 0).then_some(w),
             (h > 0).then_some(h),
-            bytes,
+            // Empty for a file row: the database holds no second copy of bytes that live
+            // in the folder, and `data` is NOT NULL. v18.
+            if file { &[] as &[u8] } else { bytes },
             bytes.len() as i64,
-            animated,
-            crate::db::now_epoch_text()
+            animated.map(|a| a as i64),
+            crate::db::now_epoch_text(),
+            rel.as_deref(),
         ],
-    )
-    .is_ok()
+    );
+    match ins {
+        Ok(n) if n == 0 && file => {
+            if let Some(rel) = rel {
+                release_if_last(conn, &rel);
+            }
+            true
+        }
+        Ok(_) => true,
+        Err(_) => {
+            if let Some(rel) = rel {
+                release_if_last(conn, &rel);
+            }
+            false
+        }
+    }
 }
 
 /// (mime, bytes) of the item's thumbnail, if any.
@@ -729,8 +1464,9 @@ pub struct MediaMeta {
     pub id: i64,
     pub kind: String,
     pub mime: String,
-    /// bytes in the row, straight from `length(data)`: enough to size and label
-    /// the frame without touching it
+    /// bytes the row holds — `length(data)` for a vault row, the stored `bytes` fact for
+    /// a file row, whose `data` is empty by design. Either way it is enough to size and
+    /// label the frame without touching it.
     pub size: i64,
 }
 
@@ -746,9 +1482,11 @@ pub struct MediaMeta {
 /// `item_id` leads both the WHERE clause and media_hash_idx, so this walks one
 /// item's index range and `ORDER BY id` sorts a handful of rows.
 pub fn frames_for(conn: &Connection, item_id: &str) -> Vec<MediaMeta> {
-    let mut stmt = match conn
-        .prepare("SELECT id, kind, mime, length(data) FROM media WHERE item_id = ?1 ORDER BY id")
-    {
+    // IFNULL on the size: a file-class row's `data` is empty on purpose, so its size is
+    // the `bytes` fact the store wrote, not `length(data)` (#75).
+    let mut stmt = match conn.prepare(
+        "SELECT id, kind, mime, IFNULL(bytes, length(data)) FROM media WHERE item_id = ?1 ORDER BY id",
+    ) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
@@ -778,7 +1516,7 @@ pub fn frames_for(conn: &Connection, item_id: &str) -> Vec<MediaMeta> {
 /// for a 512 MB row is the worst possible way to print a warning.
 pub fn meta_by_id(conn: &Connection, id: i64) -> Option<MediaMeta> {
     conn.query_row(
-        "SELECT id, kind, mime, IFNULL(length(data), 0) FROM media WHERE id = ?1",
+        "SELECT id, kind, mime, IFNULL(IFNULL(bytes, length(data)), 0) FROM media WHERE id = ?1",
         params![id],
         |r| {
             Ok(MediaMeta {
@@ -795,19 +1533,33 @@ pub fn meta_by_id(conn: &Connection, id: i64) -> Option<MediaMeta> {
 /// One frame's bytes, by the id [`frames_for`] handed out (#62). No item_id
 /// argument on purpose: media.id is unique across the vault and the caller has
 /// already proven the item lives in this one.
+///
+/// `None` covers every case where there is nothing to give, including a file-class row
+/// whose file is gone. A caller that has to *say why* uses [`read_by_id`].
 pub fn bytes_for_id(conn: &Connection, id: i64) -> Option<MediaBlob> {
-    conn.query_row(
-        "SELECT kind, mime, data FROM media WHERE id = ?1",
-        params![id],
-        |r| {
-            Ok(MediaBlob {
-                kind: r.get(0)?,
-                mime: r.get(1)?,
-                data: r.get(2)?,
-            })
-        },
-    )
-    .ok()
+    read_by_id(conn, id).ok()
+}
+
+/// One frame's bytes, with the reason it cannot answer named (#75).
+///
+/// This is the read that knows about the two classes: a vault row's bytes come out of the
+/// database, a file row's come out of the folder the user picked, and a row that cannot be
+/// served says which of the four reasons it is. `bytes_for_id` is this function with the
+/// reason dropped, and it stays for the callers that only ever wanted the bytes.
+pub fn read_by_id(conn: &Connection, id: i64) -> Result<MediaBlob, ReadRefusal> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {ROW_COLS} FROM media WHERE id = ?1"),
+            params![id],
+            map_row,
+        )
+        .ok()
+        .ok_or(ReadRefusal::NoSuchRow)?;
+    row_of(conn, &row).map(|data| MediaBlob {
+        kind: row.kind,
+        mime: row.mime,
+        data,
+    })
 }
 
 /// A window of one media row's bytes, read without pulling the whole row (#79).
@@ -861,35 +1613,60 @@ pub const RANGE_ADDRESS_LIMIT: u64 = i32::MAX as u64;
 /// reads (`a_windows_read_costs_the_window_only_if_the_api_reaches_the_offset_directly`).
 /// A player seeking around a file does exactly this, so the SQL route would make each
 /// seek re-walk the file - which is the opposite of what range delivery is for.
+///
+/// A **file-class** row (#75) is answered the same way from the other half of the
+/// storage ruling: a positioned read of the file, one window per request. The class is
+/// the row's own, so a player cannot tell the two apart, and a file that is not there is
+/// a refusal — see [`window_by_id`] for the version that says which reason.
 pub fn bytes_range(conn: &Connection, id: i64, offset: u64, len: u64) -> Option<MediaRange> {
-    use std::io::{Read, Seek};
+    window_by_id(conn, id, offset, len).ok()
+}
+
+/// One window of one row, with the reason it cannot answer named (#75).
+pub fn window_by_id(
+    conn: &Connection,
+    id: i64,
+    offset: u64,
+    len: u64,
+) -> Result<MediaRange, ReadRefusal> {
     let want = len.min(RANGE_CHUNK);
     // The mime and the size come from SQL, which touches the row header and not the
     // BLOB: `length(data)` is stored with the row, so asking it is not a read of the
     // file. Keeping that separate also means a window past the end still answers with
-    // the row's real size, which is what a `Content-Range` needs.
-    let (mime, total): (String, i64) = conn
+    // the row's real size, which is what a `Content-Range` needs. A file row's size is
+    // its `bytes` fact, since its BLOB is empty by design.
+    let row = conn
         .query_row(
-            "SELECT mime, IFNULL(length(data), 0) FROM media WHERE id = ?1",
+            &format!("SELECT {ROW_COLS_LIGHT} FROM media WHERE id = ?1"),
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            map_row_light,
         )
-        .ok()?;
-    let total = u64::try_from(total).unwrap_or(0);
-    let bytes = if want == 0 || offset >= total {
-        Vec::new()
-    } else {
-        let take = want.min(total - offset) as usize;
-        let mut blob = conn
-            .blob_open(rusqlite::MAIN_DB, "media", "data", id, true)
-            .ok()?;
-        blob.seek(std::io::SeekFrom::Start(offset)).ok()?;
-        let mut buf = vec![0u8; take];
-        blob.read_exact(&mut buf).ok()?;
-        buf
+        .ok()
+        .ok_or(ReadRefusal::NoSuchRow)?;
+    let total = u64::try_from(row.bytes).unwrap_or(0);
+    let bytes = match &row.path {
+        Some(rel) => {
+            let store = DiskStore::from_conn(conn).ok_or(ReadRefusal::NoFolder)?;
+            store.read_window(id, rel, row.bytes, offset, want)?
+        }
+        None if want == 0 || offset >= total => Vec::new(),
+        None => {
+            // `data` is never selected above: asking for it here would copy the whole
+            // row to answer one window, which is the thing this function exists to avoid.
+            let take = (want.min(total - offset)) as usize;
+            let mut blob = conn
+                .blob_open(rusqlite::MAIN_DB, "media", "data", id, true)
+                .map_err(|_| ReadRefusal::NoSuchRow)?;
+            blob.seek(std::io::SeekFrom::Start(offset))
+                .map_err(|_| ReadRefusal::NoSuchRow)?;
+            let mut buf = vec![0u8; take];
+            blob.read_exact(&mut buf)
+                .map_err(|_| ReadRefusal::NoSuchRow)?;
+            buf
+        }
     };
-    Some(MediaRange {
-        mime,
+    Ok(MediaRange {
+        mime: row.mime,
         total,
         offset,
         bytes,
@@ -2051,5 +2828,769 @@ mod tests {
             crop_tile(b"not a picture at all", 0, 0, 10, 10).is_err(),
             "an undecodable sheet says so"
         );
+    }
+
+    // ---------- #75: the two storage classes ----------
+    //
+    // The ruling, in the card's own words: bytes go in the vault, **and on disk** for
+    // games and animated content over a size the user sets, in a folder the user picks.
+    // Every test below owns one half of that sentence, including the four things the card
+    // says must stay true.
+
+    /// A scratch folder under `%TEMP%\goon-75-*`, made by the test that names it and
+    /// removed by that same test and nothing else (invariant 43). A guard rather than a
+    /// `remove_dir_all` in the middle of a body, because a body that fails at an `assert!`
+    /// would otherwise leave the folder behind — and a test that cannot fail twice cannot
+    /// be checked for leaving anything behind at all.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("goon-75-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("scratch folder");
+            Self(dir)
+        }
+        /// What the user types into the picker: the folder they chose. Not ours.
+        fn picked(&self) -> String {
+            self.0.display().to_string()
+        }
+        /// The one folder this application writes in.
+        fn ours(&self) -> PathBuf {
+            self.0.join(MEDIA_SUBFOLDER)
+        }
+        /// Every name in our folder, sorted. An empty answer is "leaves nothing behind"
+        /// stated about the filesystem rather than about a row.
+        fn names(&self) -> Vec<String> {
+            let mut v: Vec<String> = match std::fs::read_dir(self.ours()) {
+                Ok(rd) => rd
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            v.sort();
+            v
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The feature on, at the smallest size the setting allows (1 MiB), so a fixture has
+    /// to clear 1 MiB and nothing larger is needed anywhere in this block.
+    fn spill_on(conn: &Connection, folder: &str) {
+        crate::db::set_meta(conn, "media.folder", Some(folder)).unwrap();
+        crate::db::set_meta(conn, "media.threshold_mb", Some("1")).unwrap();
+    }
+
+    /// A clip body over the threshold: a `ftyp`/`isom` header, which is what makes the
+    /// sniffer call it a video, and a filler payload to the requested length. Not a
+    /// recording of anything — the payload is a repeating pattern and nothing here decodes
+    /// it. `facts::fixtures::ftyp()` cannot carry a payload this size, so the header is
+    /// written here instead of bent to fit.
+    fn big_clip(len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        out.extend_from_slice(&[0u8, 0, 0, 0x20]);
+        out.extend_from_slice(b"ftypisom");
+        out.extend_from_slice(&[0u8; 12]);
+        while out.len() < len {
+            out.extend_from_slice(&[0xa7, 0x5c, 0x11, 0x9e]);
+        }
+        out.truncate(len);
+        out
+    }
+
+    /// The same clip with its atoms in the front, so duration and pixel size are
+    /// knowable: `ftyp` + `moov` from the container fixtures, then a body big enough to
+    /// be filed in the folder.
+    fn big_clip_with_atoms(len: usize) -> Vec<u8> {
+        let mut out = crate::facts::fixtures::ftyp();
+        out.extend_from_slice(&crate::facts::fixtures::moov(1000, 12_345, 640, 360));
+        while out.len() < len {
+            out.extend_from_slice(&[0x21u8; 64]);
+        }
+        out.truncate(len);
+        out
+    }
+
+    /// A real, decodable, **uncompressible** still picture over the threshold: 1000x1000
+    /// pixels written as a 24-bit BMP, which is a raw raster, so the file clears 1 MiB
+    /// without a header trick and a still picture is what the ruling keeps in the vault at
+    /// any size. A gradient, not a photograph of anything.
+    fn big_photo() -> Vec<u8> {
+        let mut img = image::RgbImage::from_pixel(1000, 1000, image::Rgb([12, 34, 56]));
+        for (i, p) in img.pixels_mut().enumerate() {
+            let s = ((i as u64 * 7) % 251) as u8;
+            p.0 = [s, s / 2, 255 - s];
+        }
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Bmp)
+            .unwrap();
+        assert!(
+            buf.len() > 1024 * 1024,
+            "the fixture has to clear the threshold or the test proves nothing"
+        );
+        buf
+    }
+
+    /// What one row says about where its bytes are, as three facts a test can name.
+    fn where_it_lives(conn: &Connection, item: &str, kind: &str) -> (Option<String>, i64, i64) {
+        conn.query_row(
+            "SELECT path, length(data), IFNULL(bytes, length(data)) FROM media
+             WHERE item_id = ?1 AND kind = ?2",
+            params![item, kind],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    }
+
+    /// The whole rule at once: family **and** size, with the folder off, with the size
+    /// unset, and with a size the settings cannot mean. Every arm here is an arm the
+    /// ruling could have gone the other way on.
+    #[test]
+    fn the_size_and_the_family_decide_together() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        spill_on(&conn, "unused-until-a-write");
+        let store = DiskStore::from_conn(&conn).expect("the settings make a store");
+        assert_eq!(store.threshold(), 1024 * 1024, "1 MiB, as the setting says");
+        let over = 1024 * 1024 + 1;
+
+        assert_eq!(
+            storage_class(Some(&store), "video", "video/mp4", None, over),
+            StorageClass::File,
+            "a game's clip over the size goes to the folder"
+        );
+        assert_eq!(
+            storage_class(Some(&store), "video", "video/mp4", None, 1024 * 1024),
+            StorageClass::Vault,
+            "over the size, not at it"
+        );
+        assert_eq!(
+            storage_class(Some(&store), "video", "video/mp4", None, 1_000_000),
+            StorageClass::Vault,
+            "a clip under the size stays in the vault"
+        );
+        assert_eq!(
+            storage_class(Some(&store), "full", "image/gif", Some(true), over),
+            StorageClass::File,
+            "an animated original over the size goes to the folder"
+        );
+        assert_eq!(
+            storage_class(Some(&store), "full", "video/webm", None, over),
+            StorageClass::File,
+            "a moving container is moving content whatever the probe said about frames"
+        );
+        assert_eq!(
+            storage_class(Some(&store), "full", "image/png", Some(false), over * 64),
+            StorageClass::Vault,
+            "a still picture stays in the vault at any size"
+        );
+        assert_eq!(
+            storage_class(Some(&store), "full", "image/gif", None, over * 64),
+            StorageClass::Vault,
+            "an unknown animation answer is an unknown, and stays where it has always been"
+        );
+        assert_eq!(
+            storage_class(Some(&store), "thumb", "image/jpeg", Some(true), over * 64),
+            StorageClass::Vault,
+            "a generated thumbnail never goes to the folder"
+        );
+        assert_eq!(
+            storage_class(None, "video", "video/mp4", None, 1 << 30),
+            StorageClass::Vault,
+            "no folder is the feature off, whatever the size"
+        );
+    }
+
+    /// The settings half of #102: an empty folder is off, not "somewhere else", and a size
+    /// the setting cannot mean is the printed default rather than "everything".
+    #[test]
+    fn an_unset_folder_is_off_and_an_unmeaningful_size_is_the_printed_default() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        assert!(
+            DiskStore::from_conn(&conn).is_none(),
+            "a vault nobody has set a folder for holds everything"
+        );
+        crate::db::set_meta(&conn, "media.folder", Some("   ")).unwrap();
+        assert!(
+            DiskStore::from_conn(&conn).is_none(),
+            "a folder of spaces is a folder nobody picked"
+        );
+        crate::db::set_meta(&conn, "media.folder", Some("some_folder")).unwrap();
+        let store = DiskStore::from_conn(&conn).expect("the folder is set");
+        assert_eq!(
+            store.threshold(),
+            DEFAULT_SPILL_MB as u64 * 1024 * 1024,
+            "no size set is the size Settings prints"
+        );
+        assert_eq!(
+            store.dir().file_name().unwrap().to_string_lossy(),
+            MEDIA_SUBFOLDER,
+            "the app writes in a folder of its own inside the one the user picked"
+        );
+        for junk in ["0", "-4", "many"] {
+            crate::db::set_meta(&conn, "media.threshold_mb", Some(junk)).unwrap();
+            assert_eq!(
+                DiskStore::from_conn(&conn).unwrap().threshold(),
+                DEFAULT_SPILL_MB as u64 * 1024 * 1024,
+                "`{junk}` cannot mean every row is a file"
+            );
+        }
+        crate::db::set_meta(&conn, "media.threshold_mb", Some("5")).unwrap();
+        assert_eq!(
+            DiskStore::from_conn(&conn).unwrap().threshold(),
+            5 * 1024 * 1024
+        );
+        crate::db::set_meta(&conn, "media.folder", None).unwrap();
+        assert!(
+            DiskStore::from_conn(&conn).is_none(),
+            "clearing the folder in Settings turns the feature off again"
+        );
+    }
+
+    /// The ruling's first sentence, in both directions: the file is the clip, whole, and
+    /// the database holds a name and a size fact and nothing else. Every reader the app
+    /// already has follows the class without knowing about it.
+    #[test]
+    fn a_clip_over_the_size_lands_in_the_folder_and_its_row_holds_only_a_name() {
+        let s = Scratch::new("clip");
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        insert_post(&conn, "c1");
+        spill_on(&conn, &s.picked());
+        let body = big_clip(1_572_864);
+        assert!(put_video(&conn, "c1", "video/mp4", &body));
+
+        let hash = sha256_hex(&body);
+        let rel = format!("{MEDIA_SUBFOLDER}/{hash}.mp4");
+        let (path, data_len, size) = where_it_lives(&conn, "c1", "video");
+        assert_eq!(
+            path.as_deref(),
+            Some(rel.as_str()),
+            "the row holds a name inside our folder, not a path to anywhere"
+        );
+        assert_eq!(
+            data_len, 0,
+            "the database holds no copy of bytes that live in the folder"
+        );
+        assert_eq!(size, body.len() as i64, "and its size is the file's");
+
+        let file = s.ours().join(format!("{hash}.mp4"));
+        assert!(file.is_file(), "the clip is in our folder: {:?}", s.names());
+        assert_eq!(std::fs::read(&file).unwrap(), body, "the file is the clip");
+        assert_eq!(s.names(), vec![format!("{hash}.mp4")], "one file");
+
+        assert_eq!(get_video_bytes(&conn, "c1").unwrap(), body);
+        assert_eq!(has_video(&conn, "c1").unwrap().1, body.len() as i64);
+        let frame = frames_for(&conn, "c1").remove(0);
+        assert_eq!(frame.size, body.len() as i64, "the strip sizes it");
+        assert_eq!(meta_by_id(&conn, frame.id).unwrap().size, body.len() as i64);
+        assert_eq!(bytes_for_id(&conn, frame.id).expect("bytes").data, body);
+        let w = bytes_range(&conn, frame.id, 1_000_000, 4_096).expect("a window");
+        assert_eq!(w.total, body.len() as u64, "a window knows the whole size");
+        assert_eq!(
+            w.bytes,
+            body[1_000_000..1_004_096],
+            "and costs only the window"
+        );
+        assert_eq!(best_for(&conn, "c1").unwrap().data, body);
+        let (rows, bytes) = disk_usage(&conn);
+        assert_eq!(
+            (rows, bytes),
+            (1, body.len() as i64),
+            "Settings counts what is out there"
+        );
+    }
+
+    /// The ruling's second sentence: a still picture, and a thumbnail, keep today's
+    /// vault-only behaviour at any size. Nothing is written to the folder at all.
+    #[test]
+    fn a_still_picture_and_a_thumbnail_never_land_in_the_folder() {
+        let s = Scratch::new("still");
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        insert_post(&conn, "g1");
+        spill_on(&conn, &s.picked());
+        let photo = big_photo();
+        assert!(put_full_image(&conn, "g1", &photo), "the still stores");
+        assert!(
+            put_thumbnail(&conn, "g1", &photo),
+            "and its thumbnail stores"
+        );
+        let (path, data_len, size) = where_it_lives(&conn, "g1", "full");
+        assert_eq!(path, None, "a still picture has no file to point at");
+        assert_eq!(data_len, photo.len() as i64, "and its bytes are in the row");
+        assert_eq!(size, photo.len() as i64);
+        let (thumb_path, thumb_len, _) = where_it_lives(&conn, "g1", "thumb");
+        assert_eq!(
+            thumb_path, None,
+            "a thumbnail is vault-only, whatever the item's class"
+        );
+        assert!(thumb_len > 0, "and it holds the tile the grid draws");
+        assert!(
+            s.names().is_empty(),
+            "a still picture at any size writes nothing to the folder: {:?}",
+            s.names()
+        );
+        // A clip of the same size **does** go out: the difference between these two rows
+        // is the family, not the length, which is the whole of the ruling's second half.
+        assert!(put_video(&conn, "g1", "video/mp4", &big_clip(photo.len())));
+        assert_eq!(s.names().len(), 1, "one file, and it is the clip's");
+        assert_eq!(
+            where_it_lives(&conn, "g1", "full").0,
+            None,
+            "the still is still in the vault"
+        );
+        assert!(
+            where_it_lives(&conn, "g1", "video").0.is_some(),
+            "the clip is not"
+        );
+    }
+
+    /// The card's second must-stay-true rule: nothing decrypted is ever written to that
+    /// folder by any path that does not end in a row. Three ways a store can fail, and the
+    /// sweep for the one case a store cannot close by itself — a process that died between
+    /// the file and the row.
+    #[test]
+    fn a_refused_or_half_finished_store_leaves_nothing_in_the_folder() {
+        let s = Scratch::new("refused");
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        insert_post(&conn, "r1");
+        // A folder that cannot be created: the picked path runs through a plain file.
+        let blocker = s.0.join("blocker");
+        std::fs::write(&blocker, b"not a folder").unwrap();
+        crate::db::set_meta(&conn, "media.folder", Some(&blocker.display().to_string())).unwrap();
+        crate::db::set_meta(&conn, "media.threshold_mb", Some("1")).unwrap();
+        let body = big_clip(1_572_864);
+        assert!(
+            put_video(&conn, "r1", "video/mp4", &body),
+            "the store still answers"
+        );
+        let (path, data_len, _) = where_it_lives(&conn, "r1", "video");
+        assert_eq!(
+            path, None,
+            "a folder that will not be made does not lose the row"
+        );
+        assert_eq!(
+            data_len,
+            body.len() as i64,
+            "it keeps the bytes in the vault instead"
+        );
+        assert_eq!(
+            get_video_bytes(&conn, "r1").unwrap(),
+            body,
+            "and still serves them"
+        );
+        assert!(
+            std::fs::metadata(&blocker).unwrap().is_file(),
+            "the refusal did not turn the blocker into a folder"
+        );
+        assert!(
+            !s.ours().exists(),
+            "and nothing was created on the way to that refusal"
+        );
+
+        // Now the folder is fine, on a fresh item, and the same bytes are asked for
+        // twice: one file, and the second store does not touch it. (A fresh item
+        // because the row the refusal left behind already holds these bytes, which is
+        // its own rule, tested next.)
+        insert_post(&conn, "r2");
+        spill_on(&conn, &s.picked());
+        assert!(put_video(&conn, "r2", "video/mp4", &body));
+        let hash = sha256_hex(&body);
+        assert_eq!(
+            s.names(),
+            vec![format!("{hash}.mp4")],
+            "one file for one content hash"
+        );
+        let kept = std::fs::metadata(s.ours().join(format!("{hash}.mp4")))
+            .unwrap()
+            .len();
+        assert!(put_video(&conn, "r2", "video/mp4", &body));
+        assert_eq!(
+            s.names(),
+            vec![format!("{hash}.mp4")],
+            "a repeat store writes nothing"
+        );
+        assert_eq!(
+            std::fs::metadata(s.ours().join(format!("{hash}.mp4")))
+                .unwrap()
+                .len(),
+            kept
+        );
+        // and the same bytes on the item that already holds them get no file either,
+        // which is the vault's own dedup rule reaching the folder
+        assert!(
+            put_video(&conn, "r1", "video/mp4", &body),
+            "the row that has them still answers"
+        );
+        assert_eq!(
+            where_it_lives(&conn, "r1", "video").0,
+            None,
+            "and it stays a vault row"
+        );
+        assert_eq!(s.names().len(), 1, "one file, still");
+
+        // The crash window: bytes that were written and a row that never arrived, plus a
+        // `.part` left by a write that stopped half-way. Both are decrypted content that no
+        // part of the vault can show, so neither is the app's to keep.
+        let orphan = format!("{:064}", 7u128);
+        std::fs::write(s.ours().join(format!("{orphan}.mp4")), &body).unwrap();
+        std::fs::write(s.ours().join(format!("{hash}.mp4.part")), b"half a clip").unwrap();
+        // Two things the sweep must not touch: the user's own file in the folder they
+        // picked, and a file of theirs inside our subfolder whose name is not a hash.
+        std::fs::write(s.0.join("my folder.txt"), b"the user's own").unwrap();
+        std::fs::write(s.ours().join("readme.txt"), b"not ours either").unwrap();
+        let store = DiskStore::from_conn(&conn).unwrap();
+        assert_eq!(
+            store.sweep_orphans(&conn),
+            2,
+            "the orphan and the half write"
+        );
+        assert_eq!(
+            s.names(),
+            vec![format!("{hash}.mp4"), "readme.txt".to_string()],
+            "the row's file and the user's file are both still there"
+        );
+        assert!(
+            s.0.join("my folder.txt").is_file(),
+            "outside our folder nothing is touched"
+        );
+        assert_eq!(
+            get_video_bytes(&conn, "r1").unwrap(),
+            body,
+            "and the kept file still reads"
+        );
+    }
+
+    /// A file is shared by every row that names its content hash, exactly as the vault
+    /// shares one row's content, so it goes with the **last** row that named it and not
+    /// one row earlier. A merge counts as such a hand-over.
+    #[test]
+    fn a_file_goes_only_with_the_last_row_that_named_it() {
+        let s = Scratch::new("shared");
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        for id in ["a1", "a2", "a3"] {
+            insert_post(&conn, id);
+        }
+        spill_on(&conn, &s.picked());
+        let body = big_clip(1_572_864);
+        let hash = sha256_hex(&body);
+        let file = s.ours().join(format!("{hash}.mp4"));
+        assert!(put_video(&conn, "a1", "video/mp4", &body));
+        assert!(put_video(&conn, "a2", "video/mp4", &body));
+        assert!(file.is_file(), "two rows, one file");
+        assert_eq!(s.names(), vec![format!("{hash}.mp4")]);
+
+        crate::db::delete_item(&conn, "a1").unwrap();
+        assert!(file.is_file(), "one row is gone, the other still names it");
+        assert_eq!(get_video_bytes(&conn, "a2").unwrap(), body);
+        assert_eq!(disk_usage(&conn).0, 1, "and the count says so");
+
+        crate::db::delete_item(&conn, "a2").unwrap();
+        assert!(!file.exists(), "the last row went, so the file goes");
+        assert!(s.names().is_empty(), "{:?}", s.names());
+        assert_eq!(disk_usage(&conn), (0, 0), "nothing is on disk any more");
+
+        // The drop-the-clip path, and a merge, which moves a row from one item to another.
+        assert!(put_video(&conn, "a3", "video/mp4", &body));
+        assert!(file.is_file(), "stored again, same name");
+        delete_video(&conn, "a3");
+        assert!(!file.exists(), "dropping the clip drops the file");
+
+        // The two items are gone (that was the point above), so they come back as new
+        // items holding the same clip — and a row for an item that is not there is
+        // refused by the foreign key, which is the store failing for a real reason.
+        for id in ["a1", "a2"] {
+            insert_post(&conn, id);
+            assert!(
+                put_video(&conn, id, "video/mp4", &body),
+                "{id} gets its clip"
+            );
+        }
+        assert!(file.is_file(), "two rows, one file again");
+        crate::db::merge_items(&conn, "a1", "a2").unwrap();
+        assert!(
+            file.is_file(),
+            "a merge does not orphan the file it did not copy"
+        );
+        assert_eq!(
+            get_video_bytes(&conn, "a1").unwrap(),
+            body,
+            "and the kept item can read it"
+        );
+        assert_eq!(
+            where_it_lives(&conn, "a1", "video").0.as_deref(),
+            Some(format!("{MEDIA_SUBFOLDER}/{hash}.mp4").as_str()),
+            "the kept row still names it by the same name"
+        );
+    }
+
+    /// The card's third must-stay-true rule, on the read side: a file row whose file is
+    /// gone says which of the reasons it is, and an empty body is never one of the
+    /// answers. A row that answers empty is a 0-byte picture on the grid and a video that
+    /// never starts, and the vault claiming it has content it does not have.
+    #[test]
+    fn a_file_that_is_not_there_names_itself_and_never_answers_empty() {
+        let s = Scratch::new("missing");
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        insert_post(&conn, "m1");
+        spill_on(&conn, &s.picked());
+        let body = big_clip(1_572_864);
+        let hash = sha256_hex(&body);
+        assert!(put_video(&conn, "m1", "video/mp4", &body));
+        // a thumbnail the item does hold, so `best_for` has somewhere to go
+        assert!(put_thumbnail(&conn, "m1", &big_photo()));
+        let id = conn
+            .query_row(
+                "SELECT id FROM media WHERE item_id = 'm1' AND kind = 'video'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+
+        std::fs::remove_file(s.ours().join(format!("{hash}.mp4"))).unwrap();
+
+        let why = get_video_bytes(&conn, "m1").expect_err("a file row with no file");
+        assert!(
+            why.to_string().contains(MEDIA_SUBFOLDER),
+            "the refusal names the file it could not find: {why}"
+        );
+        match read_by_id(&conn, id).err().expect("the same refusal by id") {
+            ReadRefusal::MissingFile { rel, .. } => assert!(rel.ends_with(".mp4"), "{rel}"),
+            other => panic!("expected a missing file, got {other}"),
+        }
+        assert!(
+            bytes_for_id(&conn, id).is_none(),
+            "the plain read says nothing"
+        );
+        assert!(
+            bytes_range(&conn, id, 0, 1024).is_none(),
+            "nor does the window read"
+        );
+        assert!(
+            matches!(
+                window_by_id(&conn, id, 0, 1024).err(),
+                Some(ReadRefusal::MissingFile { .. })
+            ),
+            "and the window read names it too"
+        );
+        assert_eq!(
+            best_for(&conn, "m1").expect("the fallback").kind,
+            "thumb",
+            "an unreadable copy is not the best viewable copy"
+        );
+        assert_eq!(
+            frames_for(&conn, "m1").len(),
+            1,
+            "the strip still lists the clip, and drops the tile because an original exists"
+        );
+        assert_eq!(
+            frames_for(&conn, "m1")[0].size,
+            body.len() as i64,
+            "and it sizes the unreadable frame from the row's own fact, not from the file"
+        );
+
+        // The other refusal: the row is on disk and the folder is no longer set, which is
+        // a different sentence from "the file is not there".
+        crate::db::set_meta(&conn, "media.folder", None).unwrap();
+        let why = get_video_bytes(&conn, "m1").expect_err("no folder, no read");
+        assert!(why.to_string().contains("Settings"), "{why}");
+        // A name the app could not have written is refused rather than opened.
+        spill_on(&conn, &s.picked());
+        conn.execute(
+            "UPDATE media SET path = ?1 WHERE id = ?2",
+            params!["goon-media/../../etc/hosts", id],
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                read_by_id(&conn, id).err(),
+                Some(ReadRefusal::UnsafePath { .. })
+            ),
+            "a row cannot name a parent folder, a drive or anything else"
+        );
+    }
+
+    /// The card's third must-stay-true rule, on the storage side: the database on its own
+    /// leaks nothing viewable, because a file-class row holds no bytes. Checked against the
+    /// file on disk, not against a query — a query is allowed to be told where the bytes
+    /// are, the database file is not.
+    #[test]
+    fn the_database_on_its_own_holds_nothing_viewable_for_a_file_row() {
+        let s = Scratch::new("leak");
+        let body = big_clip(1_572_864);
+        let db_path = s.0.join("vault.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            crate::db::init_schema(&conn).unwrap();
+            insert_post(&conn, "x1");
+            spill_on(&conn, &s.picked());
+            assert!(put_video(&conn, "x1", "video/mp4", &body));
+        }
+        let raw = std::fs::read(&db_path).unwrap();
+        assert!(
+            !raw.windows(8).any(|w| w == b"ftypisom"),
+            "the container's own magic survives in the database file"
+        );
+        let block = &body[1_000_000..1_000_512];
+        assert!(
+            !raw.windows(block.len()).any(|w| w == block),
+            "512 bytes from the middle of the clip survive in the database file"
+        );
+        assert!(
+            s.ours()
+                .join(format!("{}.mp4", sha256_hex(&body)))
+                .is_file(),
+            "the bytes do exist — they are just not in the database"
+        );
+        let conn = Connection::open(&db_path).unwrap();
+        let (path, data_len, _) = where_it_lives(&conn, "x1", "video");
+        assert!(path.is_some(), "the row names the file");
+        assert_eq!(data_len, 0, "and holds no bytes to be read out of it");
+    }
+
+    /// A file row is measured **when it is written**, from the bytes in hand: the stored
+    /// facts job reads atoms out of the row's BLOB inside SQLCipher, and a file row's BLOB
+    /// is empty on purpose, so a job that walked these rows would stamp them read and
+    /// leave `length>` answering at neither polarity for a clip whose duration is perfectly
+    /// knowable (invariant 27).
+    #[test]
+    fn a_file_row_is_measured_when_it_is_written_and_never_un_measured_after() {
+        let s = Scratch::new("facts");
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        insert_post(&conn, "f1");
+        spill_on(&conn, &s.picked());
+        let body = big_clip_with_atoms(1_572_864);
+        assert!(put_video(&conn, "f1", "video/mp4", &body));
+        let (duration, width, height, probed): (
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT duration_ms, width, height, probed_at FROM media
+                 WHERE item_id = 'f1' AND kind = 'video'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            duration,
+            Some(12_345),
+            "the atoms were read from the bytes in hand"
+        );
+        assert_eq!((width, height), (Some(640), Some(360)));
+        assert!(
+            probed.is_some(),
+            "and the row says somebody asked, on the day it was written"
+        );
+
+        let scan = crate::db::refine_stored_facts(&conn, 10).unwrap();
+        assert_eq!(
+            scan.scanned, 0,
+            "the stored-bytes job never reads a file row"
+        );
+        assert_eq!(
+            scan.video, 0,
+            "and never mistakes it for a vault row it has measured"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT duration_ms FROM media WHERE item_id = 'f1' AND kind = 'video'",
+                [],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .unwrap(),
+            Some(12_345),
+            "the fact survives the pass that could not have read it"
+        );
+
+        // The same guard's other half, which no writer reaches today: `put_video` stamps
+        // `probed_at` on every file row it writes, measured or not, so an **unmeasured**
+        // file row is planted here rather than stored. That row is what a vault looks
+        // like when its folder comes back from a copy, or when the row was written by
+        // something that never measured anything. The job must still keep out: a file
+        // row's `data` is an empty BLOB, so a pass over it reads nothing, answers
+        // nothing, and stamps it read — a knowable duration turned permanently unknown.
+        insert_post(&conn, "f2");
+        conn.execute(
+            "INSERT INTO media (item_id, kind, hash, mime, data, bytes, path)
+             VALUES ('f2', 'video', ?1, 'video/mp4', X'', 4096, ?2)",
+            params!["e".repeat(64), format!("goon-media/{}.mp4", "e".repeat(64))],
+        )
+        .unwrap();
+        let scan = crate::db::refine_stored_facts(&conn, 10).unwrap();
+        assert_eq!(
+            scan.scanned, 0,
+            "a file row is out of this job even unmeasured"
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT probed_at FROM media WHERE item_id = 'f2'",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap(),
+            None,
+            "and it stays unmeasured instead of being stamped from an empty BLOB"
+        );
+    }
+
+    /// A row may only name a file this application could have written, and the store's own
+    /// answer is that shape: the content hash, in our subfolder, with the extension the
+    /// mime spells its files with. A name is chosen by the bytes, which is what makes it
+    /// unable to collide with the user's files or to be a path.
+    #[test]
+    fn a_stored_name_is_a_hash_in_our_folder_and_nothing_else() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init_schema(&conn).unwrap();
+        spill_on(&conn, "some_folder");
+        let store = DiskStore::from_conn(&conn).unwrap();
+        let hash = "a".repeat(64);
+        assert_eq!(
+            DiskStore::rel_for(&hash, "video/mp4"),
+            format!("goon-media/{hash}.mp4")
+        );
+        assert_eq!(
+            DiskStore::rel_for(&hash, "application/octet-stream"),
+            format!("goon-media/{hash}")
+        );
+        assert_eq!(
+            DiskStore::name_for(&hash, "image/gif"),
+            format!("{hash}.gif")
+        );
+        // the two shapes a row could hold that are not names
+        for bad in [
+            "goon-media/../../windows/win.ini",
+            "goon-media//nested/deep.mp4",
+            "other/notes.txt",
+            "goon-media/readme.txt",
+            "goon-media/short.mp4",
+            "goon-media/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.mp4",
+            "goon-media/deadbeef.mp4.part",
+            "C:/some/path",
+            "",
+        ] {
+            assert!(
+                store.path_of(bad).is_none(),
+                "`{bad}` is not a name this app writes, so it is not opened"
+            );
+        }
+        assert!(store
+            .path_of(&DiskStore::rel_for(&hash, "video/mp4"))
+            .is_some());
     }
 }

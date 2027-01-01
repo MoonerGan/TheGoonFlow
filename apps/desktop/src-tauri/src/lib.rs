@@ -816,9 +816,12 @@ fn unlock(
 #[tauri::command]
 fn lock(state: tauri::State<'_, AppState>, app: tauri::AppHandle) {
     let scrub = scrub_on_lock_flag(&state.core);
+    // #75: the folder has to be read before the vault closes; its location lives in the
+    // encrypted database, and a scrub that cannot name the folder cannot clear it.
+    let media = media_dir_of(&state.core);
     lock_core(&state.core, &state.locked, &app);
     if scrub {
-        do_scrub(&app);
+        do_scrub(&app, media.as_deref());
     }
 }
 
@@ -1145,6 +1148,9 @@ struct ScrubReport {
     /// Windows Explorer thumbnail caches (they can hold game/media previews)
     thumbcache_removed: usize,
     thumbcache_locked: usize,
+    /// #75: Explorer's own thumbnail database inside the folder this vault's plain media
+    /// files live in — a copy of what the user looked at, written next to the originals
+    media_folder_thumbs: usize,
 }
 
 fn scrub_on_lock_flag(core: &Core) -> bool {
@@ -1176,7 +1182,27 @@ fn scrub_cache_dir(dir: &Path) -> (usize, usize) {
     (gone, busy)
 }
 
-fn do_scrub(app: &tauri::AppHandle) -> ScrubReport {
+/// #75: Explorer writes a `Thumbs.db` into a folder it has shown, and a folder of decrypted
+/// clips is exactly the folder it has shown. It is Explorer's file, holding a copy of what
+/// the user looked at, and it sits in the subfolder this application owns — so the scrub
+/// removes that one name and nothing else, the same way [`scrub_cache_dir`] removes only
+/// `thumbcache_*.db`. The originals are not the scrub's to delete: the vault's rows name
+/// them, and only Nuke destroys them.
+fn scrub_media_dir(dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut gone = 0usize;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        if name == "thumbs.db" && std::fs::remove_file(e.path()).is_ok() {
+            gone += 1;
+        }
+    }
+    gone
+}
+
+fn do_scrub(app: &tauri::AppHandle, media_dir: Option<&Path>) -> ScrubReport {
     let mut r = ScrubReport::default();
     // Every window answers for the same WebView2 profile, so this is one clearing repeated
     // per view — and it has to be repeated, because "main" is not the only window any more
@@ -1192,12 +1218,26 @@ fn do_scrub(app: &tauri::AppHandle) -> ScrubReport {
         r.thumbcache_removed = gone;
         r.thumbcache_locked = busy;
     }
+    // #75: the folder the user picked is outside every cache the two rows above reach, and
+    // what was open from it left a trace inside it. The session itself — the loopback port
+    // and its disk grants — is torn down by `end_vault_session`, which is the one path all
+    // of lock, panic and nuke already go through, so there is nothing reachable here; what
+    // is left to clear is the thumbnail database Explorer wrote next to the files.
+    if let Some(dir) = media_dir {
+        r.media_folder_thumbs = scrub_media_dir(dir);
+    }
     r
 }
 
 #[tauri::command]
 fn scrub_now(app: tauri::AppHandle) -> ScrubReport {
-    do_scrub(&app)
+    use tauri::Manager;
+    // The state is there for as long as the process is; `try_state` rather than `state`
+    // because a scrub is the one thing that must still answer during teardown.
+    let media = app
+        .try_state::<AppState>()
+        .and_then(|st| media_dir_of(&st.core));
+    do_scrub(&app, media.as_deref())
 }
 
 #[derive(Serialize)]
@@ -1307,6 +1347,171 @@ fn set_playback_settings(
     )
     .map_err(err)?;
     Ok(read_playback(&opened.conn))
+}
+
+// ---------- media on disk (#75 + #102) ----------
+//
+// The ruling of 2026-12-31: bytes go in the vault, **and on disk** for games and animated
+// content over a size the user sets, in a folder the user picks, with the default stated.
+// That is two settings — the folder (#102, the door) and the size (#75, the rule) — and
+// both live here and in SettingsPanel, on the same two-command pattern every other setting
+// in this file uses. Where a row actually lands is decided inside `goon_core::media` at
+// store time, not by a parameter every caller has to remember; this half reads the two
+// numbers, writes the two numbers, and says what the rule has done to this vault.
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaStoreSettings {
+    /// the folder the user picked; empty means the feature is off and every row stays in
+    /// the vault, which is the ruling's "folder empty means everything stays" sentence
+    folder: String,
+    /// the one folder name inside it this application writes in — the user's own files next
+    /// door are never ours to touch, and the screen has to be able to say which part is ours
+    subfolder: &'static str,
+    /// MB: a game clip or an animated original bigger than this goes to that folder
+    threshold_mb: i64,
+    /// the number used when the vault says nothing, printed rather than inferred from an
+    /// empty box, because the ruling asks for the default to be **stated**
+    default_threshold_mb: i64,
+    /// and what the rule has done: rows and bytes living outside the vault right now
+    on_disk_rows: i64,
+    on_disk_bytes: i64,
+}
+
+/// Read the settings and the usage back through one function, so the screen can never show
+/// a number the vault did not agree to — the same reason `read_playback` exists.
+fn read_media_store(conn: &Connection) -> MediaStoreSettings {
+    let (rows, bytes) = goon_core::media::disk_usage(conn);
+    let (folder, threshold_mb) = match goon_core::media::DiskStore::from_conn(conn) {
+        Some(s) => (
+            s.folder().display().to_string(),
+            (s.threshold() / (1024 * 1024)) as i64,
+        ),
+        None => (String::new(), goon_core::media::DEFAULT_SPILL_MB),
+    };
+    MediaStoreSettings {
+        folder,
+        subfolder: goon_core::media::MEDIA_SUBFOLDER,
+        threshold_mb,
+        default_threshold_mb: goon_core::media::DEFAULT_SPILL_MB,
+        on_disk_rows: rows,
+        on_disk_bytes: bytes,
+    }
+}
+
+#[tauri::command]
+fn get_media_store_settings(
+    state: tauri::State<'_, AppState>,
+) -> Result<MediaStoreSettings, String> {
+    let inner = state.inner.lock().unwrap();
+    let opened = inner.opened.as_ref().ok_or("vault is locked")?;
+    Ok(read_media_store(&opened.conn))
+}
+
+/// The folder, set or cleared. A picked folder is made now, so the screen can name where
+/// the files go before the first one is written, and a folder that cannot be created is
+/// refused in its own words instead of quietly left unset.
+///
+/// The sweep belongs here too: files sitting in our folder that no row names are decrypted
+/// content nothing can show — the residue of a store that died between the file and the
+/// row — and this is a moment where the vault is open and the question can be asked.
+#[tauri::command]
+fn set_media_store_folder(
+    state: tauri::State<'_, AppState>,
+    folder: Option<String>,
+) -> Result<MediaStoreSettings, String> {
+    let want = folder
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty());
+    if let Some(f) = &want {
+        let dir = Path::new(f).join(goon_core::media::MEDIA_SUBFOLDER);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("that folder cannot be used: {e}"))?;
+    }
+    let mut inner = state.inner.lock().unwrap();
+    let opened = inner.opened.as_mut().ok_or("vault is locked")?;
+    goon_core::db::set_meta(&opened.conn, "media.folder", want.as_deref()).map_err(err)?;
+    if let Some(store) = goon_core::media::DiskStore::from_conn(&opened.conn) {
+        let gone = store.sweep_orphans(&opened.conn);
+        if gone > 0 {
+            eprintln!("media folder: removed {gone} file(s) no row names");
+        }
+    }
+    Ok(read_media_store(&opened.conn))
+}
+
+/// The size, in MB. Zero is refused rather than honoured: at 0 every non-empty row would be
+/// a file, which is not a size anyone set. An unset box answers
+/// [`goon_core::media::DEFAULT_SPILL_MB`] from the read side, which is the number the panel
+/// prints.
+#[tauri::command]
+fn set_media_store_threshold(
+    state: tauri::State<'_, AppState>,
+    mb: i64,
+) -> Result<MediaStoreSettings, String> {
+    if mb < 1 {
+        return Err("the size has to be at least 1 MB".into());
+    }
+    let mut inner = state.inner.lock().unwrap();
+    let opened = inner.opened.as_mut().ok_or("vault is locked")?;
+    goon_core::db::set_meta(&opened.conn, "media.threshold_mb", Some(&mb.to_string()))
+        .map_err(err)?;
+    Ok(read_media_store(&opened.conn))
+}
+
+/// The folder this vault keeps its plain files in, read while the connection is open.
+/// Every caller that needs it after the vault closes is too late: the location lives in
+/// the encrypted database, and once the key is gone nothing can ask for it.
+fn media_dir_of(core: &Core) -> Option<PathBuf> {
+    let inner = core.inner.lock().unwrap();
+    inner
+        .opened
+        .as_ref()
+        .and_then(|o| goon_core::media::DiskStore::from_conn(&o.conn))
+        .map(|s| s.dir().to_path_buf())
+}
+
+/// #75: destroy the folder the vault's plain files live in, through the vault's own shred.
+///
+/// A file-class row holds **decrypted** bytes no key can reach — that is what makes the
+/// file playable by anything on the machine — so emptying the vault folder does not empty
+/// the vault's content. This is `goon_vault::shred_tree`, the same overwrite-then-delete
+/// `nuke` runs, because the rule in `docs/DEVELOPMENT.md` is that nuke has one path and two
+/// implementations of an erase are two things that can drift apart.
+///
+/// The store is read from the vault **before** its connection closes, and the caller runs
+/// this after the keyfile is shredded: an interrupted erase can then leave files whose
+/// vault can never be read again, which is a smaller loss than leaving the key alive.
+fn erase_media_folder(store: &goon_core::media::DiskStore) -> Result<usize, String> {
+    let dir = store.dir();
+    let before = std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().count())
+        .unwrap_or(0);
+    goon_vault::shred_tree(dir)
+        .map_err(|e| format!("the media folder could not be erased: {e}"))?;
+    Ok(before)
+}
+
+/// The whole erase in one call: the vault folder, then this vault's plain files. Key first,
+/// files second, so an interrupted erase can leave files whose vault can never be opened
+/// again — the smaller loss next to a live key.
+///
+/// #75 made this a function instead of two lines inside `nuke_core` for one reason: the drill
+/// has to prove **this** path. A file-class row holds decrypted bytes the key never touched,
+/// and a drill that ran its own version of the erase would prove nothing about what Nuke
+/// does. `nuke_core` and `run_nuke_drill` both come through here, and so does the test that
+/// a file row is destroyed by the erase and a user's neighbouring file is not.
+fn erase_everything(
+    root: &Path,
+    media: Option<&goon_core::media::DiskStore>,
+) -> Result<(), String> {
+    if root.is_dir() {
+        goon_vault::nuke(root).map_err(err)?;
+        let _ = std::fs::remove_dir_all(root);
+    }
+    if let Some(store) = media {
+        erase_media_folder(store)?;
+    }
+    Ok(())
 }
 
 // ---------- deniability / decoy chrome (#27) ----------
@@ -1491,7 +1696,9 @@ fn panic_event(
                 st.nuked.store(true, Ordering::SeqCst);
                 st.panic_hold.store(false, Ordering::SeqCst);
                 let _ = nuke_core(&st, None, &app2);
-                do_scrub(&app2);
+                // #75: `nuke_core` has already shredded the vault's media folder, and the
+                // vault is closed by then, so there is no folder left to name here.
+                do_scrub(&app2, None);
                 for w in app_windows(&app2) {
                     let _ = w.hide();
                 }
@@ -1525,6 +1732,7 @@ fn panic_event(
     } else {
         eprintln!("panic tap: locking + hiding");
         let scrub = scrub_on_lock_flag(&state.core);
+        let media = media_dir_of(&state.core);
         // lock_core ends the vault session, and that is what closes the extra windows: their
         // pages hold decrypted bytes, so they go away rather than wait for a poll.
         lock_core(&state.core, &state.locked, app);
@@ -1533,7 +1741,7 @@ fn panic_event(
         }
         state.hidden.store(true, Ordering::SeqCst);
         if scrub {
-            do_scrub(app);
+            do_scrub(app, media.as_deref());
         }
     }
 }
@@ -1657,14 +1865,35 @@ fn set_panic_hotkey(
     })
 }
 
+/// A clip body for the drill: big enough to clear the drill vault's own 1 MB rule, and
+/// nothing real. The magic at the front is what makes the store class it as a video, which
+/// is the half of #75 that decides the file is allowed to exist outside the vault at all.
+fn drill_clip() -> Vec<u8> {
+    let mut body = b"\x00\x00\x00\x18ftypisom".to_vec();
+    body.resize(1024 * 1024 + 64, 0x5a);
+    body
+}
+
 /// Crypto-erase drill: build a throwaway vault, nuke it with the real nuke
 /// path, and verify nothing survives. This is how you *know* the nuke still
 /// works without gambling the real vault.
+///
+/// #75 extended it to the vault's **plain** files, because that is the half of the erase
+/// that cannot be reasoned about — a file-class media row holds decrypted bytes the key
+/// never touched. The drill writes one with the app's own store path, erases it with the
+/// app's own erase, and requires it to be gone. It also puts a file of its own next to the
+/// app's subfolder and requires *that* to survive: an erase that reached the user's other
+/// files would be a worse bug than one that missed the vault's.
 fn run_nuke_drill() -> Result<String, String> {
     let dir = std::env::temp_dir().join(format!("goonflow-drill-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    // A folder of the drill's own, so the drill proves the media erase against files it made
+    // and never against the operator's.
+    let media_root =
+        std::env::temp_dir().join(format!("goonflow-drill-media-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&media_root);
     let key = goon_vault::create_keyfile(&dir, "drill").map_err(err)?;
-    {
+    let media_store = {
         let conn = goon_vault::open_db(&dir, &key).map_err(err)?;
         goon_core::db::init_schema(&conn).map_err(err)?;
         conn.execute(
@@ -1672,9 +1901,38 @@ fn run_nuke_drill() -> Result<String, String> {
             [],
         )
         .map_err(err)?;
+        // 1 MB rather than the printed 32 MB, so the fixture stays 1 MB; the rule itself is
+        // the same rule, read from the vault like every store reads it.
+        goon_core::db::set_meta(
+            &conn,
+            "media.folder",
+            Some(&media_root.display().to_string()),
+        )
+        .map_err(err)?;
+        goon_core::db::set_meta(&conn, "media.threshold_mb", Some("1")).map_err(err)?;
+        if !goon_core::media::put_video(&conn, "drill", "video/mp4", &drill_clip()) {
+            return Err("drill FAILED: the clip would not store".into());
+        }
+        let store = goon_core::media::DiskStore::from_conn(&conn)
+            .ok_or("drill FAILED: the vault would not say where its media folder is")?;
+        if std::fs::read_dir(store.dir())
+            .map(|rd| rd.flatten().count())
+            .unwrap_or(0)
+            != 1
+        {
+            return Err("drill FAILED: the clip is not in the media folder it claimed".into());
+        }
         // drop conn + key BEFORE shredding (Windows file locks), like nuke_vault
+        store
+    };
+    // The user's own file, in the folder they picked and outside the one the app writes in.
+    std::fs::write(media_root.join("holiday.mp4"), b"the user's own file").map_err(err)?;
+    // The one erase Nuke runs — vault folder first, then the folder of plain files, in one
+    // call, so the drill proves the shipping path instead of a copy of it.
+    if let Err(e) = erase_everything(&dir, Some(&media_store)) {
+        let _ = std::fs::remove_dir_all(&media_root);
+        return Err(format!("drill FAILED: {e}"));
     }
-    goon_vault::nuke(&dir).map_err(err)?;
     if dir.exists() {
         let left: Vec<String> = std::fs::read_dir(&dir)
             .map(|rd| {
@@ -1689,7 +1947,24 @@ fn run_nuke_drill() -> Result<String, String> {
         // empty husk is fine — no bytes to recover; tidy up anyway
         let _ = std::fs::remove_dir_all(&dir);
     }
-    Ok("throwaway vault created, then crypto-erased through the real nuke path: key shredded first, DB+WAL overwritten and deleted".into())
+    // #75, second half: the clip must be gone and the user's neighbouring file must not be.
+    if media_store.dir().exists() {
+        let left: Vec<String> = std::fs::read_dir(media_store.dir())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&media_root);
+        return Err(format!("drill FAILED: the media folder kept: {left:?}"));
+    }
+    if !media_root.join("holiday.mp4").is_file() {
+        let _ = std::fs::remove_dir_all(&media_root);
+        return Err("drill FAILED: a file of the user's own did not survive the erase".into());
+    }
+    let _ = std::fs::remove_dir_all(&media_root);
+    Ok("throwaway vault created, then crypto-erased through the real nuke path: key shredded first, DB+WAL overwritten and deleted, and the vault's media folder shredded by the same erase".into())
 }
 
 #[tauri::command]
@@ -1726,8 +2001,15 @@ fn nuke_core(state: &AppState, dir: Option<String>, app: &tauri::AppHandle) -> R
     // files are being shredded, and no loop may re-open anything afterwards.
     state.jobs.cancel_all();
     state.queue.clear();
-    let root = {
+    let (root, media) = {
         let mut inner = state.inner.lock().unwrap();
+        // #75: asked for here, while the connection is still open. After the keyfile is
+        // shredded there is nothing left that can say where this vault's plain files are,
+        // and a file nobody can name is a file nobody destroys.
+        let media = inner
+            .opened
+            .as_ref()
+            .and_then(|o| goon_core::media::DiskStore::from_conn(&o.conn));
         let root = inner
             .vault_root
             .clone()
@@ -1738,16 +2020,20 @@ fn nuke_core(state: &AppState, dir: Option<String>, app: &tauri::AppHandle) -> R
         inner.vault_gen.fetch_add(1, Ordering::SeqCst);
         goon_locator::clear(&state.exe_dir);
         state.locked.store(true, Ordering::SeqCst);
-        root
+        (root, media)
     };
-    if root.is_dir() {
-        goon_vault::nuke(&root).map_err(err)?;
-        let _ = std::fs::remove_dir_all(&root);
-    }
+    // #75: the vault folder and the vault's plain files go through **one** erase function, so
+    // the drill is a proof of this path rather than a rehearsal of something like it. The
+    // session still has to end and the job history still has to go if the folder erase fails,
+    // so the failure is carried to the end rather than returned from here.
+    let erase_failure = erase_everything(&root, media.as_ref()).err();
     // Job history holds URLs and paths — wipe it along with the vault.
     state.jobs.clear();
     end_vault_session(app);
-    Ok(())
+    match erase_failure {
+        None => Ok(()),
+        Some(reason) => Err(format!("the vault is destroyed; {reason}")),
+    }
 }
 
 /// Clear the pointer file (flow.cfg) without touching any vault folder.
@@ -2063,16 +2349,22 @@ fn media_frame_bytes(
     }
     let inner = state.inner.lock().unwrap();
     let opened = inner.opened.as_ref().ok_or("vault is locked")?;
-    let Some(b) = goon_core::media::bytes_for_id(&opened.conn, id) else {
-        return Ok(None);
-    };
-    Ok(Some(MediaFrameBytes {
-        kind: b.kind,
-        mime: b.mime,
-        data: Some(B64.encode(b.data)),
-        too_big: None,
-        play: None,
-    }))
+    // #75: `None` stays "this row is not in the vault" — the strip can move on while a
+    // request is in flight, and the viewer's own line covers that. A row that exists and
+    // cannot hand over its bytes is a different answer, and answering `None` for it would
+    // be the vault saying "no such picture" about a picture it still has. The reason comes
+    // back as one line, which is what the viewer prints.
+    match goon_core::media::read_by_id(&opened.conn, id) {
+        Ok(b) => Ok(Some(MediaFrameBytes {
+            kind: b.kind,
+            mime: b.mime,
+            data: Some(B64.encode(b.data)),
+            too_big: None,
+            play: None,
+        })),
+        Err(goon_core::media::ReadRefusal::NoSuchRow) => Ok(None),
+        Err(why) => Err(why.to_string()),
+    }
 }
 
 /// The session url a vault row plays from (#79). `None` means the stream is not
@@ -3924,6 +4216,9 @@ pub fn run() {
             set_scrub_on_lock,
             get_playback_settings,
             set_playback_settings,
+            get_media_store_settings,
+            set_media_store_folder,
+            set_media_store_threshold,
             mcp_pointer::get_mcp_settings,
             mcp_pointer::set_mcp_enabled,
             list_jobs,
@@ -4092,6 +4387,85 @@ mod integration_tests {
         assert!(r.is_ok(), "drill failed: {}", r.unwrap_err());
     }
 
+    /// #75: Nuke has to destroy a **file-class** row's bytes, not only the vault folder that
+    /// no longer holds them — those bytes are decrypted, which is the whole point of filing
+    /// them. This runs the erase `nuke_core` runs, on a throwaway vault holding one spilled
+    /// clip, and asks two questions of the filesystem: is the clip gone, and is a file the
+    /// app never wrote, sitting in the same picked folder, still there?
+    #[test]
+    fn the_erase_nuke_runs_destroys_a_file_row_and_spares_what_the_app_never_wrote() {
+        let tmp = Scratch::new("goonflow-erase", "root");
+        let vault = tmp.join("vault");
+        let picked = tmp.join("picked");
+        std::fs::create_dir_all(&picked).unwrap();
+
+        let key = goon_vault::create_keyfile(&vault, "hunter2").unwrap();
+        let store = {
+            let conn = goon_vault::open_db(&vault, &key).unwrap();
+            goon_core::db::init_schema(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO items (id, kind, title, created_at, updated_at) VALUES ('e','game','t','0','0')",
+                [],
+            )
+            .unwrap();
+            goon_core::db::set_meta(&conn, "media.folder", Some(&picked.display().to_string()))
+                .unwrap();
+            goon_core::db::set_meta(&conn, "media.threshold_mb", Some("1")).unwrap();
+            assert!(
+                goon_core::media::put_video(&conn, "e", "video/mp4", &drill_clip()),
+                "the clip stores as a file, which is the thing being destroyed"
+            );
+            let store = goon_core::media::DiskStore::from_conn(&conn).expect("a folder is set");
+            // the connection goes before the shred: while the SQLCipher file is open Windows
+            // refuses to remove the folder that holds it, exactly as in nuke_core
+            store
+        };
+        drop(key);
+
+        let in_folder: Vec<PathBuf> = std::fs::read_dir(store.dir())
+            .expect("the folder the row names")
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(
+            in_folder.len(),
+            1,
+            "the clip is the one thing in our folder"
+        );
+        let clip = &in_folder[0];
+        assert!(
+            clip.is_file(),
+            "the clip is bytes on disk, not a row's BLOB"
+        );
+        std::fs::write(picked.join("holiday.txt"), b"the user's own file").unwrap();
+
+        erase_everything(&vault, Some(&store)).expect("the erase runs");
+
+        assert!(!clip.exists(), "the spilled clip survived the erase");
+        assert!(
+            !store.dir().exists(),
+            "the app's own folder survived it: {:?}",
+            std::fs::read_dir(store.dir())
+                .map(|rd| rd
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into())
+                    .collect::<Vec<String>>())
+                .unwrap_or_default()
+        );
+        let left: Vec<String> = std::fs::read_dir(&vault)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(left.is_empty(), "the vault folder kept: {left:?}");
+        assert!(
+            picked.join("holiday.txt").is_file(),
+            "a file this app never wrote was destroyed by its erase"
+        );
+    }
+
     /// #23: the scrubber removes exactly thumbcache_*.db and nothing else.
     #[test]
     fn scrubber_only_touches_thumbcache_files() {
@@ -4111,6 +4485,127 @@ mod integration_tests {
         assert!(d.join("keepme.db").exists());
         assert!(d.join("thumbcache_notes.txt").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #75: the scrub reaches the folder the user picked, because that is the folder
+    /// Explorer has been shown and what it wrote there is a copy of what the person looked
+    /// at. It removes **one name**: the vault's own files in the same folder belong to their
+    /// rows, and a folder outside the app's own belongs to the user.
+    #[test]
+    fn the_scrub_removes_explorers_thumbnails_in_the_media_folder_and_nothing_else() {
+        let d = Scratch::new("goonflow-mediascrub", "media");
+        let ours = d.join(goon_core::media::MEDIA_SUBFOLDER);
+        std::fs::create_dir_all(&ours).unwrap();
+        for f in ["Thumbs.db", "desktop.ini"] {
+            std::fs::write(ours.join(f), b"explorer's own").unwrap();
+        }
+        let clip = ours.join("a".repeat(64));
+        std::fs::write(&clip, b"the bytes a row points at").unwrap();
+        // Explorer also writes a database in the folder the user picked, outside the one
+        // this app owns. Reaching it would be reaching a folder the app was never given.
+        std::fs::write(d.join("Thumbs.db"), b"not ours to clean").unwrap();
+
+        assert_eq!(
+            scrub_media_dir(&ours),
+            1,
+            "one name, whatever else is in there"
+        );
+        assert!(!ours.join("Thumbs.db").exists(), "Explorer's copy is gone");
+        assert!(
+            clip.is_file(),
+            "the file a row names stays — only that row may delete it"
+        );
+        assert!(
+            ours.join("desktop.ini").is_file(),
+            "one name, not a pattern"
+        );
+        assert!(
+            d.join("Thumbs.db").is_file(),
+            "outside the app's folder nothing is touched"
+        );
+        assert_eq!(scrub_media_dir(&ours), 0, "a second pass has nothing to do");
+        assert_eq!(
+            scrub_media_dir(&d.join("no-such-folder")),
+            0,
+            "a folder that is not there answers 0"
+        );
+    }
+
+    /// #102 + #75: every number the screen prints is read back out of the vault, in both
+    /// directions — an unset folder is off, a size nobody set is the stated default, junk is
+    /// that same default rather than "everything is a file", and clearing the folder does not
+    /// pretend the files it named have disappeared.
+    #[test]
+    fn the_media_store_screen_reads_what_the_vault_actually_says() {
+        let conn = Connection::open_in_memory().unwrap();
+        goon_core::db::init_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO items (id, kind, title, created_at, updated_at) VALUES ('m','game','t','0','0')",
+            [],
+        )
+        .unwrap();
+
+        let s = read_media_store(&conn);
+        assert_eq!(s.folder, "", "no folder picked is the rule off");
+        assert_eq!(
+            (s.threshold_mb, s.default_threshold_mb),
+            (
+                goon_core::media::DEFAULT_SPILL_MB,
+                goon_core::media::DEFAULT_SPILL_MB
+            ),
+            "the default is printed, not inferred from an empty box"
+        );
+        assert_eq!(
+            s.subfolder,
+            goon_core::media::MEDIA_SUBFOLDER,
+            "the panel says which part is ours"
+        );
+        assert_eq!(
+            (s.on_disk_rows, s.on_disk_bytes),
+            (0, 0),
+            "nothing out there yet"
+        );
+
+        let d = Scratch::new("goonflow-mediastore", "media");
+        goon_core::db::set_meta(&conn, "media.folder", Some(&d.display().to_string())).unwrap();
+        goon_core::db::set_meta(&conn, "media.threshold_mb", Some("1")).unwrap();
+        let clip = drill_clip();
+        assert!(goon_core::media::put_video(&conn, "m", "video/mp4", &clip));
+        let s = read_media_store(&conn);
+        assert_eq!(
+            s.folder,
+            d.display().to_string(),
+            "the folder the vault was given"
+        );
+        assert_eq!(s.threshold_mb, 1, "the size the vault was given");
+        assert_eq!(
+            (s.on_disk_rows, s.on_disk_bytes),
+            (1, clip.len() as i64),
+            "and what the rule has actually done to this vault"
+        );
+        assert!(
+            d.join(goon_core::media::MEDIA_SUBFOLDER).is_dir(),
+            "the folder is made on the way in"
+        );
+
+        goon_core::db::set_meta(&conn, "media.threshold_mb", Some("many")).unwrap();
+        assert_eq!(
+            read_media_store(&conn).threshold_mb,
+            goon_core::media::DEFAULT_SPILL_MB,
+            "`many` cannot mean every row is a file, so the screen prints the default"
+        );
+
+        // Clearing the folder turns the rule off for what comes next and says plainly that
+        // what is already out there is still out there — bytes on a disk do not vanish
+        // because the vault stopped knowing where they are.
+        goon_core::db::set_meta(&conn, "media.folder", None).unwrap();
+        let s = read_media_store(&conn);
+        assert_eq!(s.folder, "", "the box is empty again");
+        assert_eq!(s.threshold_mb, goon_core::media::DEFAULT_SPILL_MB);
+        assert_eq!(
+            s.on_disk_rows, 1,
+            "the file is still there, and the screen says so"
+        );
     }
 
     /// Regression for the M0 field report: nested game folders and the placeholder
