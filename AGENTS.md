@@ -11,4 +11,4 @@
 | Never round-trip a non-ASCII file through PowerShell | `docs/TESTING.md` §4 |
 | A test deletes only the folder it made; scratch lives in `%TEMP%\goon-*` | `docs/DEVELOPMENT.md` invariant 43 |
 | A probe stops only the processes it started | `tools/probe-guard.js` |
-| A job past roughly 150k tokens — or a queue of board cards — goes to one subagent, then gets reviewed here | global `AGENTS.md`, Working |
+| Subagents: context, not parallelism; one at a time; batching at the agent's judgement | global `AGENTS.md`, Working |

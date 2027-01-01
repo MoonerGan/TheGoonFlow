@@ -70,60 +70,107 @@ function Note([string]$line) {
 # A row carries numbers only. A tool's own words stay in the log the row names, because a
 # PowerShell read decodes that log with the console codepage and destroys non-ASCII on the
 # way into the summary - the same damage that put mangled glyphs in a docs table once.
-function Run-Check([string]$Name, [string]$Cmd, [int]$Want, [int]$BudgetSec, [string]$Pattern) {
+function Run-Check([string]$Name, [string]$Cmd, [int]$Want, [int]$BudgetSec, [string]$Pattern, [string]$DataFile) {
   $t0 = Get-Date
   $target = "$PSScriptRoot\gate-$Tag-$Name.log"
-  cmd /c "$Cmd > %TEMP%\goon-gate-current.log 2>&1"
+  # One rolling raw file, replaced by the next check rather than one copy per check: a cargo
+  # test stream is 99.8 % one known-noise line (#117 measured it), and copying it per check
+  # wrote a 303 MB log for a single crate run. The raw answer stays readable until the next
+  # check overwrites it, and the human log is the filtered half of it.
+  $rawFile = Join-Path $env:TEMP 'goon-gate-raw.log'
+  Remove-Item $rawFile -Force -ErrorAction SilentlyContinue
+  cmd /c "$Cmd > %TEMP%\goon-gate-raw.log 2>&1"
   $code = $LASTEXITCODE
   $secs = [int]((Get-Date) - $t0).TotalSeconds
-  Copy-Item "$env:TEMP\goon-gate-current.log" $target -Force
-  $raw = [System.IO.File]::ReadAllBytes($target)
-  $ascii = [System.Text.Encoding]::ASCII.GetString($raw)
+  if (-not (Test-Path $rawFile)) {
+    $script:notmeasured++
+    Note "$Name exit=$code want=$Want NOT-MEASURED ${secs}s no log was written log=gate-$Tag-$Name.log"
+    return
+  }
+  $rawBytes = [System.IO.File]::ReadAllBytes($rawFile)
+  $ascii = [System.Text.Encoding]::ASCII.GetString($rawBytes)
   # "Program missing" is only what the shell says about a command it could not start. A tool's
   # own honest message may name ENOENT while doing its job - char-audit does exactly that when a
   # named path cannot be opened, and calling that NOT-MEASURED hid a row that had genuinely
   # failed (measured 2026-12-31: exit 2 wanted 0, reported NOT-MEASURED, tier answered 4).
   $missing = $ascii -match "is not recognized|Cannot find (the )?path|The term '.*' is not recognized"
-  # A number is worth carrying in the row: it is ASCII, so it survives this console, and it
-  # is what a card comment quotes. The sentence around it stays in the log.
+  # A number is worth carrying in the row: it is ASCII, so it survives this console, and it is
+  # what a card comment quotes. Three shapes:
+  #   'pat'   the groups of the first match
+  #   '#pat'  how many lines match, for a check that prints one line per case
+  #   '+pat'  each group summed over every match, for cargo's per-crate `test result:` rows
+  # $DataFile reads the numbers out of a file the program wrote itself, for a command whose own
+  # stdout is only a pointer to that file (run-test.ps1 prints four lines and the counts to a
+  # summary file, which is why a Tier-3 workspace row once answered data=NONE-FOUND).
+  $src = $ascii
+  $fromFile = ''
+  if ($DataFile) {
+    $dp = Join-Path $root $DataFile
+    if (Test-Path $dp) {
+      $src = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dp))
+      $fromFile = ' data-from=' + $DataFile
+    } else {
+      $src = ''
+      $fromFile = ' data-from=' + $DataFile + '-MISSING'
+    }
+  }
   $data = ''
   if ($Pattern) {
-    if ($Pattern.StartsWith('#')) {
-      # A `#` prefix means "count the matches": some checks report one line per case rather
-      # than a total, and a row that carries the count is a row someone can quote.
-      $n = ([regex]::Matches($ascii, $Pattern.Substring(1))).Count
-      $data = " data=$n"
-      if (-not $n) {
-        $data = ' data=NONE-FOUND'
-        if ($code -eq $Want) { $script:notmeasured++ }
+    $mode = $Pattern[0]
+    $rx = if ($mode -eq '#' -or $mode -eq '+') { $Pattern.Substring(1) } else { $Pattern }
+    $m = [regex]::Matches($src, $rx)
+    if (-not $m.Count) {
+      $data = ' data=NONE-FOUND'
+      # A row that also failed its exit is already counted as failed; counting it again as
+      # not-measured would make one bad row pull the tier two ways. This only counts when the
+      # exit was right and the number still could not be read.
+      if ($code -eq $Want) { $script:notmeasured++ }
+    } elseif ($mode -eq '#') {
+      $data = ' data=' + $m.Count
+    } elseif ($mode -eq '+') {
+      $totals = @()
+      for ($gi = 1; $gi -lt $m[0].Groups.Count; $gi++) {
+        $s = 0
+        foreach ($x in $m) {
+          $v = 0
+          if ([int]::TryParse($x.Groups[$gi].Value, [ref] $v)) { $s += $v } else { $s = -1; break }
+        }
+        $totals += $s
       }
+      $data = ' data=' + ($totals -join ' ')
     } else {
-      $m = [regex]::Matches($ascii, $Pattern)
-      if ($m.Count) {
-        $g = @($m[0].Groups) | Select-Object -Skip 1 | ForEach-Object { $_.Value }
-        $data = ' data=' + ($g -join ' ')
-      } else {
-        $data = ' data=NONE-FOUND'
-        # A row that also failed its exit is already counted as failed; counting it again as
-        # not-measured would make one bad row pull the tier two ways. This only counts when the
-        # exit was right and the number still could not be read.
-        if ($code -eq $Want) { $script:notmeasured++ }
-      }
+      $g = @($m[0].Groups) | Select-Object -Skip 1 | ForEach-Object { $_.Value }
+      $data = ' data=' + ($g -join ' ')
     }
+  }
+  # The log a person reads. Over 64 KB the raw stream goes through the repo's own noise filter
+  # (#117), which keeps the verdict rows, the error blocks and a tail; a whole cargo test stream
+  # is 99.8 % one repeated line, and copying it cost a 303 MB log for one crate run.
+  $logNote = ''
+  if ($rawBytes.Length -gt 65536) {
+    & node "$PSScriptRoot\test-log-filter.js" $rawFile $target $Tag $code 2>&1 | Out-Null
+    if ($LASTEXITCODE -gt 3) {
+      Copy-Item $rawFile $target -Force
+      $logNote = ' log-filter-did-not-run'
+    } else {
+      $logNote = ' log-filtered'
+    }
+  } else {
+    Copy-Item $rawFile $target -Force
   }
   if ($missing -and $code -ne $Want) {
     $script:notmeasured++
-    Note "$Name exit=$code want=$Want NOT-MEASURED ${secs}s log=gate-$Tag-$Name.log"
+    Note "$Name exit=$code want=$Want NOT-MEASURED ${secs}s$logNote log=gate-$Tag-$Name.log"
     return
   }
   $verdict = if ($code -eq $Want) { 'passed' } else { 'failed' }
   if ($code -ne $Want) { $script:bad++ }
   $slow = if ($BudgetSec -and $secs -gt $BudgetSec) { " OVER-BUDGET(${BudgetSec}s)" } else { '' }
-  Note "$Name exit=$code want=$Want $verdict ${secs}s$slow$data log=gate-$Tag-$Name.log"
+  Note "$Name exit=$code want=$Want $verdict ${secs}s$slow$data$fromFile$logNote log=gate-$Tag-$Name.log"
 }
 
 function Run-Node([string]$Name, [string]$ScriptArgs, [int]$Want = 0, [int]$BudgetSec = 120, [string]$Pattern) {
-  Run-Check $Name "node $ScriptArgs" $Want $BudgetSec $Pattern
+  Run-Check $Name "node $ScriptArgs" $Want $BudgetSec $Pattern ''
 }
 
 function Run-Cargo([string]$Name, [string]$CargoArgs, [int]$Want = 0, [int]$BudgetSec = 0, [string]$Pattern) {
@@ -134,10 +181,12 @@ function Run-Cargo([string]$Name, [string]$CargoArgs, [int]$Want = 0, [int]$Budg
 # 9 s is a warm cache, and a run that checked none is a cached no-op. Neither is a fresh
 # verdict, and the number is what shows that.
 function Run-Clippy([string]$Name, [string]$CargoArgs, [int]$BudgetSec = 900) {
-  $target = "$PSScriptRoot\gate-$Tag-$Name.log"
-  Run-Check $Name "cargo $CargoArgs" 0 $BudgetSec 'Finished .* in ([\d.]+) s'
-  $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($target))
-  $checked = ([regex]::Matches($ascii, '(Checking |Compiling ) ')).Count
+  Run-Check $Name "cargo $CargoArgs" 0 $BudgetSec 'Finished .* in ([^\r\n]+)'
+  # Counted from the raw stream, not from the filtered log: the filter keeps verdict rows and a
+  # tail, so a cold clippy run would report far fewer crates re-checked than it really did.
+  $rawFile = Join-Path $env:TEMP 'goon-gate-raw.log'
+  $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($rawFile))
+  $checked = ([regex]::Matches($ascii, '(?m)^\s*(Checking |Compiling )')).Count
   $at = $script:sum.Count - 1
   $script:sum[$at] = $script:sum[$at] + " crates-checked=$checked"
 }
@@ -158,6 +207,11 @@ foreach ($a in $Audit) {
 Note "gate tier=$Tier tag=$Tag head=$(git rev-parse --short HEAD) dirty=$([bool](git status --porcelain))"
 
 $RESULT = 'test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored'
+# The same rows summed: cargo prints one `test result:` line per crate, and a Tier-3 row that
+# carries one `passed failed ignored` triple across all of them is what a card comment quotes.
+# A single-crate row gives the same answer either way.
+$SUMMARY = "+$RESULT"
+$PLANREFS = '(\d+) failed, (\d+) not measured'
 $AUDITED = '(\d+) file\(s\) audited[\s\S]*?(CLEAN|line\(s\) to inspect)'
 
 # ---- the checks that cost about a second and have caught real drift ----
@@ -216,21 +270,21 @@ switch ($Tier) {
   '2' {
     Tier-Cheap
     Tier-Docs
-    foreach ($c in $wantCrates) { Run-Cargo "test-$c" "test -p $c --lib" 0 600 $RESULT }
+    foreach ($c in $wantCrates) { Run-Cargo "test-$c" "test -p $c --lib" 0 600 $SUMMARY }
     foreach ($c in $wantCrates) {
       Run-Clippy "clippy-$c" "clippy -p $c --all-targets -- -D warnings" 900
     }
     if ($Ui -or $uiTouched) { Tier-Web }
   }
   '3' {
-    Run-Check 'workspace' "powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -Tag $Tag" 0 1200 '(\d+) passed; (\d+) failed'
+    Run-Check 'workspace' "powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -Tag $Tag" 0 1200 $SUMMARY 'tools\last-test-summary.txt'
     Run-Clippy 'clippy-workspace' 'clippy --workspace --all-targets -- -D warnings' 1200
     Tier-Cheap
     Tier-Docs
     Tier-Web
     # A standing failure keeps its own want and its own reason, so a tier can never
     # green-wash a known-red row by leaving it out.
-    Run-Node 'plan-refs' 'tools\plan-refs.js' 1 120
+    Run-Node 'plan-refs' 'tools\plan-refs.js' 1 120 $PLANREFS
     Note 'plan-refs want=1 is a standing failure: docs\plan\76-* cites line numbers from before the files moved into the desktop crate'
     Note "tier-3-measured-head=$(git rev-parse HEAD)"
     Note 'a card may quote this verdict only if its commits are contained in that sha'

@@ -14,11 +14,20 @@
 //                                     4 a group could not be measured (a compile error is
 //                                     never counted as a falsification)
 //
-// Two honesty rules the shape exists to hold:
+// Four honesty rules the shape exists to hold:
 //   * a compile error is NOT a fired case. It is reported as not measured, because a break
 //     that stops the crate building proves the compiler works, not that the test does.
 //   * a stale anchor is NOT a pass. A case whose code moved stops breaking the rule it
-//     names, and a silent non-break is worse than no case.
+//     names, and a silent non-break is worse than no case. --verify also reads the test name
+//     itself: a case naming a test that is not in the tree is stale before anything is built.
+//   * a red or unreadable baseline is NOT a pass. The named test has to appear in a baseline
+//     whose own `test result:` rows say nothing failed, or the break attributes nothing.
+//   * no log is NOT a result. A group whose command wrote nothing, or wrote an empty file,
+//     answers not measured — reading a log from an earlier round is how a tier once answered
+//     in 0 s for a run that never happened.
+//
+// A test's answer is read from cargo's rows, never off the line naming it: the scratch vault's
+// mlock refusal is written straight to stderr and lands in the middle of `test <name> ... ok`.
 //
 // Breaks are applied a group at a time — every case in a group lands at once, the suite
 // runs once, and each case is attributed to the test it names. One compile per group
@@ -32,6 +41,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const { rules: noiseRules } = require('./test-noise.js');
 
 const ROOT = path.join(__dirname, '..');
 const DESKTOP = 'cargo test -p goonflow-desktop --lib';
@@ -122,7 +132,7 @@ const CASES = [
         to: 'serde_json::to_value(SiteRow {\n            needs_cookie: true,\n            site: "f95".into(),',
       },
     ],
-    expect: 'tests::the_cookie_box_gates_on_one_row_and_not_two',
+    expect: 'integration_tests::the_cookie_box_gates_on_one_row_and_not_two',
   },
   {
     name: 'the-rar-path-writes-into-an-existing-folder',
@@ -234,12 +244,29 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel));
 
 // Every edit must be present exactly once, or the case is stale. Checked before any write
 // so a stale case cannot leave a half-broken tree.
+// A case that names a test which does not exist cannot fire, and --run would have to build the
+// crate to find that out. This is the cheap half: the test's own name has to exist in the tree.
+// The exact module path is checked at run time by the baseline, because only cargo knows it — and
+// that is how a wrong prefix was caught (measured 2026-12-31: the cookie case said
+// `tests::…`, the test lives in `mod integration_tests` in lib.rs:3959).
+function expectNameExists(name) {
+  const last = name.split('::').pop();
+  const r = spawnSync('git', ['grep', '-l', `fn ${last}`, '--', 'apps', 'crates'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  });
+  return r.status === 0;
+}
+
 function verifyCase(c) {
   const problems = [];
   for (const e of c.edits) {
     const n = count(read(c.file), Buffer.from(e.from, 'utf8'));
     if (n === 0) problems.push('anchor not found');
     else if (n > 1) problems.push(`anchor occurs ${n} times`);
+  }
+  if (c.expect && !expectNameExists(c.expect)) {
+    problems.push(`no \`fn ${c.expect.split('::').pop()}\` in the tracked tree — the case names a test that does not exist`);
   }
   return problems;
 }
@@ -267,18 +294,107 @@ function restoreAll(backups) {
   return rows;
 }
 
+// Runs a suite and keeps its whole stream. No shell redirect: `cmd /c "prog > "C:\path" 2>&1"`
+// fails with "The filename, directory name, or volume label syntax is incorrect" — cmd's quote
+// stripping eats the target — and then reads a log that is not there, which is how a whole
+// mutate tier answered in 0 s (measured 2026-12-31). So the child writes the file itself, and a
+// log that cannot be created or comes back empty is reported as not measured rather than read.
 const runSuite = (cmd, log) => {
   const t0 = Date.now();
-  const r = spawnSync('cmd', ['/c', `${cmd} > "${path.join(__dirname, log)}" 2>&1`], { cwd: ROOT });
-  const text = fs.readFileSync(path.join(__dirname, log), 'utf8');
-  return { exit: r.status, secs: Math.round((Date.now() - t0) / 1000), text };
+  const out = path.join(__dirname, log);
+  try { fs.rmSync(out); } catch {}
+  const [prog, ...rest] = cmd.split(' ');
+  const fd = fs.openSync(out, 'w');
+  let r;
+  let spawnError = null;
+  try {
+    r = spawnSync(prog, rest, { cwd: ROOT, stdio: ['ignore', fd, fd] });
+  } catch (e) {
+    spawnError = e.code || String(e.message).slice(0, 60);
+  }
+  fs.closeSync(fd);
+  const secs = Math.round((Date.now() - t0) / 1000);
+  if (!fs.existsSync(out)) {
+    return { exit: r ? r.status : null, secs, text: '', missing: `no log written (${spawnError || `spawn ${prog} exited ${r && r.status}`})` };
+  }
+  const text = fs.readFileSync(out, 'utf8');
+  if (!text.trim()) {
+    return { exit: r ? r.status : null, secs, text, missing: `the log is empty (${out})` };
+  }
+  return { exit: r ? r.status : null, secs, text };
 };
 
-const failedTests = (text) =>
-  new Set([...text.matchAll(/^test ([\w:]+) \.\.\. FAILED/gm)].map((m) => m[1]));
+// A test's answer is read from cargo's own rows, never off the line that names the test.
+// Measured on the 319 MB desktop baseline: 280 lines start with `test ` and only 234 end in
+// `ok` / `FAILED` / `ignored`. The scratch vault's mlock refusal is written by the C library
+// straight to the process's stderr, so it lands in the middle of cargo's line, and the word
+// `ok` went out on a line of its own (that log, line 2538724). Reading the line would call a
+// green run red. So:
+//   a `test result:` row decides whether a run was green,
+//   a name starting a `test ` line shows the test ran — and in a run whose own rows say no
+//     test failed, ran and passed are the same thing,
+//   a failing name comes from `---- <name> stdout ----` and from the list cargo prints under
+//     its last `failures:` header, neither of which the splice touches.
+// The noise rule still comes from tools\test-noise.txt - one rule, not a copy here.
+const noiseClean = (text) => {
+  let out = text;
+  // 'gm': one of the rules is anchored with ^, and the splice puts it in the middle of a line.
+  for (const re of noiseRules()) out = out.replace(new RegExp(re.source, 'gm'), '');
+  return out;
+};
 
-const compileErrors = (text) =>
-  [...text.matchAll(/^(error\[E\d+\]:|error: could not compile|error: aborting due to)/gm)].map((m) => m[0]);
+const ranTests = (text) =>
+  new Set([...text.matchAll(/^test ([\w:]+) \.\.\./gm)].map((m) => m[1]));
+
+const failedTests = (text) => {
+  const out = new Set();
+  for (const m of noiseClean(text).matchAll(/^test ([\w:]+) \.\.\. FAILED/gm)) out.add(m[1]);
+  for (const m of text.matchAll(/^---- ([\w:]+) stdout ----$/gm)) out.add(m[1]);
+  const at = text.lastIndexOf('\nfailures:');
+  if (at >= 0) {
+    for (const line of text.slice(at).split(/\r?\n/).slice(1)) {
+      const m = line.match(/^ {4}([\w:]+)$/);
+      if (!m) break;
+      out.add(m[1]);
+    }
+  }
+  return out;
+};
+
+// cargo's own totals, summed over every target it ran in this one invocation.
+const testTotals = (text) => {
+  let passed = 0;
+  let failed = 0;
+  let ignored = 0;
+  let rows = 0;
+  for (const m of text.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)) {
+    passed += Number(m[1]);
+    failed += Number(m[2]);
+    ignored += Number(m[3]);
+    rows++;
+  }
+  return { passed, failed, ignored, rows };
+};
+
+// A run that never reached a test is not a falsification: it answers "the build works" or "the
+// build does not", and either way it cannot attribute anything to a break. Measured 2026-12-31:
+// `--run` outside the dev env died in `dav1d-sys` (exit 101) and the tool still printed "every
+// named test passes before a break", because this list missed `failed to run custom build
+// command`. Note what is *not* here: `error: test failed, to rerun pass` is a test failing, not
+// a build that stopped, and crediting that as a build error would hide real falsifications.
+const buildErrors = (text) => {
+  const lines = [...text.matchAll(
+    /^(error\[E\d+\]:|error: could not compile|error: aborting due to|error: failed to run custom build command|error: linking|error: could not find)/gm,
+  )].map((m) => m[0]);
+  // "warning: build failed, waiting for other jobs to finish" is the line cargo prints when a
+  // build script died, and it is indented under the error, so it cannot be line-anchored.
+  const warned = text.match(/\bbuild failed\b/);
+  return warned ? lines.concat(['build failed']) : lines;
+};
+
+// The named test has to have *run* before the break, in a run cargo itself called green, or the
+// break proves nothing about it.
+const missingInBaseline = (cases, ran) => cases.map((c) => c.expect).filter((e) => !ran.has(e));
 
 const argv = process.argv.slice(2);
 const arg = (n) => argv.indexOf(n);
@@ -327,10 +443,16 @@ if (arg('--self-check') >= 0) {
     console.log(`${ok ? 'guard' : 'GUARD FAILED'} ${label}`);
   };
 
+  const EXPECT = 'extract::tests::a_split_rar_is_refused_by_name_and_writes_nothing_next_to_itself';
+  const PASSED = 'extract::tests::an_empty_rar_and_a_fake_rar_say_so_and_invent_no_folder';
+  // The mlock refusal exactly as it arrived in the desktop baseline, spliced into cargo's own
+  // line so the marker went out on the line after it.
+  const NOISE = '2026-12-31 23:10:32.837: ERROR MEMORY sqlcipher_mlock: VirtualLock() returned 0 LastError=1453';
+
   const sample = [
     'running 24 tests',
-    'test extract::tests::a_split_rar_is_refused_by_name_and_writes_nothing_next_to_itself ... FAILED',
-    'test extract::tests::an_empty_rar_and_a_fake_rar_say_so_and_invent_no_folder ... ok',
+    `test ${EXPECT} ... FAILED`,
+    `test ${PASSED} ... ok`,
     'failures:',
     '',
     'test result: FAILED. 23 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out',
@@ -338,28 +460,65 @@ if (arg('--self-check') >= 0) {
     'error: test failed, to rerun pass `-p goonflow-desktop --lib`',
   ].join('\n');
 
+  // Each ghost carries a real expect, so only the rule the guard is about can fire. Anchors are
+  // built at runtime: written as a literal, an anchor is found twice in this file — once in the
+  // code and once in the literal — which is the trap this guard exists to catch, and it caught
+  // this script's own fixture first (measured 2026-12-31: the census guard failed because the
+  // comment that named the anchor contained the anchor).
+  const ANCHOR = ['function verify', 'Case(c) {'].join('');
+  const TWICE = ['ret', 'urn '].join('');
   const ghost = {
     name: 'self-check',
     file: 'tools/mutate.js',
     // Built at runtime on purpose: written as a literal it would sit in this file and be
     // found, which is exactly the trap this guard was written to catch.
     edits: [{ from: ['absent', 'anchor', 'not-in-any-file'].join('-'), to: 'x' }],
-    expect: 'extract::tests::whatever',
+    expect: EXPECT,
   };
   check('an anchor that is not in the file is reported stale, not as a pass', verifyCase(ghost).length > 0);
 
   const twice = {
     name: 'self-check',
-    file: 'tools/mutate.js',
-    edits: [{ from: 'const', to: 'const' }],
-    expect: 'x',
+    file: 'tools/test-noise.js',
+    edits: [{ from: TWICE, to: TWICE }, { from: TWICE, to: TWICE }],
+    expect: EXPECT,
   };
-  check('an anchor that hits twice is reported as ambiguous, not applied on a guess', verifyCase(twice).length > 0);
+  check('an anchor that hits more than once is reported as ambiguous, not applied on a guess', verifyCase(twice).length === 2);
 
-  check('a crate that stopped compiling is not counted as a fired case', compileErrors('error: could not compile `goonflow-desktop` (lib test) in 4.2s').length > 0);
-  check('the named test is read out of a cargo run', failedTests(sample).has('extract::tests::a_split_rar_is_refused_by_name_and_writes_nothing_next_to_itself'));
-  check('a run where the named test passed is not credited as a fire', !failedTests(sample.replace(/FAILED/g, 'ok')).has('extract::tests::a_split_rar_is_refused_by_name_and_writes_nothing_next_to_itself'));
-  check('a cargo "test failed" summary line is not read as a compile error', compileErrors('error: test failed, to rerun pass').length === 0);
+  const wrongName = { name: 'self-check', file: 'tools/mutate.js', edits: [{ from: ANCHOR, to: ANCHOR }], expect: 'extract::tests::no-such-test-in-this-repo' };
+  check('a case naming a test that is not in the tree is stale before anything is built', verifyCase(wrongName).length > 0);
+  check('a case naming a test that is in the tree is not called stale by the name census', verifyCase({ ...wrongName, expect: EXPECT }).length === 0);
+
+  check('a crate that stopped compiling is not counted as a fired case', buildErrors('error: could not compile `goonflow-desktop` (lib test) in 4.2s').length > 0);
+  check('a build script that died is caught, not read as a run that simply had no failures',
+    buildErrors(['error: failed to run custom build command for `dav1d-sys v0.8.3`', 'warning: build failed, waiting for other jobs to finish...'].join('\n')).length > 0);
+  check('the named test is read out of a cargo run', failedTests(sample).has(EXPECT));
+  check('a run where the named test passed is not credited as a fire', !failedTests(sample.replace(/FAILED/g, 'ok')).has(EXPECT));
+  check('a cargo "test failed" summary line is not read as a build error', buildErrors('error: test failed, to rerun pass').length === 0);
+  check('a baseline with a failing test in it is never called green', testTotals(sample).failed === 1);
+  check('a baseline whose totals say nothing failed is called green', testTotals(sample.replace(/FAILED\. 23 passed; 1 failed/, 'ok. 24 passed; 0 failed')).failed === 0);
+  check('a test line the mlock refusal was spliced into still counts as having run',
+    ranTests([`test ${EXPECT} ... ${NOISE}`, 'ok'].join('\n')).has(EXPECT));
+  check('a run whose test lines were spliced apart is still read as green, not red',
+    testTotals([`test ${EXPECT} ... ${NOISE}`, 'ok', 'test result: ok. 1 passed; 0 failed; 0 ignored'].join('\n')).failed === 0 &&
+      failedTests([`test ${EXPECT} ... ${NOISE}`, 'ok', 'test result: ok. 1 passed; 0 failed; 0 ignored'].join('\n')).size === 0);
+  check('a failing test is still named when its cargo line was spliced and the marker lost',
+    failedTests([
+      `test ${EXPECT} ... ${NOISE}`,
+      'FAILED',
+      '',
+      `---- ${EXPECT} stdout ----`,
+      'thread\'main\' panicked at x:1',
+      '',
+      'failures:',
+      `    ${EXPECT}`,
+      '',
+      'test result: FAILED. 0 passed; 1 failed; 0 ignored',
+    ].join('\n')).has(EXPECT));
+  check('a named test that did not run in the baseline is named before any break is applied',
+    missingInBaseline([{ expect: 'extract::tests::a_7z_answered_by_name_rather_than_by_an_empty_folder' }], ranTests(sample)).length === 1);
+  check('a named test that did run in the baseline is not reported missing',
+    missingInBaseline([{ expect: PASSED }], ranTests(sample)).length === 0);
 
   console.log(`${fired}/${guards} self-check guards OK`);
   console.log(fired === guards ? 'VERDICT: every guard can fire' : 'VERDICT: a guard stopped working');
@@ -436,22 +595,47 @@ for (const [group, g] of Object.entries(GROUPS)) {
   // before anything is broken, and stands in for the green run after the restore,
   // because the restore is verified byte-for-byte against what was read here.
   const base = runSuite(g.cmd, `baseline-${g.log}`);
-  const baseCompile = compileErrors(base.text);
-  if (baseCompile.length) {
-    console.log(`${group} group NOT MEASURED — the suite does not build before any break: ${baseCompile[0]}`);
+  if (base.missing) {
+    console.log(`${group} group NOT MEASURED — the baseline produced nothing to read: ${base.missing}`);
     notMeasured += mine.length;
     continue;
   }
-  console.log(`${group} baseline ${g.cmd} exit=${base.exit} ${base.secs}s — every named test passes before a break`);
+  const baseBuild = buildErrors(base.text);
+  if (baseBuild.length) {
+    console.log(`${group} group NOT MEASURED — the suite does not build before anything is broken: ${baseBuild[0]}`);
+    if (/dav1d-sys|pkg-config/.test(base.text)) {
+      console.log(`  ${group} hint: the log names dav1d-sys / pkg-config, which is the dev env. Run \`. tools\\dev-env.ps1\` first, or run tools\\gate.ps1 -Tier mutate, which sources it`);
+    }
+    notMeasured += mine.length;
+    continue;
+  }
+  const baseFails = failedTests(base.text);
+  const baseTotals = testTotals(base.text);
+  const ran = ranTests(base.text);
+  const absent = missingInBaseline(mine, ran);
+  if (base.exit !== 0 || baseTotals.rows === 0 || baseTotals.failed || baseFails.size || absent.length) {
+    const why = baseTotals.rows === 0
+      ? 'the log holds no `test result:` row, so nothing was read about what ran'
+      : `${baseTotals.failed} test(s) already failing`;
+    console.log(`${group} group NOT MEASURED — the baseline is not green (exit ${base.exit}, ${why}). A red baseline cannot attribute a failure to a break`);
+    if (absent.length) console.log(`  named test(s) that do not appear in the baseline run: ${absent.join(', ')}`);
+    notMeasured += mine.length;
+    continue;
+  }
+  console.log(`${group} baseline ${g.cmd} exit=0 ${base.secs}s — cargo's own rows: ${baseTotals.passed} passed, ${baseTotals.failed} failed, ${baseTotals.ignored} ignored; all ${mine.length} named test(s) ran in that green run, before any break`);
 
   for (const c of mine) applyCase(c, backups);
   const broke = runSuite(g.cmd, g.log);
-  const compile = compileErrors(broke.text);
-  if (compile.length) {
-    console.log(`${group} group NOT MEASURED — a break stopped the crate building, which is not a falsification: ${compile[0]}`);
+  const build = buildErrors(broke.text);
+  if (broke.missing) {
+    console.log(`${group} group NOT MEASURED — the broken run produced nothing to read: ${broke.missing}. The files are restored below, byte-exact.`);
+    notMeasured += mine.length;
+  } else if (build.length) {
+    console.log(`${group} group NOT MEASURED — a break stopped the crate building, which is not a falsification: ${build[0]}`);
     notMeasured += mine.length;
   } else {
     const fails = failedTests(broke.text);
+    const brokeTotals = testTotals(broke.text);
     for (const c of mine) {
       const ok = fails.has(c.expect);
       console.log(`${c.name} ${ok ? 'FIRED' : 'DID NOT FIRE'} — expected ${c.expect} in a run of exit ${broke.exit} (${c.says})`);
@@ -459,7 +643,7 @@ for (const [group, g] of Object.entries(GROUPS)) {
       fired.set(c.name, ok);
     }
     console.log(
-      `${group} broken run exit=${broke.exit} ${broke.secs}s, ${fails.size} test(s) failed: ${[...fails].join(', ')}`
+      `${group} broken run exit=${broke.exit} ${broke.secs}s, cargo's rows say ${brokeTotals.failed} failed (${brokeTotals.passed} passed), ${fails.size} failing name(s) read: ${[...fails].join(', ')}`
     );
   }
 
