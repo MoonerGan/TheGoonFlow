@@ -704,6 +704,15 @@ pub struct Term {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Query {
     pub terms: Vec<Term>,
+    /// Indices into `terms` at which that term is OR-ed with the ones before it — the
+    /// box's `~` (#96: *"`~` means OR, composition follows SQL"*). Ascending, and never
+    /// containing 0, because `parse_terms` refuses an OR with an empty side. Empty means
+    /// the whole query is one AND, which is every query this grammar wrote before #96.
+    /// The flat list stays what the chip row and every existing reader walk; the
+    /// branches are this list cut at these indices, and [`Query::plan_with`] is the one
+    /// place that turns the cut back into SQL. `parse_terms` is the only producer, so
+    /// the two fields cannot drift apart on their own.
+    pub or_before: Vec<usize>,
     /// The `sort:` terms, in the order they were typed (#90). They live apart from
     /// `terms` because they order the grid instead of selecting from it: nothing that
     /// builds a `WHERE` fragment ever sees one, so no planner path has to remember to
@@ -803,8 +812,37 @@ impl Query {
                 }
             }
         }
+        // #96's `~`: the terms are one AND unless `or_before` marks a term as the far
+        // side of an OR. Composition follows SQL, and SQL binds AND tighter than OR —
+        // `a b ~ c` is `(a AND b) OR c`, not `a AND (b OR c)`. Each branch is
+        // parenthesised and the whole thing is wrapped, so the text keeps its shape
+        // wherever a caller splices it into a wider `WHERE` (db.rs writes
+        // `AND (plan.sql)`, the tests write `WHERE {sql}`, and neither has to know
+        // which shape this query came in). A query with no `~` produces exactly the
+        // joined text every earlier measurement was taken on.
+        let mut branches: Vec<String> = Vec::new();
+        let mut current: Vec<String> = Vec::new();
+        for (i, one) in fragments.into_iter().enumerate() {
+            if self.or_before.contains(&i) && !current.is_empty() {
+                branches.push(std::mem::take(&mut current).join(" AND "));
+            }
+            current.push(one);
+        }
+        branches.push(current.join(" AND "));
+        let sql = if branches.len() == 1 {
+            branches.pop().unwrap_or_default()
+        } else {
+            format!(
+                "({})",
+                branches
+                    .iter()
+                    .map(|b| format!("({b})"))
+                    .collect::<Vec<String>>()
+                    .join(" OR ")
+            )
+        };
         Plan {
-            sql: fragments.join(" AND "),
+            sql,
             params,
             unmeasured,
             shapes,
@@ -984,6 +1022,26 @@ fn keyword_hint(scope: Scope) -> String {
         .join(" ")
 }
 
+/// The box's OR token, one `~` standing on its own in the token stream (#96's
+/// ruling: *"`~` means OR"*). `tokenize` emits one for every `~` typed — alone, or
+/// stuck between two terms as in `lactat*~big_breasts` — and [`parse_terms`] cuts
+/// the term list at each one. It is a token rather than a Term: an OR joins terms,
+/// it is not itself a term, so it earns no chip and no row-filter of its own.
+const OR_TOKEN: &str = "~";
+
+/// The refusal for an `~` left hanging on one side. One sentence naming the token,
+/// because the ruling says the box assumes the person knows what they typed — a
+/// malformed query answers with the parse's own refusal and no advice (#96).
+fn dangling_or(token: &str) -> ParseError {
+    bad(
+        OR_TOKEN,
+        format!(
+            "`~` matches either side, so it needs a term on both sides - write {token} \
+             ~ big_breasts, with something before it and something after"
+        ),
+    )
+}
+
 /// Parse an explicit list of tokens. [`parse`] is exactly this over
 /// [`tokenize`], and the autocomplete path needs the token-list form: the token
 /// being typed has to come off the end before the rest can be understood.
@@ -1001,13 +1059,55 @@ fn parse_terms(tokens: &[String], scope: Scope) -> Result<Query, ParseError> {
     }
     let mut terms: Vec<Term> = Vec::with_capacity(tokens.len());
     let mut sorts: Vec<Sort> = Vec::new();
+    let mut or_before: Vec<usize> = Vec::new();
+    // Every branch an `~` closes must hold at least one term that selects rows: a
+    // leading `~`, two of them in a row, a trailing one, and a branch holding only
+    // a `sort:` are all the same shape to the parser — an empty side.
+    let mut branch_has_selector = false;
+    let mut pending_or = false;
     for token in tokens {
+        if token == OR_TOKEN {
+            if !branch_has_selector {
+                return Err(dangling_or("lactat*"));
+            }
+            pending_or = true;
+            branch_has_selector = false;
+            continue;
+        }
         match parse_term(token, scope)? {
-            Parsed::Term(term) => terms.push(term),
-            Parsed::Sort(sort) => sorts.push(sort),
+            Parsed::Term(term) => {
+                if pending_or {
+                    or_before.push(terms.len());
+                    pending_or = false;
+                }
+                branch_has_selector = true;
+                terms.push(term);
+            }
+            Parsed::Sort(sort) => {
+                // A `sort:` is the one term the WHERE never sees, so it cannot be an
+                // OR's operand: `a ~ sort:title` would leave its branch with nothing
+                // to select on. #90 already refuses it behind a `-` for the same
+                // reason; the `~` side gets the same refusal.
+                if pending_or {
+                    return Err(bad(
+                        token,
+                        "`sort:` orders the grid, it does not select rows, so it cannot \
+                         be the far side of a `~` - write sort:title before the first \
+                         term, as in sort:title lactat* ~ big_breasts",
+                    ));
+                }
+                sorts.push(sort);
+            }
         }
     }
-    Ok(Query { terms, sorts })
+    if pending_or {
+        return Err(dangling_or("lactat*"));
+    }
+    Ok(Query {
+        terms,
+        or_before,
+        sorts,
+    })
 }
 
 /// Parse the query box's contents for a view. An empty box is an empty query,
@@ -1058,6 +1158,17 @@ fn invisible_or_lookalike(c: char) -> Option<&'static str> {
     }
     if c == '\u{ff1a}' {
         return Some("a colon that is not the ':' this grammar uses");
+    }
+    // #96 spent `~` and `*` as grammar characters, so a fullwidth lookalike of
+    // either is the same trap the dash and colon cases exist for: a term like
+    // U+FF5E + "big" reads as an OR and is not one, and U+FF0A + "word" reads as
+    // a glob and is not one. Named by codepoint rather than spelled, the rule
+    // this file already keeps.
+    if c == '\u{ff5e}' {
+        return Some("a tilde that is not the '~' this grammar uses");
+    }
+    if c == '\u{ff0a}' {
+        return Some("a star that is not the '*' this grammar uses");
     }
     if matches!(c, '\u{ff1d}' | '\u{2212}' | '\u{2264}' | '\u{2265}') {
         return Some("a comparison sign this grammar cannot read");
@@ -1192,7 +1303,11 @@ fn wrong_view_keyword(token: &str, scope: Scope) -> bool {
 
 /// Splits on whitespace while keeping a `"…"` run together, wherever the quote
 /// starts — that is what lets `circle:"Red Sun"` and `"summer witch"` work, and
-/// quoting is the only place a space survives (plan §4).
+/// quoting is the only place a space survives (plan §4). A `~` outside quotes
+/// splits on its own, wherever it sits: `a~b` and `a ~ b` arrive as the same
+/// three tokens, so the one `~` the ruling named has one meaning (#96). Inside
+/// quotes the character is data, exactly like the `-` and `:` that stay literal
+/// there.
 fn tokenize(input: &str) -> Result<Vec<String>, ParseError> {
     let mut out: Vec<String> = Vec::new();
     let mut current: Option<String> = None;
@@ -1205,6 +1320,13 @@ fn tokenize(input: &str) -> Result<Vec<String>, ParseError> {
             if let Some(token) = current.take() {
                 out.push(token);
             }
+            continue;
+        }
+        if c == '~' {
+            if let Some(token) = current.take() {
+                out.push(token);
+            }
+            out.push(OR_TOKEN.to_string());
             continue;
         }
         if c == '"' {
@@ -2295,19 +2417,56 @@ pub(crate) const ORIGINAL_MEDIA_ROW: &str = "kind IN ('full','video')";
 const STILL_IMAGE: &str = "EXISTS (SELECT 1 FROM media AS m WHERE m.item_id = items.id \
                            AND m.kind = 'full' AND m.animated = 0)";
 
-/// LIKE wildcards and the escape character in a typed phrase are literal
-/// characters: a title that really contains `_` (and in this library most do)
-/// must not match as a one-character wildcard.
+/// The LIKE pattern for a typed phrase: wrapped in `%` both sides (it searches
+/// *inside* the title), and every character LIKE would read as a wildcard is
+/// escaped — a title that really contains `_` (and in this library most do) must
+/// not match as a one-character wildcard. One character is grammar, not data: a
+/// typed `*` becomes the wildcard, which is #96's ruling spent on phrases too
+/// ("a phrase with a glob inside it" is on the ruling's own test list). A literal
+/// `*` in a title is then untypeable, exactly as a literal `-` mid-term is
+/// untypeable — the box assumes the person knows what they typed.
 fn like_pattern(phrase: &str) -> String {
     let mut out = String::with_capacity(phrase.len() + 2);
     out.push('%');
     for c in phrase.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            out.push('\\');
+        match c {
+            '*' => out.push('%'),
+            '%' | '_' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
         }
-        out.push(c);
     }
     out.push('%');
+    out
+}
+
+/// Is a typed tag name a glob? A `*` anywhere makes it one (#96: `big*`, `*ation`,
+/// `lac*tion`). Nothing else is a wildcard — `?` does not exist in this grammar,
+/// and `_` keeps being the literal character an exact tag term has always matched
+/// it as.
+fn is_glob(name: &str) -> bool {
+    name.contains('*')
+}
+
+/// The LIKE pattern a glob name turns into: every `*` becomes `%`, and every
+/// character LIKE would otherwise read as a wildcard — `%`, `_`, and the escape
+/// character itself — is escaped, so `big_rock*` still matches the underscore the
+/// tag really spells. Pair it with `ESCAPE '\\'`, the same escape the phrase
+/// pattern above uses.
+fn glob_to_like(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for c in name.chars() {
+        match c {
+            '*' => out.push('%'),
+            '%' | '_' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
     out
 }
 
@@ -2343,9 +2502,6 @@ fn fragment(node: &Node, negated: bool, params: &mut Vec<Value>, shape: TagShape
     };
     match node {
         Node::Tag { name } => {
-            let (a, b) = (name.clone(), name.clone());
-            params.push(Value::Text(a));
-            params.push(Value::Text(b));
             // The match is parenthesised, and not for tidiness: the probe's lead ends in
             // `it.item_id = items.id AND `, so a bare `x OR y` here would parse as
             // `(correlated AND fold-match) OR (name-match)` and the EXISTS would answer
@@ -2355,16 +2511,35 @@ fn fragment(node: &Node, negated: bool, params: &mut Vec<Value>, shape: TagShape
             } else {
                 TAG_SEMI
             };
-            format!("{lead}(t.fold = ? OR t.name = ?))")
+            if is_glob(name) {
+                // A typed `*` stands for the set of tags it matches (#96). LIKE is
+                // the whole mechanism - the ruling says composition follows SQL, and
+                // this is SQL's own answer, index and all: a term whose left side is
+                // fixed still starts with a constant prefix, and one that opens with
+                // `*` scans the tag words, which is the class the card measured.
+                let pattern = glob_to_like(name);
+                params.push(Value::Text(pattern.clone()));
+                params.push(Value::Text(pattern));
+                format!("{lead}(t.fold LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\'))")
+            } else {
+                params.push(Value::Text(name.clone()));
+                params.push(Value::Text(name.clone()));
+                format!("{lead}(t.fold = ? OR t.name = ?))")
+            }
         }
         Node::ExactTag { name } => {
-            params.push(Value::Text(name.clone()));
             let lead = if shape == TagShape::Probe {
                 TAG_PROBE
             } else {
                 TAG_SEMI
             };
-            format!("{lead}(t.name = ?))")
+            if is_glob(name) {
+                params.push(Value::Text(glob_to_like(name)));
+                format!("{lead}(t.name LIKE ? ESCAPE '\\'))")
+            } else {
+                params.push(Value::Text(name.clone()));
+                format!("{lead}(t.name = ?))")
+            }
         }
         Node::Title { phrase } => {
             let pattern = like_pattern(phrase);
@@ -2966,6 +3141,10 @@ mod tests {
         "-type:video length<30s",
         "rating=3",
         "circle:renpy -rating:>3",
+        "lactat* ~ big_breasts",
+        "-lact*tion tag:fem*le source:local",
+        "\"big*dre\" -anal circle:Red*S",
+        "size>100mb ~ type:video stored:link",
     ];
 
     /// The invariant behind the per-example tests: a fragment and its bound
@@ -5477,5 +5656,270 @@ mod tests {
             format!("m.{}", ORIGINAL_MEDIA_ROW),
             "the subquery and the trigger disagree about which media rows carry a fact"
         );
+    }
+
+    // ---- #96's ruling: `*` anywhere in a tag, `~` is OR, SQL composition ------
+
+    /// The fixture library plus the tag words the globs and the OR aim at. Fixture
+    /// names throughout, same house rule as `fixture_content` above.
+    fn globbed_library() -> rusqlite::Connection {
+        let conn = seeded_library();
+        for (id, tag) in [
+            ("i_huge", "fixture_lactation"),
+            ("i_small", "fixture_corset_lactating"),
+            ("i_site_only", "fixture_big_breasts"),
+        ] {
+            crate::db::add_item_tag(&conn, id, tag, crate::db::TYPE_CONTENT).unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn a_glob_matches_mid_word_at_either_end_and_both() {
+        let conn = globbed_library();
+        // Mid-word is the ruling's own shape (`lact*tion`), and a leading-only glob
+        // still matches - both named on the ruling's test list.
+        assert_eq!(matched(&conn, "fixture_lac*ation"), vec!["i_huge"]);
+        assert_eq!(matched(&conn, "*ation"), vec!["i_huge"]);
+        assert_eq!(matched(&conn, "*lact*"), vec!["i_huge", "i_small"]);
+        // A term without `*` keeps the exact match the measurements were taken on,
+        // and its `_` is still the literal character of the tag name, not a
+        // one-character wildcard.
+        assert_eq!(matched(&conn, "fixture_lactation"), vec!["i_huge"]);
+        assert_eq!(matched(&conn, "fixture_lac_ation"), Vec::<String>::new());
+        // SQLite's own LIKE folds ASCII case, so a glob reads case-insensitively
+        // while the exact term stays case-sensitive - assert what SQL gives rather
+        // than inventing a rule. (The exact half is `keywords_are_case_insensitive
+        // _and_tag_names_are_not` above.)
+        assert_eq!(matched(&conn, "FIXTURE_LAC*"), vec!["i_huge"]);
+        let plan = media("fixture_lac*ation").plan();
+        assert!(
+            plan.sql.contains("t.fold LIKE ? ESCAPE"),
+            "a glob term is not written as LIKE: {}",
+            plan.sql
+        );
+        assert!(
+            !media("fixture_lactation").plan().sql.contains("LIKE"),
+            "an exact term moved onto LIKE: {}",
+            media("fixture_lactation").plan().sql
+        );
+    }
+
+    #[test]
+    fn a_glob_becomes_a_like_pattern_and_every_other_wildcard_stays_literal() {
+        assert_eq!(glob_to_like("lac*tion"), "lac%tion");
+        assert_eq!(glob_to_like("*a*b*"), "%a%b%");
+        assert_eq!(glob_to_like("a*_b%c\\d"), "a%\\_b\\%c\\\\d");
+        assert!(!is_glob("plain_name"));
+        assert!(is_glob("*"));
+        // The phrase side keeps its own wrapping and its own escapes, and now
+        // spends `*` as the wildcard the ruling named.
+        assert_eq!(like_pattern("plain"), "%plain%");
+        assert_eq!(like_pattern("i_h*"), "%i\\_h%%");
+        assert_eq!(like_pattern("a*b_c%d\\e"), "%a%b\\_c\\%d\\\\e%");
+    }
+
+    #[test]
+    fn the_dash_negates_a_glob() {
+        let conn = globbed_library();
+        // `-lac*tion` excludes the glob's set, not one literal name: the item the
+        // glob matches drops out, and everything else stays - including the rows
+        // with no tags, because "no tag matches" is honestly true of them.
+        assert_eq!(
+            matched(&conn, "-fixture_lac*ation"),
+            vec![
+                "i_both_sites",
+                "i_diskonly",
+                "i_local_only",
+                "i_site_only",
+                "i_small",
+                "i_two_sides"
+            ]
+        );
+        let plan = media("-fixture_lac*ation").plan();
+        assert!(
+            plan.sql.starts_with("NOT EXISTS (SELECT 1 FROM item_tags")
+                && plan.sql.contains("t.fold LIKE ? ESCAPE"),
+            "the glob negation is not the NOT-wrapped probe the exact term has: {}",
+            plan.sql
+        );
+    }
+
+    #[test]
+    fn a_tilde_between_terms_is_an_or_and_cuts_the_plan_into_branches() {
+        let conn = globbed_library();
+        assert_eq!(
+            matched(&conn, "fixture_lactation ~ fixture_big_breasts"),
+            vec!["i_huge", "i_site_only"]
+        );
+        // Spaces around the `~` change nothing: `tokenize` splits on it wherever it
+        // sits, so the card's `( a ~ b )` and the cramped `a~b` are one query.
+        assert_eq!(
+            matched(&conn, "fixture_lactation~fixture_big_breasts"),
+            vec!["i_huge", "i_site_only"]
+        );
+        // The card's three-sided example.
+        assert_eq!(
+            matched(
+                &conn,
+                "fixture_lactation ~ fixture_corset_lactating ~ fixture_big_breasts"
+            ),
+            vec!["i_huge", "i_site_only", "i_small"]
+        );
+        // A glob and an exact term are one OR, and a negated side is `-` over one
+        // side only: `a ~ -b` is "a, or not b".
+        assert_eq!(
+            matched(&conn, "fixture_lac* ~ fixture_big_breasts"),
+            vec!["i_huge", "i_site_only"]
+        );
+        let query = media("fixture_lactation ~ fixture_big_breasts ~ fixture_corset_lactating");
+        assert_eq!(query.or_before, vec![1, 2]);
+        assert!(media("fixture_lactation fixture_big_breasts")
+            .or_before
+            .is_empty());
+        let sql = media("fixture_lactation ~ fixture_big_breasts").plan().sql;
+        assert!(sql.starts_with("((") && sql.ends_with("))"), "{sql}");
+        assert!(sql.contains(") OR ("), "no OR join in {sql}");
+    }
+
+    #[test]
+    fn a_tilde_inside_a_field_term_ors_predicates() {
+        let conn = globbed_library();
+        // `~` composes with `field:` terms, which is the ruling's "how it composes
+        // with tag:" - both sides are predicates now, not bare tags.
+        assert_eq!(
+            matched(&conn, "tag:fixture_lactation ~ tag:fixture_big_breasts"),
+            vec!["i_huge", "i_site_only"]
+        );
+        assert_eq!(
+            matched(&conn, "source:local ~ fixture_big_breasts"),
+            vec!["i_both_sites", "i_diskonly", "i_local_only", "i_site_only"]
+        );
+        // A `tag:` value globs the same way a bare tag does; the exact-name contract
+        // still holds for a value without `*`.
+        assert_eq!(matched(&conn, "tag:fixture_lac*"), vec!["i_huge"]);
+        let sql = media("tag:fixture_lac*").plan().sql;
+        assert!(
+            sql.contains("t.name LIKE ? ESCAPE") && !sql.contains("t.fold"),
+            "the exact-name side of a glob lost its shape: {sql}"
+        );
+        // A `sort:` still orders the whole result and cannot be dragged into a
+        // branch: it never enters `terms`, so it cannot carry an `or_before` index.
+        let query = media("sort:title fixture_lactation ~ fixture_big_breasts");
+        assert_eq!(query.sorts.len(), 1);
+        assert_eq!(query.or_before, vec![1]);
+    }
+
+    #[test]
+    fn a_phrase_with_a_glob_inside_it_matches_the_title() {
+        let conn = globbed_library();
+        // Titles here are "Fixture i_huge" and friends (fixture_item above).
+        assert_eq!(matched(&conn, "\"Fixture i_h*\""), vec!["i_huge"]);
+        assert_eq!(matched(&conn, "\"*huge\""), vec!["i_huge"]);
+        assert_eq!(matched(&conn, "\"Fixture i_sm*l\""), vec!["i_small"]);
+        // The phrase still reaches the database only as a bound parameter, with its
+        // `_` escaped and its `*` turned into the wildcard.
+        let plan = media("\"Fixture i_h*\"").plan();
+        assert!(
+            !plan.sql.contains("i_h"),
+            "a phrase leaked into the SQL text: {}",
+            plan.sql
+        );
+        assert!(plan
+            .params
+            .iter()
+            .any(|p| p == &Value::Text("%Fixture i\\_h%%".to_string())));
+    }
+
+    #[test]
+    fn the_precedence_a_mixed_query_produces_is_sqls_and_binds_tighter() {
+        let conn = globbed_library();
+        crate::db::add_item_tag(&conn, "i_huge", "fixture_alpha", crate::db::TYPE_CONTENT).unwrap();
+        crate::db::add_item_tag(
+            &conn,
+            "i_site_only",
+            "fixture_alpha",
+            crate::db::TYPE_CONTENT,
+        )
+        .unwrap();
+        crate::db::add_item_tag(&conn, "i_huge", "fixture_beta", crate::db::TYPE_CONTENT).unwrap();
+        crate::db::add_item_tag(&conn, "i_small", "fixture_gamma", crate::db::TYPE_CONTENT)
+            .unwrap();
+        // `alpha beta ~ gamma` is SQL's `alpha AND beta OR gamma`: the AND binds
+        // first, so gamma's row arrives on its own. The answer is the rows SQLite
+        // returns from running the planned text - this asserts what SQL gives, it
+        // does not write a precedence table. A grammar that OR-folded right would
+        // answer `i_huge` only, which is a different row set and fails here.
+        assert_eq!(
+            matched(&conn, "fixture_alpha fixture_beta ~ fixture_gamma"),
+            vec!["i_huge", "i_small"]
+        );
+        // The mirror: `alpha ~ beta gamma` is `alpha OR (beta AND gamma)`, and the
+        // empty AND side contributes nothing. A left-grouped reading would answer
+        // the empty set and fails here.
+        assert_eq!(
+            matched(&conn, "fixture_alpha ~ fixture_beta fixture_gamma"),
+            vec!["i_huge", "i_site_only"]
+        );
+        // The same claim in the text, so the row set and the shape cannot drift
+        // apart behind a reviewer's back: one AND inside a branch, one OR between
+        // branches, and the whole thing wrapped so any caller keeps the precedence.
+        let sql = media("fixture_alpha fixture_beta ~ fixture_gamma")
+            .plan()
+            .sql;
+        assert!(sql.starts_with("((") && sql.ends_with("))"), "{sql}");
+        assert_eq!(
+            sql.matches(") OR (").count(),
+            1,
+            "the OR join is not one branch boundary: {sql}"
+        );
+        assert_eq!(
+            sql.matches(" AND ").count(),
+            1,
+            "the AND branch does not hold both terms: {sql}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_tilde_answers_the_parses_own_refusal() {
+        // The ruling: "a malformed query answers with the parse's own refusal and no
+        // extra advice." Every one of these is an `~` with one side missing, and the
+        // refusal is one sentence naming the token the person left hanging - not the
+        // neighbour it was supposed to join.
+        for case in ["~", "lactat*~", "~lactat*", "a~~b", "lactat* ~", "a ~ ~ b"] {
+            let e = error(case, Scope::Media);
+            assert_eq!(e.token, "~", "{case} did not name the tilde");
+            assert!(
+                e.message.contains("`~`"),
+                "{case}: refusal does not name the operator: {}",
+                e.message
+            );
+        }
+        // A `sort:` cannot be a branch's only term (#90's order is not a set), and
+        // as the far side of a `~` it is refused with that reason named.
+        let e = error("fixture_alpha ~ sort:title", Scope::Media);
+        assert!(e.message.contains("sort"), "{}", e.message);
+        // On the near side it is the empty branch that reads wrong, and the `~`
+        // refusal is the parse's own answer there too.
+        let e = error("sort:title ~ fixture_alpha", Scope::Media);
+        assert!(e.message.contains("`~`"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_fullwidth_lookalike_of_the_new_grammar_characters_is_refused() {
+        // `*` and `~` are grammar now, so the fullwidth forms are the trap the dash
+        // and colon cases already refuse: the term reads right and parses wrong.
+        // Named by escape, not spelled - the same reason the grammar itself names
+        // them by codepoint: this file is audited for the glyphs it embeds.
+        let e = error("\u{ff5e}big", Scope::Media);
+        assert!(e.message.contains("U+FF5E"), "{}", e.message);
+        let e = error("big\u{ff0a}", Scope::Media);
+        assert!(e.message.contains("U+FF0A"), "{}", e.message);
+        // Inside quotes the characters are data, and the one place a scraped title
+        // holding them can be asked for verbatim stays open.
+        assert!(matches!(
+            nodes("\"\u{ff5e}big\u{ff0a}\"")[0],
+            Node::Title { .. }
+        ));
     }
 }
