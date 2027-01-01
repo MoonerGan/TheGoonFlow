@@ -14,10 +14,10 @@ a number and not a feeling.
 
 | tier | what runs | cost | when |
 | --- | --- | --- | --- |
-| 1 | `tools/gate.ps1 -Tier 1` — `cargo fmt --check`, `ctrl-scan`, `char-audit` (tracked tree; a second row for new untracked files), `command-readers`, `job-kind-check` + `--self-check`, `extension-check --self-check`, `query-suggest-check`, `slide-pace-check`, `audit::` | under a minute measured (`m137t1`: 11 rows, every exit `0`) | every change, by the worker |
+| 1 | `tools/gate.ps1 -Tier 1` — `cargo fmt --check`, `ctrl-scan`, `char-audit` (tracked tree; a second row for new untracked files) + `char-audit --self-check`, `command-readers`, `job-kind-check` + `--self-check`, `extension-check --self-check`, `doc-headings` + `--self-check`, `query-suggest-check`, `slide-pace-check`, `audit::` | under a minute measured (`m137t1`: 11 rows; `flow9`: **14 rows with `-Audit`, every exit `0`, the row seconds sum to 3 s**; `flow10`, the same tier on the final docs bytes: exit `0`, 5 s of rows) | every change, by the worker |
 | 2 | `tools/gate.ps1 -Tier 2 [-Crates <a,b>]` — Tier 1 plus `cargo test -p <crate> --lib`, `cargo clippy -p <crate> --all-targets -- -D warnings`, and `svelte-check` + the bundle when a file under `apps\desktop\src` changed | ~100 s of row time measured (`m137rev`: 15 rows — 80 s desktop lib warm, 9 s clippy, 5 s svelte-check, 2 s build, the rest seconds) | every card, by the worker, and once here on the reviewed tree |
-| 3 | `tools/gate.ps1 -Tier 3 -Tag <tag>` — whole-workspace `run-test.ps1`, whole-workspace clippy, the web half, the Tier-1 set, `audit::`, `plan-refs`, and the SHA it measured | **838 s + 465 s measured** (`flow7` at `0e9bb35`: workspace suite, then workspace clippy; the other 13 rows together took 17 s). Its first full run (`m137ship`) answered exit `4` instead of `0`, because two rows could not read their own numbers | **once per push**, not per card |
-| mutate | `tools/gate.ps1 -Tier mutate` — the standing cases in `tools/mutate.js`, three build groups | **265 s measured** (`m137mut3`: 12 cases, 12 fired. The four cargo rows — desktop baseline 114 s, desktop broken run 130 s, core 10 s, core broken run 9 s — add up to 263 s of the tier's 265 s) | once per push |
+| 3 | `tools/gate.ps1 -Tier 3 -Tag <tag>` — whole-workspace `run-test.ps1`, whole-workspace clippy, the web half, the Tier-1 set, `audit::`, `plan-refs`, and the SHA it measured | **838 s + 465 s** (`flow7` at `0e9bb35`), re-measured **845 s + 469 s** (`c96t3` at `51083c6`: 15 rows, 1 329 s in total, the 13 cheap rows summing to 15 s). Its first full run (`m137ship`) answered exit `4` instead of `0`, because two rows could not read their own numbers | **once per push**, not per card |
+| mutate | `tools/gate.ps1 -Tier mutate` — the standing cases in `tools/mutate.js`, three build groups | **265 s measured** (`m137mut3`: 12 cases, 12 fired. The four cargo rows — desktop baseline 114 s, desktop broken run 130 s, core 10 s, core broken run 9 s — add up to 263 s of the tier's 265 s), re-measured **282 s** for 12 cases (`c96mut` at `51083c6`). The catalogue is **17 cases** now: the 5 that grew this push (3 core, 2 node) were measured with `--run --only`, whose printed rows are a 7 s core baseline and a 10 s broken run plus two node checks that answer in seconds — the 114 s and 130 s desktop rows are not touched, which is why a five-case addendum is cheap and a full tier is not | once per push |
 
 An estimated row says so. A number that has not been measured is not a budget.
 
@@ -36,7 +36,7 @@ An estimated row says so. A number that has not been measured is not a budget.
 | --- | --- |
 | per card | break the rule the **new** test owns, run the narrowest filter that runs that test, restore byte-exact with the SHA-256 printed before and after. A warm filtered run costs 1-13 s; the whole crate lib costs 80-160 s for the same proof |
 | per push | `node tools\mutate.js --verify` (anchors present and unique, and every named test exists in the tree; writes nothing), then `tools\gate.ps1 -Tier mutate` |
-| one build per group, not per case | every case in a group lands at once, the suite runs once, and each case is attributed to the **named test** it expects. That is what keeps a 12-case catalogue to minutes instead of half an hour |
+| one build per group, not per case | every case in a group lands at once, the suite runs once, and each case is attributed to the **named test** it expects. That is what keeps a 17-case catalogue to minutes instead of half an hour |
 | a baseline runs before the first break | it proves the named tests pass on the bytes as shipped, and stands in for the green run afterwards, because the restore is verified byte-for-byte against what was read |
 | a compile error is never a falsification | a break that stops the crate building answers "the compiler works". The group reports **not measured** and the tier cannot pass. This happened on #137's own round, which is why the rule is in the tool rather than in a note |
 | a stale anchor is never a pass | `--verify` prints `STALE` for a case whose code moved, and `--run` refuses to touch a group holding one. Reported as **not measured**, then re-anchored. A case that silently stopped breaking its rule is worse than no case |
@@ -44,10 +44,11 @@ An estimated row says so. A number that has not been measured is not a budget.
 | a test's answer comes from cargo's rows, not from the line naming it | the scratch vault's `sqlcipher_mlock` refusal is written straight to stderr and lands **inside** cargo's own line: on a 319 MB baseline, 280 lines start with `test ` and only 234 end in `ok` / `FAILED` / `ignored`, and one `ok` went out on a line of its own. So the green/red answer comes from `test result:` rows, a name starting a `test ` line proves the test ran, and a failure is named by `---- <name> stdout ----` and by the list under cargo's last `failures:` header. Before this, three cases in a **green** baseline were reported as "not passing before anything was broken" |
 | a case naming a test that is not in the tree is stale before anything is built | `--verify` greps the tree for `fn <name>`. Measured 2026-12-31: the cookie case said `tests::…` while the test lives in `mod integration_tests` (`lib.rs:3959`), so it could never fire — and no build was needed to find that out. The exact module path is confirmed at run time by the baseline, because only cargo knows it |
 | a guard never quotes its own anchor | the census guard failed because the comment that named its anchor **contained** the anchor, so the anchor hit twice in the same file — the trap that guard exists to catch, caught by the guard. Fixture anchors are built at runtime |
+| **a guard case must be written so the broken tool cannot pass it** | measured twice, both times by breaking the rule and watching the case not fail: `mutate.js --self-check`'s "absent anchor" fixture was sitting in the file it was meant to be absent from, and `doc-headings`' fence fixture answered `CLEAN` whether fence tracking worked or was turned off (2027-01-01, the break printed exit `0`, `7/7 guard cases OK`). A case that passes either way is not a guard; the fixture has to be built so only the working tool can satisfy it |
 | a card's own harness is separate | a card may write its own break script (`tools\mutate.js` is the standing set). What it must not do is report a break that fired for the wrong reason |
 
-The catalogue holds **standing rules**, not card trivia. Twelve cases today, each naming one
-shipped test:
+The catalogue holds **standing rules**, not card trivia. Seventeen cases today, each naming one
+shipped test or one tool's own guard:
 
 | standing rule | case |
 | --- | --- |
@@ -60,6 +61,11 @@ shipped test:
 | a rar never writes into a folder that is already there (#137) | `the-rar-path-writes-into-an-existing-folder` |
 | an over-ceiling rar entry is refused before it is read (#137) | `the-rar-entry-ceiling-stops-answering` |
 | a split rar is refused by its own file name, and a 7z by name (#137) | `the-rar-volume-name-guard-is-gone`, `the-7z-refusal-stops-naming-the-archive` |
+| a typed `*` is a wildcard over tag names, not a literal name (#96) | `a-star-stops-matching-a-set-of-tags` |
+| an `~` joins its branches with OR, and AND binds tighter (#96) | `a-tilde-stops-joining-branches-with-or` |
+| an `~` with an empty side is refused, not silently dropped (#96) | `a-dangling-tilde-stops-being-refused` |
+| the character audit reads C0 bytes and DEL, not only glyph classes (#138) | `a-control-byte-reads-clean-again` |
+| a heading with nothing under it is a lost section body, not a stub | `a-lost-doc-body-reads-clean-again` |
 
 Two things it deliberately does not attempt: a test whose guard does not exist
 (`a_link_entry_in_a_rar_cannot_become_a_link` — tripping it would mean writing the bug), and a rule
@@ -139,6 +145,12 @@ push, queued as one background job
 | 2026-12-31 `c4e9972` | 2 (#125, #60) | 45-50 | 3 | 250 | ~20 | 0 known |
 | 2027-01-01 `0e9bb35` — the harness round; #137's Tier-3 SHA lives here | 0 product cards | not measured | 1 (`flow7`: 838 s + 465 s + 17 s of cheap rows = **1 320 s**) | **265 s** for all 12 standing cases, once for the push instead of 501 s on one card | not measured | 0 known |
 | #137 | 1 | not measured end to end; its Tier-2 row time was ~100 s (`m137rev`) and its own 26 falsifications cost 501 s | 0 of its own — it rides `flow7` above | 501 s of per-card breaks, of which 4 are now standing cases | not measured | 0 known |
+| 2027-01-01 `51083c6` (#96, #138) | 2 | **not measured end to end.** What is measured is row time: Tier 1 **3 s** of rows (`flow9`, 14 rows; 5 s on the final docs bytes, `flow10`), Tier 2 on the reviewed tree **11 s** (`c96rev`, 14 rows), and the once-per-push tier - 1 329 s + 282 s - shared over two cards, so about **806 s/card** of push-level cost | 1 (`c96t3`: **1 329 s** = 845 s workspace + 469 s clippy + 15 s of cheap rows) | the catalogue grew **12 → 17** almost free: the 3 core cases ride the one core run, the 2 node cases cost two self-check runs. Per-card breaks cost 1-13 s warm each | not measured — review wall time is never timed, and that is the number the flow still owes | 0 known |
+
+Two more of this push's own checks had to be broken before they could be trusted: the review harness
+keyed "fired" on cargo's `101` and so called two real falsifications *did not fire*, and
+`doc-headings`' fence guard answered `CLEAN` whether the rule worked or was switched off. Both are
+rules in the tools now, and both were re-measured against a control run on clean bytes.
 
 Two harness bugs found by running the harness on this push — a tier that answered in 0 s by reading
 a log its own command had failed to create, and a tool that printed *"every named test passes before

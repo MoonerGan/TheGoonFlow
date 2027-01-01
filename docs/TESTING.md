@@ -27,12 +27,14 @@ node tools\command-readers.js                                          # #119: t
 node tools\job-kind-check.js                                           # #60: the activity strip's job names, run for real — every kind the backend starts has its own `JOB_LABELS` row, no row names a job nothing starts, and an unknown kind prints its own name. No vault, no window. Quote the count ("51 assertions OK"); `--self-check` doctores five copies of the shipped file under `%TEMP%` and every one of the five must answer exit 1 — a check that cannot fail is not a pass
 node tools\slide-pace-check.js                                         # #123: the slide-show pace, read off the project's own compiler — the timer's delay must be a state read inside the effect that starts the timer (so a pace changed mid-run takes effect), no literal 4000 may come back, and the viewer's bar must stand down while a field is focused. Plus the bounds run for real: `0` and `301` refused, not clamped. No vault, no window. Quote the count ("47 assertions OK"); three look-alike fixtures must stay red, so a check that stopped being able to fail shows up here
 node tools\extension-check.js                                          # #70: the two clip extension trees must still be one program - byte-identical files, or a difference the tool names; the same context-menu ids, route names, fetch call sites and host grants on both sides, and every route and cookie host also present in companion.rs. Quote both counts ("50 parity case(s), 5 documented delta(s), 0 failure(s)"). --self-check doctores copies of both trees under %TEMP% and prints "8/8 guard cases OK"; same rule as probe-guard-check - a parity check that never fired is not a pass
-powershell -ExecutionPolicy Bypass -File tools\gate.ps1 -Tier 1 -Tag <t>   # the cheap tier, run on every change: fmt, ctrl-scan, char-audit (twice — once over the tracked tree, once over the files named with `-Audit`, which is how a new untracked file gets looked at), command-readers, job-kind-check and its self-check, extension-check self-check, query-suggest-check, slide-pace-check, and goon-core's `audit::`. One row per check: name, the exit the program returned, what was wanted, seconds, a number pulled out of that program's own log by an ASCII-only pattern, and the log holding the rest. Measured 2026-12-31 as `m137t1` and `flow2`: 11 rows, every exit `0`, under a minute. Exit `0` every row answered what was wanted / `1` a row did not / `2` another gate holds the lock / `4` a row could not be measured, so nothing is claimed about it
+node tools\doc-headings.js                                        # every tracked markdown file: a heading with nothing of its own between it and the next heading at its level or above is a finding, because that is the shape a lost section body takes. Measured 2027-01-01: **17 file(s) audited, CLEAN**, exit `0` — and on the bytes before this round it named `docs\TESTING.md:6935`, the house-rules section that `d776aea` had emptied on 2026-12-21 and eleven days of rounds read as a stub. A line inside a fenced block is not a heading; a parent whose content is its own `###` children is not empty. Exit 0 nothing to inspect / 1 a heading with nothing under it / 2 nothing was read
+node tools\doc-headings.js --self-check                           # its own guards, run for real on doctored copies under `%TEMP%\goon-doc-head-*` (the folder is deleted on the way out): a lost body must be found, a parent with children must not, a table must count as body, a hash inside a fence must not be a heading, a path never opened must answer 2. Measured **7/7 guard cases OK**, exit `0`. The fence case had to be rewritten first — the first version answered `CLEAN` whether the rule worked or was switched off, which is the same trap as a test that cannot fail
+powershell -ExecutionPolicy Bypass -File tools\gate.ps1 -Tier 1 -Tag <t>   # the cheap tier, run on every change: fmt, ctrl-scan, char-audit (twice — once over the tracked tree, once over the files named with `-Audit`, which is how a new untracked file gets looked at) and char-audit's self-check, command-readers, job-kind-check and its self-check, extension-check self-check, doc-headings and its self-check, query-suggest-check, slide-pace-check, and goon-core's `audit::`. One row per check: name, the exit the program returned, what was wanted, seconds, a number pulled out of that program's own log by an ASCII-only pattern, and the log holding the rest. Measured as `m137t1` and `flow2`: 11 rows; as `flow9` with `-Audit`: **14 rows, every exit `0`, row seconds summing to 3**, and the same tier again after the docs round (`flow10`) answered `0` with 5 s of row seconds. Exit `0` every row answered what was wanted / `1` a row did not / `2` another gate holds the lock / `4` a row could not be measured, so nothing is claimed about it
 powershell -ExecutionPolicy Bypass -File tools\gate.ps1 -Tier 2 -Tag <t>   # Tier 1 plus the crates this card touched (`cargo test -p <crate> --lib`, `cargo clippy -p <crate> --all-targets -- -D warnings`, with the crates-rechecked count printed so a warm run says it is warm) and, when a file under `apps\desktop\src` changed, svelte-check and the bundle. Measured as `m137rev`: 15 rows, all exit `0` — 265/0/13 desktop lib in 80 s, clippy in 9 s with 19 crates re-checked, svelte-check 0 errors 0 warnings, `index-BoZHhe2Z.js` 179.82 kB. `-Tier 3` is the whole workspace and runs **once per push**; `-Tier mutate` runs the standing falsifications. Which tier runs when, and why, is `docs\GATES.md`
-node tools\mutate.js --verify                                       # the standing falsification catalogue without touching a file: every case's anchor must be present and hit exactly once, **and the test each case names must exist in the tracked tree** (`git grep` for `fn <name>`). Exit 0 every case anchorable / 1 a case is stale and must be re-anchored before `--run` can prove anything. Measured 2026-12-31: 12 cases, 12/12 anchorable, 0 stale; the name half found a case pointing at `tests::…` when the test sits in `mod integration_tests`, which no build was needed to learn
+node tools\mutate.js --verify                                       # the standing falsification catalogue without touching a file: every case's anchor must be present and hit exactly once, **and the test each case names must exist in the tracked tree** (`git grep` for `fn <name>`). Exit 0 every case anchorable / 1 a case is stale and must be re-anchored before `--run` can prove anything. Measured 2026-12-31: 12 cases, 12/12 anchorable, 0 stale; 2027-01-01: **17 cases, 17/17 anchorable, 0 stale**, exit `0`; the name half found a case pointing at `tests::…` when the test sits in `mod integration_tests`, which no build was needed to learn
 node tools\mutate.js --self-check                                   # the catalogue's own guards, run for real and cheap: an anchor that is absent must be reported stale rather than passed, an anchor that hits twice must be reported ambiguous, a case naming a test that is not in the tree must be stale, a crate that stopped compiling or a build script that died must not be credited as a fired case, a red baseline is never green, a named test that did not run in the baseline is named before any break, a test line the `sqlcipher_mlock` refusal was spliced into still counts as having run, and a failing test is still named when its cargo line lost the marker. Measured 2026-12-31: **6/6 guards OK**, then **16/16** after the round item 100 records, exit `0` both times. It found its own fixtures broken twice — the absent-anchor fixture was sitting in the file it was testing, and one guard's comment quoted the anchor it tested — which is what the guard is for
-node tools\mutate.js --list                                         # the 12 standing rules, the shipped test each one must trip, and the sentence each rule is. A case that no longer breaks its rule is worse than no case, which is why the list is printed rather than remembered
-node tools\mutate.js --run [--only a,b]                             # break, run, restore, for real: every case in a group lands at once, the suite runs once, and each case must answer with the **named test** failing. Run it through `gate.ps1 -Tier mutate`, which sources the dev env. A group is **not measured** — never a pass — when its log is missing or empty, when the build or a build script died, when the baseline is not green (exit `0`, no `test result:` failure, and every named test present in that run), or when a break stopped the crate building. Measured 2026-12-31 as `m137mut3`: **12 fired, 12 measured, 12 in this run** in 265 s, every file restored byte-exact. Exit `0` every case fired / `1` one did not, or a restore was not byte-exact / `2` a stale anchor / `4` a group could not be measured
+node tools\mutate.js --list                                         # the 17 standing rules, the shipped test each one must trip, and the sentence each rule is. A case that no longer breaks its rule is worse than no case, which is why the list is printed rather than remembered
+node tools\mutate.js --run [--only a,b]                             # break, run, restore, for real: every case in a group lands at once, the suite runs once, and each case must answer with the **named test** failing. Run it through `gate.ps1 -Tier mutate`, which sources the dev env. A group is **not measured** — never a pass — when its log is missing or empty, when the build or a build script died, when the baseline is not green (exit `0`, no `test result:` failure, and every named test present in that run), or when a break stopped the crate building. Measured 2026-12-31 as `m137mut3`: **12 fired, 12 measured, 12 in this run** in 265 s, every file restored byte-exact. Re-measured 2027-01-01 as `c96mut`: 12 fired in **282 s**; the five cases that grew the same day were measured with `--run --only` — **5 fired, 5 measured, 5 in this run**, core baseline **255 passed, 0 failed, 3 ignored** with all three named tests present in that green run before any break, broken run exit `101` with 8 failing names read, `query.rs`, `char-audit.js` and `doc-headings.js` each restored byte-exact. Exit `0` every case fired / `1` one did not, or a restore was not byte-exact / `2` a stale anchor / `4` a group could not be measured
 ```
 
 **`cargo fmt --all --check` answers `0` on this tree as of 2026-12-31** — measured at `c4e9972`
@@ -6932,4 +6934,226 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               | review minutes per card | not measured on either flow |
               | a real app launch writing `last_launched`, a successful MCP `tools/call`, the pairing page re-photographed, a real RAR5 repack | unchanged from #125, #126, #121 and #137 — none of them became measurable in a harness round |
 
+101. **Can a typed `*` mean "the set of tags this matches", and can `~` mean OR, without
+              inventing a precedence table?** (#96: the ruling — *"mid-word globs are allowed, `~`
+              means OR, composition follows SQL with `-` as NOT, and no expansion is reported"*)
+
+              What shipped, in one file (`crates\goon-core\src\query.rs`, +461/-17):
+
+              | piece | shape |
+              | --- | --- |
+              | a glob is LIKE, not a hand-rolled matcher | `is_glob` is one line (`name.contains('*')`); `glob_to_like` turns every `*` into `%` and escapes what LIKE would otherwise read as a wildcard (`%`, `_`, `\`), so `big_rock*` still matches the underscore the tag really spells. Both `tag:` and a bare tag use it, with `ESCAPE '\'` |
+              | `~` is a token, not a term | `tokenize` splits on `~` wherever it sits outside quotes, so `a~b` and `a ~ b` are the same three tokens. It earns no chip and no row-filter: an OR joins terms, it is not itself a term |
+              | the cut lives beside the flat list | `Query.or_before` holds the term indices where an OR starts, ascending, never containing 0. `terms` stays what the chip row and every existing reader walks, so nothing that reads a query today had to change |
+              | composition is SQL's | `plan_with` joins the branches as `((a AND b) OR (c))` — AND binds tighter, so `a b ~ c` is `(a AND b) OR c` and `a ~ b c` is `a OR (b AND c)`. Each branch is parenthesised and the whole thing wrapped, so a caller splicing it into a wider `WHERE` keeps the precedence |
+              | an OR with an empty side is refused | a leading `~`, two in a row, a trailing one, and a branch holding only a `sort:` are all the same shape to the parser. One sentence names the token left hanging, and no advice is added — the box assumes the person knows what they typed |
+              | the fullwidth lookalikes are refused | U+FF5E and U+FF0A join the dash and colon cases: the term reads right and parses wrong. Named by codepoint, never spelled, because this file is audited for the glyphs it carries |
+
+              **Every test asserts what SQLite answers, not what a table of precedence says.**
+              `the_precedence_a_mixed_query_produces_is_sqls_and_binds_tighter` pins the row sets in
+              both directions — a grammar that OR-folded right would answer `i_huge` only, and a
+              left-grouped one would answer the empty set — and the same claim in the text, so the
+              rows and the SQL shape cannot drift apart behind a reviewer. `LIKE` folds ASCII case
+              and the exact term does not; that is asserted as what SQL gives, next to the existing
+              `keywords_are_case_insensitive_and_tag_names_are_not`.
+
+              | check | exit | what it answered |
+              | --- | --- | --- |
+              | `cargo test -p goon-core --lib query::` before the change | `0` | 88 passed; 0 failed |
+              | the same run after | `0` | **97 passed; 0 failed** — 9 new tests, the ruling's seven plus the pattern-level ones. Review added a tenth the card had asked for and the worker had not written: `a_glob_that_matches_no_tag_answers_nothing_and_invents_nothing` — a glob that names no tag answers the empty set, an OR with one empty side still answers the side that matched, and the plan is still written as LIKE. That run measures **98 passed; 0 failed** |
+              | `gate.ps1 -Tier 2 -Tag c96rev -Crates goon-core` (re-run here) | `0` | 14 rows, every exit `0`; `test-goon-core data=254 0 3` in 7 s; `clippy-goon-core data=0.23s` with **`crates-checked=0`**, so that clippy row is a cached no-op, not a fresh verdict |
+              | `gate.ps1 -Tier 3 -Tag c96t3` at `51083c6`, once for this push | `0` | 15 rows, every one answered: workspace **845 s** `data=568 0 16` (the 16 ignored are **skipped, not green**), workspace clippy **469 s** `data=7m 48s`, svelte-check `0 0`, bundle `BoZHhe2Z 179.82`, `plan-refs exit=1 want=1` standing, `tier-3-measured-head=51083c6fded1…` |
+              | `gate.ps1 -Tier 1 -Tag c96t1`, the worker's first run | `1` | `char-audit exit=1` — the card's own comment carried U+FF5E and U+FF0A, the two characters it exists to refuse. Named by codepoint in the comment (`c96t1b`), exit `0`, 11 rows |
+              | `control, nothing broken` (review harness) | `0` | 97 passed; 0 failed — the checker says "did not fire" on clean bytes, which is what makes the two rows below mean something |
+              | `r1-or-join-becomes-and` | `1` | **FIRED**: 94 passed; 3 failed — `a_tilde_between_terms_is_an_or_and_cuts_the_plan_into_branches`, `a_tilde_inside_a_field_term_ors_predicates`, `the_precedence_a_mixed_query_produces_is_sqls_and_binds_tighter`. Restored byte-exact `d008f12b…0e613` |
+              | `r2-the-star-stops-being-a-glob` | `1` | **FIRED**: 92 passed; 5 failed, including `a_glob_matches_mid_word_at_either_end_and_both` and `the_dash_negates_a_glob`. Restored byte-exact, same sha |
+
+              **The review harness was wrong before it was right, and that is in the record.** The
+              first run of the two breaks above printed `exit=1 DID NOT FIRE` for runs that had just
+              named the right failing tests: the predicate keyed on `101`, which is what a bare cargo
+              answers, but a cargo run wrapped in `powershell -Command` answers **`1`**. The predicate
+              is now "the suite names failing tests and the crate still built", and the clean-bytes
+              control run is what proves it can still say *did not fire*.
+
+              The worker ran seven breaks of its own on the same bytes (`d008f12b…0e613`), each
+              restored byte-exact: LIKE→`=` on a bare tag, on the `tag:` side, the branch join
+              ` OR `→` AND `, phrase `*` no longer becoming `%`, each of the two dangling-`~` refusals
+              turned off separately, and the fullwidth guards off. All seven exited `101` with the
+              expected test failing.
+
+              **Three of the card's rules are standing cases in `tools\mutate.js` now**, so they get
+              re-broken on every push instead of re-proved by hand: `a-star-stops-matching-a-set-of-tags`,
+              `a-tilde-stops-joining-branches-with-or`, `a-dangling-tilde-stops-being-refused`. Measured
+              as one core group against the bytes as shipped: baseline **255 passed, 0 failed,
+              3 ignored** in 7 s with all three named tests present in that green run, broken run exit
+              `101` in 10 s with **8 failing names read**, `query.rs` restored byte-exact
+              `F8E799F1…CB11B`.
+
+              | not measured | why |
+              | --- | --- |
+              | what a glob costs on a 100 k base | the card's own unmeasured half. The numbers already on the card are quoted, not re-taken: typed prefix seek 173/172 ms p50, filtered base 96 ms, 200-family-capped wide prefix 43 ms, lone `-` 4 859 ms p50, over-cap prefix on 64 092 items 9 897 ms, grouped count 1 087→592 ms. None of them moved, because none of them is what a `*` in the **middle** of a term does — that path is new and its cost is unknown |
+              | tags whose real names contain `*` or `~` | they now read as grammar. There is no vault on this machine to count them against (`%APPDATA%\goonflow` and `%LOCALAPPDATA%\goonflow` are absent), so the only place that number exists is the operator's vault |
+              | typing mid-OR (`a ~ ta`) | the suggestion path returns none, as it already does for a lone `-` and an open quote; nothing pins that behaviour |
+              | the chip row rendering an OR | client-side, outside this card, and nothing changed there |
+
+102. **Can the character audit read bytes as well as glyph classes, so a mangled dash stops
+              reading as clean?** (#138: the ruling was one more rule in the same tool, not a new
+              tool - `ctrl-scan.js` stays, and the gap between the two gets named)
+
+              `tools\char-audit.js` (+220/-12). The old code forgave every codepoint at or below 127,
+              so U+0000-U+001F and U+007F were never findings: a file mangled by a codepage round-trip
+              - which is how a stray control byte got into a doc once - printed `CLEAN`.
+
+              | rule as shipped | what it prints |
+              | --- | --- |
+              | every C0 except TAB, LF and CR, plus DEL, is a finding | `<file>: 1 line(s) with control bytes  U+0014x1`, counted red, exit `1` |
+              | a CR with no LF after it is reported but not counted | `<file>: LONE CR x1 at line 38 - a CR outside a CRLF pair; reported, not counted`, plus one total line, verdict `CLEAN`, exit `0` |
+              | `--self-check` is a flag, not a file to audit | before #138 it fell through as an argument, was refused as "not a text file", and the run exited `2` having read nothing - the wrong answer to the right question |
+              | a named file that cannot be opened | exit `2` with `NOT MEASURED - nothing was read` (unchanged from the round that fixed that, still guarded) |
+
+              A lone CR is reported and not counted because it is damage that is real and harmless at
+              once: it says a file was written by something that did not follow the repo's CRLF rule,
+              and it does not make any reader in this repo misbehave. Making it red would put a
+              verdict-change in the same breath as a note, so the note is a note.
+
+              | check | exit | what it answered |
+              | --- | --- | --- |
+              | `node tools\char-audit.js` (bare, tracked tree) | `0` | `189 file(s) audited` / `CLEAN` - so the tree holds **0** C0/DEL bytes and **0** lone CRs today, measured rather than assumed |
+              | `node tools\char-audit.js --self-check` | `0` | **10/10 guard cases OK**, each one a child audit of a doctored copy under `%TEMP%\goon-ctrl-*`; that folder is gone after the run (re-checked from here: 0 `goon-ctrl-*` entries left) |
+              | `gate.ps1 -Tier 1 -Tag c138t3` | `0` | 10 rows, every exit `0`, `char-audit data=189 CLEAN` |
+              | `gate.ps1 -Tier 1 -Tag flow9 -Audit tools/doc-headings.js` (after this card) | `0` | 14 rows, every exit `0`. The card's `--self-check` is now a gate row of its own — `char-self exit=0 want=0 data=10 10` — because a guard nobody runs is a guard that rots |
+| planted in a scratch copy of `docs\TESTING.md`: U+0014, NUL, DEL (re-run here, not on the worker's say-so) | `1` each | each named its own byte, `1 line(s) to inspect in 1 file(s)` |
+              | scratch copy of the same file, untouched; tabs + CRLF pairs; one lone CR; one lone CR **plus** one legal CRLF pair | `0` each | the CR cases print `LONE CR x1 at line N` and still answer `CLEAN`; the CRLF pair is not reported |
+              | a named file that was never opened | `2` | `NOT MEASURED - nothing was read` |
+              | `node tools\mutate.js --verify` then `--self-check`, both after this card | `0`, `0` | **17/17 cases anchorable, 0 stale** and **16/16 guards OK**. The byte rule is a standing case in that catalogue now, and it fired - see item 101 for what else grew |
+              | break the shipped tool 6 ways (`--self-check` as the narrow filter) | `1`, `1`, `1`, `1`, `2`, `1` | control-byte branch off, TAB exemption removed, lone CR counted red, per-file CR wording changed, `--self-check` no longer a flag, the pre-existing glyph rule off. Each restored byte-exact; the guard that covers the break is the one that stops firing |
+
+              Both files the audit reads are byte-clean under the new rule and the worker's own first
+              Tier-1 run caught real damage in the card: `-Tag c96t1` answered `char-audit exit=1`
+              because a comment carried U+FF5E and U+FF0A - the two glyphs the grammar refuses - and
+              the fix names them by codepoint. That is #96's row, and the same tool caught it.
+
+              **Where the two byte checkers now stand, in one line:** `char-audit` covers the whole
+              tracked tree by glyph class and by C0/DEL byte; `ctrl-scan` covers bytes in **changed**
+              files only, so on a clean tree it audits nothing - which is why it stays in Tier 1 as a
+              pre-commit check and cannot be retired.
+
+              | not measured | why |
+              | --- | --- |
+              | C1 controls (U+0080-U+009F) under the byte rule | they fall to the pre-existing glyph rule, which does catch them; no guard case was written for C1 as a byte, so the byte half is C0 + DEL only |
+              | committed lone-CR hits | measured `0` across 189 files, so the reporting half is proven only by the planted case |
+              | whether `ctrl-scan.js` can be retired | not evaluated; nothing was deleted |
+              | a self-check child killed by a signal | `spawnSync` would report `status: null`; that path was never exercised |
+              | the gate row's own ability to fail | measured: the standing mutate case `a-control-byte-reads-clean-again` turns the byte branch off and `--self-check` answers short (exit `1`, want `1`, **FIRED**), then the restored tool answers `0` and the file is byte-exact (`6EACB3C5…95A2F`) |
+
+103. **Can a section of the standing rules sit empty for eleven days and nobody notice?** (the
+              house rules in §4 went missing; found while inserting item 102)
+
+              `docs\TESTING.md` §4 - *"House rules that prevent whole classes of damage"* - was the
+              **last line of the file**, with nothing under it. The body is back, and the finding is
+              measured rather than remembered.
+
+              | step | how it was measured | what it answered |
+              | --- | --- | --- |
+              | is the heading really empty | read the file's own structure: every `## ` heading and the file length | §4 at line 6 935 of a 6 936-line file - a heading and an EOF |
+              | when did it happen | `git log -S'Never edit non-ASCII docs/UI text through PowerShell' -- docs/TESTING.md` | one deleting commit: `d776aea` (2026-12-21, "Records for the prefix round") |
+              | was it a move or a loss | `git show d776aea^:docs/TESTING.md` and `git show d776aea:…` side by side | before: the heading at line 2 797 with **37 lines** under it. After: the heading as the file's last line. Nothing in that commit re-added the rules anywhere, so it was a loss |
+              | is the restored text still true | each line re-checked, not copied | `git check-ignore -v` lands on all eight vault-shaped patterns (`flow.cfg`, `chrome.cfg`, `goonflow-vault/`, `*.db`, `*.db-wal`, `*-journal`, `tools/*.log`, `tools/last-build.lock`), exit `0`; the codepage is 932 (`chcp`, registry `ACP`, .NET `Encoding.Default` = `shift_jis`); `tools\restore-nonascii.js` and `tools\scratch-census.js` both still exist; `tools\fixture-url-audit.js` is gone, exactly as the rule says it was in 2026-11-27 |
+              | what is **not** true any more | same check | the old line "`npx` only works through `cmd /c`" is wrong now: this box's policy refuses the `.ps1` shims, so `npm.cmd` / `npx.cmd` inside `apps\desktop`. `git` still resolves to `C:\Program Files\Git\cmd\git.exe`, and `cargo` still needs `tools\dev-env.ps1` |
+
+              The rules that have a home elsewhere point at it instead of repeating it: invariant 43
+              for scratch ownership, §4 item 30 and invariant 33 for fixture urls, `docs\GATES.md` for
+              the increment's shape. What lived **only** here and is therefore restored in full: the
+              vault-shaped list and the `git check-ignore` habit, the codepage and `restore-nonascii.js`,
+              `GOON_KEEP_SCRATCH=1`, and the ownership half of the fixture rule - a branch fixes the
+              fixture lines it added, pre-existing urls on `main` are the board's cleanup, and a
+              history rewrite is the board's call, not the finder's.
+
+              **The check that would have caught it is in the gate now.** `tools\doc-headings.js` (new
+              file): every tracked markdown file is audited, and a heading with nothing of its own
+              between it and the next heading at its level or above is a finding. A parent heading
+              whose content is its own `###` children is **not** empty - the first pass reported five
+              plan-doc headings that are fine, and that over-count is the false positive this rule
+              exists to avoid. A line inside a fenced block is not a heading, because docs quote
+              commands that start with `#`.
+
+              | check | exit | what it answered |
+              | --- | --- | --- |
+              | bare run, before the §4 body went back in | `1` | `17 file(s) audited`, and it named `docs\TESTING.md:6935 ## 4. House rules…` as the heading with nothing under it |
+              | the same run after the body went back in | `0` | `17 file(s) audited` / `CLEAN` |
+              | `--self-check` (child audits of doctored copies under `%TEMP%\goon-doc-head-*`, folder deleted on the way out) | `0` | **7/7 guard cases OK**, and 0 `goon-doc-head-*` folders left behind |
+              | Tier 1 `-Tag flow9` | `0` | two new rows: `doc-headings exit=0 want=0 data=17` and `doc-headings-self exit=0 want=0 data=7 7` |
+              | standing mutate case `a-lost-doc-body-reads-clean-again` (the empty-body rule off) | `1` | **FIRED** - `--self-check` answers short; restored byte-exact |
+              | fence tracking broken | `1` | **FIRED** - the fence guard case answers `1` where it wants `0`; restored byte-exact `09D57061…D4B3` |
+              | heading pattern broken so nothing reads as a heading | `1` | **FIRED** - the lost-body case answers `CLEAN`; restored byte-exact |
+
+              It caught my own edit before it reached the gate. The insert wrote the §4 heading **twice**
+              (the body draft began with the heading), and the tool named line 7067 as an empty heading
+              while the duplicate sat at 7069 - the same class of damage that section describes, made by
+              the round that was writing it.
+
+              **One of my own guard cases could not fail, and breaking the rule is what found that.** The
+              first fence fixture was a block holding a heading with text after it: with fence tracking
+              broken the tool still answered `CLEAN`, exit `0`, so the case proved nothing either way.
+              Rewritten so the block holds two headings in a row, the broken tool answers `1` where the
+              case wants `0`. That is the exact failure this doc is about, caught in the round that wrote
+              it, and it is why a guard ships with a run that shows it can fail.
+
+              | not measured | why |
+              | --- | --- |
+              | whether anything **else** that commit lost | measured as far as a heading comparison reaches: `d776aea` removed 46 headings in `docs\probes\filter-ui-probe.md`, and **0 of the 46** have wording that is absent from that file today - they came back renumbered, and the file grew from 52 headings to 75. Its other three files added far more than they took (15/3, 7/2, 172/38). What this cannot see is a lost paragraph under a heading that stayed: that is a line-by-line read of the commit against its parent, and nobody ran one |
+              | whether the same damage sits in another section | measured across every tracked doc: **12 files, one heading with nothing under it** - `docs\TESTING.md:6 935`, this one. A parent heading whose content is its own `###` children is not counted, which is what the first pass got wrong: it reported five plan-doc headings that are fine |
+              | whether the lost rules were broken during the eleven days | no measurement would mean anything here: several of them describe things that did not happen, and an absence cannot be proven from a clean tree |
+
 ## 4. House rules that prevent whole classes of damage
+
+These rules were missing for eleven days. `d776aea` (2026-12-21, "Records for the
+prefix round") deleted the 37 lines under this heading while it was writing a §3 item,
+and left the heading as the last line of the file; nothing in that commit put them
+anywhere else, so this was a loss, not a move. Restored from
+`git show d776aea^:docs/TESTING.md`, and each line checked against what is true today
+rather than copied. Where a rule has a home in another doc, this points at it instead
+of repeating it.
+
+- **Nothing vault-shaped may be committed.** `.gitignore` covers `flow.cfg` (the
+  plaintext pointer beside the exe), `chrome.cfg` (the plaintext decoy title, also
+  beside the exe), `goonflow-vault/`, `*.db` / `*.db-wal` / `*.db-shm`, `*-journal`,
+  `*.log`, `tools/*.log` and `tools/last-build.lock`. Check
+  `git check-ignore -v <path>` rather than trusting this sentence — measured on this
+  round, all eight land. Never print a cookie or passphrase value into a log or a
+  comment.
+- **Never edit non-ASCII docs or UI text through PowerShell, in either direction.**
+  The machine's ANSI codepage is 932 (`chcp` = 932, registry `ACP` = 932, .NET
+  `Encoding.Default` = `shift_jis`), so `Get-Content -Raw` / `Set-Content` mangles
+  BOM-less UTF-8: an em dash arrives as mojibake (this round measured `—` arriving as
+  three bytes that render as one CJK glyph), and newlines get swallowed. Use node or the
+  editor's tools. `node tools\char-audit.js` audits the tracked tree — glyph classes,
+  and C0/DEL bytes since #138; `node tools\restore-nonascii.js` repairs damage a
+  round-trip already did, and is still in the tree.
+- **A folder a test makes belongs to a value that removes it** (`DEVELOPMENT.md`
+  invariant 43): close the vault before deleting the folder, give the guard to whoever
+  keeps the folder usable, name it per call, and never sweep `%TEMP%` for someone
+  else's scratch. `node tools\scratch-census.js` measures the residue;
+  `GOON_KEEP_SCRATCH=1` keeps one on purpose and says where it is.
+- **No committed url may name a real item** (`DEVELOPMENT.md` §4 item 30): fixtures use
+  placeholder ids, live probes read theirs from `GOON_PROBE_*`. The audit is a test
+  (`crates\goon-core\src\audit.rs`), and it prints how much it read. There is no second
+  scanner on purpose: two checks of one rule that disagree is how
+  `tools\fixture-url-audit.js` came to be deleted on 2026-11-27.
+- **Fake is a shape, not an intention** (`DEVELOPMENT.md` invariant 33), and ownership
+  is part of the rule: a branch fixes the fixture lines **it** added, and pre-existing
+  content urls on `main` are the board's forward-only cleanup, not something a feature
+  branch edits under someone else's commits. Whether a leaked string gets a history
+  rewrite is the board's call, not the finder's (the ruling, 2026-11-27: an
+  account-tied content url is not worth rewriting history for); when it is ordered, it
+  is a branch rewrite plus a report, never a follow-up commit that leaves the string
+  behind.
+- **A finished increment means:** tests green → commit → push → comment on the card with
+  what was measured → move the board card. The tiers, the falsification catalogue and
+  the record format are in `docs\GATES.md`.
+
+The one line of the old §4 that is no longer true: `npx` does not work through `cmd /c`
+any more either — this box's policy refuses the `.ps1` shims, so `npm.cmd` and
+`npx.cmd` run inside `apps\desktop`. `gh` still needs `C:\Program Files\Git\cmd` on
+`PATH` (`where.exe git` answers `C:\Program Files\Git\cmd\git.exe`), and `cargo` still
+needs `tools\dev-env.ps1` or it dies in `dav1d-sys`.

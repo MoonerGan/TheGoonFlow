@@ -455,7 +455,11 @@ proxy if you set one).
   searches titles and circles; `source:` is provenance (`source:dlsite`,
   `source:local`); `status:` is a pipeline stage (games); `has:thumb`, `has:tags`,
   `stored:disk`, `stored:local-only`, `size>` and `length>` ask the facts the app
-  has already read. Any term can be negated with `-`. The list under the box completes
+  has already read. Any term can be negated with `-`. A `*` inside a tag stands for every tag
+  whose name matches it, so `lactat*` is `lactation`, `lactating` and `lactation_cover` at once;
+  there is no `?`. `~` between terms is OR, terms next to each other are AND, and AND binds first,
+  so `big_breasts lactating ~ source:local` means *both tags, or local*. A `~` with nothing on one
+  side is refused. The list under the box completes
   what you are typing: any word that starts with it, wearing the number pressing Enter
   would print, or the field it is naming (`sub` → `sub:`) so the value keeps typing in
   the same word; arrows walk it, Enter takes it, Escape closes it. A prefix that

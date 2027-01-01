@@ -1888,9 +1888,14 @@ tools/
     `docs/TESTING.md` item 70 carries the measurements and the numbers they set.
 ## 5. Testing
 
-**Which gate runs when is `docs/GATES.md`** — Tier 1 per change (~15 s), Tier 2 per card (the
-crates that changed), Tier 3 once per push, `-Tier mutate` for the standing falsifications. The
-list below is the whole set; a tier is a subset of it, and one push produces one Tier-3 verdict.
+**Which gate runs when is `docs/GATES.md`** — Tier 1 per change (the row seconds sum to **3 s**,
+measured as `flow9`: 14 rows; `flow10` on the docs bytes of the same round: exit `0`, 5 s), Tier 2
+per card (the crates that changed), Tier 3 once per push, `-Tier mutate` for the standing
+falsifications. The list below is the whole set; a tier is a subset
+of it, and one push produces one Tier-3 verdict. What each node check asserts is written **once**, in
+`docs/TESTING.md` §1 — that list is where a new check gets its line, and
+`tools\doc-headings.js` (a markdown heading with nothing under it is a lost section body) joined it
+on 2027-01-01.
 
 ```powershell
 . tools\dev-env.ps1
