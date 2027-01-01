@@ -5,8 +5,10 @@
 #   -Tier 3 -Tag <tag>      whole workspace, once per push          ~15 min
 #   -Tier mutate            the standing catalogue in mutate.js     ~4 min
 #
-# Every row carries the exit the program itself returned. A row that could not run prints
-# NOT MEASURED and pulls the script's own exit to 4; nothing is inferred.
+# Every row carries the exit the program itself returned, and a number pulled out of that
+# program's own log by an ASCII-only pattern (a `#` prefix counts matches instead of taking a
+# group). A row that could not be measured prints NOT MEASURED or data=NONE-FOUND and pulls
+# the script's own exit to 4; a row that answered wrong pulls it to 1. Nothing is inferred.
 #
 # Why cargo goes through cmd: a PowerShell pipeline decorates stderr and breaks the
 # '^-anchored' counts in the summary (docs\DEVELOPMENT.md). Why the lock exists: two cargo
@@ -68,7 +70,7 @@ function Note([string]$line) {
 # A row carries numbers only. A tool's own words stay in the log the row names, because a
 # PowerShell read decodes that log with the console codepage and destroys non-ASCII on the
 # way into the summary - the same damage that put mangled glyphs in a docs table once.
-function Run-Check([string]$Name, [string]$Cmd, [int]$Want, [int]$BudgetSec) {
+function Run-Check([string]$Name, [string]$Cmd, [int]$Want, [int]$BudgetSec, [string]$Pattern) {
   $t0 = Get-Date
   $target = "$PSScriptRoot\gate-$Tag-$Name.log"
   cmd /c "$Cmd > %TEMP%\goon-gate-current.log 2>&1"
@@ -77,7 +79,38 @@ function Run-Check([string]$Name, [string]$Cmd, [int]$Want, [int]$BudgetSec) {
   Copy-Item "$env:TEMP\goon-gate-current.log" $target -Force
   $raw = [System.IO.File]::ReadAllBytes($target)
   $ascii = [System.Text.Encoding]::ASCII.GetString($raw)
-  $missing = $ascii -match 'is not recognized|Cannot find path|Cannot find the path|ENOENT'
+  # "Program missing" is only what the shell says about a command it could not start. A tool's
+  # own honest message may name ENOENT while doing its job - char-audit does exactly that when a
+  # named path cannot be opened, and calling that NOT-MEASURED hid a row that had genuinely
+  # failed (measured 2026-12-31: exit 2 wanted 0, reported NOT-MEASURED, tier answered 4).
+  $missing = $ascii -match "is not recognized|Cannot find (the )?path|The term '.*' is not recognized"
+  # A number is worth carrying in the row: it is ASCII, so it survives this console, and it
+  # is what a card comment quotes. The sentence around it stays in the log.
+  $data = ''
+  if ($Pattern) {
+    if ($Pattern.StartsWith('#')) {
+      # A `#` prefix means "count the matches": some checks report one line per case rather
+      # than a total, and a row that carries the count is a row someone can quote.
+      $n = ([regex]::Matches($ascii, $Pattern.Substring(1))).Count
+      $data = " data=$n"
+      if (-not $n) {
+        $data = ' data=NONE-FOUND'
+        if ($code -eq $Want) { $script:notmeasured++ }
+      }
+    } else {
+      $m = [regex]::Matches($ascii, $Pattern)
+      if ($m.Count) {
+        $g = @($m[0].Groups) | Select-Object -Skip 1 | ForEach-Object { $_.Value }
+        $data = ' data=' + ($g -join ' ')
+      } else {
+        $data = ' data=NONE-FOUND'
+        # A row that also failed its exit is already counted as failed; counting it again as
+        # not-measured would make one bad row pull the tier two ways. This only counts when the
+        # exit was right and the number still could not be read.
+        if ($code -eq $Want) { $script:notmeasured++ }
+      }
+    }
+  }
   if ($missing -and $code -ne $Want) {
     $script:notmeasured++
     Note "$Name exit=$code want=$Want NOT-MEASURED ${secs}s log=gate-$Tag-$Name.log"
@@ -86,49 +119,78 @@ function Run-Check([string]$Name, [string]$Cmd, [int]$Want, [int]$BudgetSec) {
   $verdict = if ($code -eq $Want) { 'passed' } else { 'failed' }
   if ($code -ne $Want) { $script:bad++ }
   $slow = if ($BudgetSec -and $secs -gt $BudgetSec) { " OVER-BUDGET(${BudgetSec}s)" } else { '' }
-  Note "$Name exit=$code want=$Want $verdict ${secs}s$slow log=gate-$Tag-$Name.log"
+  Note "$Name exit=$code want=$Want $verdict ${secs}s$slow$data log=gate-$Tag-$Name.log"
 }
 
-function Run-Node([string]$Name, [string]$ScriptArgs, [int]$Want = 0, [int]$BudgetSec = 120) {
-  Run-Check $Name "node $ScriptArgs" $Want $BudgetSec
+function Run-Node([string]$Name, [string]$ScriptArgs, [int]$Want = 0, [int]$BudgetSec = 120, [string]$Pattern) {
+  Run-Check $Name "node $ScriptArgs" $Want $BudgetSec $Pattern
 }
 
-function Run-Cargo([string]$Name, [string]$CargoArgs, [int]$Want = 0, [int]$BudgetSec = 0) {
-  Run-Check $Name "cargo $CargoArgs" $Want $BudgetSec
+function Run-Cargo([string]$Name, [string]$CargoArgs, [int]$Want = 0, [int]$BudgetSec = 0, [string]$Pattern) {
+  Run-Check $Name "cargo $CargoArgs" $Want $BudgetSec $Pattern
+}
+
+# A clippy row is worth carrying the crates it re-checked: a run that checked 19 crates in
+# 9 s is a warm cache, and a run that checked none is a cached no-op. Neither is a fresh
+# verdict, and the number is what shows that.
+function Run-Clippy([string]$Name, [string]$CargoArgs, [int]$BudgetSec = 900) {
+  $target = "$PSScriptRoot\gate-$Tag-$Name.log"
+  Run-Check $Name "cargo $CargoArgs" 0 $BudgetSec 'Finished .* in ([\d.]+) s'
+  $ascii = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($target))
+  $checked = ([regex]::Matches($ascii, '(Checking |Compiling ) ')).Count
+  $at = $script:sum.Count - 1
+  $script:sum[$at] = $script:sum[$at] + " crates-checked=$checked"
 }
 
 $devOk = Test-Path "$PSScriptRoot\dev-env.ps1"
 if ($devOk) { & "$PSScriptRoot\dev-env.ps1" }
 
+# `powershell -File tools\gate.ps1 -Audit a,b,c` arrives as ONE string holding commas: -File
+# does not parse PowerShell array syntax. Split here, or a four-file request audits nothing.
+$auditFiles = @()
+foreach ($a in $Audit) {
+  foreach ($p in ($a -split '[,;]')) {
+    $t = $p.Trim().Trim('"').Replace('\', '/')
+    if ($t) { $auditFiles += $t }
+  }
+}
+
 Note "gate tier=$Tier tag=$Tag head=$(git rev-parse --short HEAD) dirty=$([bool](git status --porcelain))"
+
+$RESULT = 'test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored'
+$AUDITED = '(\d+) file\(s\) audited[\s\S]*?(CLEAN|line\(s\) to inspect)'
 
 # ---- the checks that cost about a second and have caught real drift ----
 function Tier-Cheap() {
   Run-Cargo 'fmt' 'fmt --all --check' 0 60
-  Run-Node 'ctrl-scan' 'tools\ctrl-scan.js' 0 60
+  Run-Node 'ctrl-scan' 'tools\ctrl-scan.js' 0 60 'CLEAN in (\d+) changed file'
   # char-audit with arguments audits only those arguments, so the tracked tree needs its own
-  # bare run and any new, untracked file needs a second row. One row cannot do both.
-  Run-Node 'char-audit' 'tools\char-audit.js' 0 120
-  if ($Audit.Count) { Run-Node 'char-audit-untracked' ("tools\char-audit.js " + ($Audit -join ' ')) 0 120 }
-  Run-Node 'command-readers' 'tools\command-readers.js' 0 60
-  Run-Node 'job-kind-check' 'tools\job-kind-check.js' 0 60
-  Run-Node 'job-kind-self' 'tools\job-kind-check.js --self-check' 0 60
-  Run-Node 'extension-self' 'tools\extension-check.js --self-check' 0 120
-  Run-Node 'query-suggest' 'tools\query-suggest-check.js' 0 60
-  Run-Node 'slide-pace' 'tools\slide-pace-check.js' 0 60
+  # bare run and any new, untracked file needs a second row. One row cannot do both. A named
+  # path that cannot be opened now answers exit 2, so a typo cannot pass as CLEAN.
+  Run-Node 'char-audit' 'tools\char-audit.js' 0 120 $AUDITED
+  if ($auditFiles.Count) {
+    Run-Node 'char-audit-named' ("tools\char-audit.js " + ($auditFiles -join ' ')) 0 120 $AUDITED
+  }
+  Run-Node 'command-readers' 'tools\command-readers.js' 0 60 '(\d+) registered commands'
+  Run-Node 'job-kind-check' 'tools\job-kind-check.js' 0 60 '(\d+) assertions OK'
+  # This one prints a line per doctored copy rather than a total, so the row counts the lines.
+  Run-Node 'job-kind-self' 'tools\job-kind-check.js --self-check' 0 60 '#break \d+ .*answered exit 1'
+  Run-Node 'extension-self' 'tools\extension-check.js --self-check' 0 120 '(\d+)/(\d+) guard cases OK'
+  Run-Node 'query-suggest' 'tools\query-suggest-check.js' 0 60 '(\d+) arithmetic cases OK'
+  Run-Node 'slide-pace' 'tools\slide-pace-check.js' 0 60 '(\d+) assertions OK'
 }
 
 # A docs change is code-bearing here: crates\goon-core\src\audit.rs reads the tracked tree
 # for machine-local paths, so an edit to docs\*.md is inside what that test measures. It is
 # cheap warm, so it runs whatever changed.
 function Tier-Docs() {
-  Run-Cargo 'core-audit' 'test -p goon-core --lib audit::' 0 300
+  Run-Cargo 'core-audit' 'test -p goon-core --lib audit::' 0 300 $RESULT
 }
 
 function Tier-Web() {
   Push-Location "$root\apps\desktop"
-  Run-Check 'svelte-check' 'npx.cmd svelte-check --threshold error --output human' 0 300
-  Run-Check 'vite-build' 'npm.cmd run build' 0 300
+  Run-Check 'svelte-check' 'npx.cmd svelte-check --threshold error --output human' 0 300 'found (\d+) errors and (\d+) warnings'
+  Run-Check 'vite-build' 'npm.cmd run build' 0 300 'index-([A-Za-z0-9\-_]+)\.js\s+(\S+)'
   Pop-Location
 }
 
@@ -154,15 +216,15 @@ switch ($Tier) {
   '2' {
     Tier-Cheap
     Tier-Docs
-    foreach ($c in $wantCrates) { Run-Cargo "test-$c" "test -p $c --lib" 0 600 }
+    foreach ($c in $wantCrates) { Run-Cargo "test-$c" "test -p $c --lib" 0 600 $RESULT }
     foreach ($c in $wantCrates) {
-      Run-Cargo "clippy-$c" "clippy -p $c --all-targets -- -D warnings" 0 900
+      Run-Clippy "clippy-$c" "clippy -p $c --all-targets -- -D warnings" 900
     }
     if ($Ui -or $uiTouched) { Tier-Web }
   }
   '3' {
-    Run-Check 'workspace' "powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -Tag $Tag" 0 1200
-    Run-Cargo 'clippy-workspace' 'clippy --workspace --all-targets -- -D warnings' 0 1200
+    Run-Check 'workspace' "powershell -ExecutionPolicy Bypass -File tools\run-test.ps1 -Tag $Tag" 0 1200 '(\d+) passed; (\d+) failed'
+    Run-Clippy 'clippy-workspace' 'clippy --workspace --all-targets -- -D warnings' 1200
     Tier-Cheap
     Tier-Docs
     Tier-Web
@@ -174,8 +236,9 @@ switch ($Tier) {
     Note 'a card may quote this verdict only if its commits are contained in that sha'
   }
   'mutate' {
-    Run-Node 'mutate-verify' 'tools\mutate.js --verify' 0 60
-    Run-Node 'mutate-run' 'tools\mutate.js --run' 0 1800
+    Run-Node 'mutate-verify' 'tools\mutate.js --verify' 0 60 '(\d+)/(\d+) cases anchorable, (\d+) stale'
+    Run-Node 'mutate-self' 'tools\mutate.js --self-check' 0 60 '(\d+)/(\d+) self-check guards OK'
+    Run-Node 'mutate-run' 'tools\mutate.js --run' 0 1800 '(\d+) fired, (\d+) measured, (\d+) in this run'
   }
 }
 
@@ -184,11 +247,18 @@ if ($Filter) {
 }
 
 if ($notmeasured) { Note "not-measured: $notmeasured row(s)" }
-$verdict = if ($bad) { "VERDICT: $bad row(s) did not answer what was wanted" } else { 'VERDICT: every row answered what was wanted' }
+$verdict = if ($bad) {
+  "VERDICT: $bad row(s) did not answer what was wanted"
+} elseif ($notmeasured) {
+  "VERDICT: INCOMPLETE - $notmeasured row(s) could not be measured, so nothing is claimed about them"
+} else {
+  'VERDICT: every row answered what was wanted'
+}
 Note $verdict
 Note "log: $log"
 Note "tier=$Tier crates=$(($wantCrates) -join ',') web=$([bool]($Ui -or $uiTouched))"
 $sum | Set-Content -Encoding utf8 $log
 Release-Lock
 if ($bad) { exit 1 }
+if ($notmeasured) { exit 4 }
 exit 0

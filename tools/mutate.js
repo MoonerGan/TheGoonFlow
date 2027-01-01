@@ -315,8 +315,59 @@ if (arg('--verify') >= 0) {
   process.exit(stale ? 1 : 0);
 }
 
+if (arg('--self-check') >= 0) {
+  // The catalogue's own guards. Each one is the honesty rule it protects: a case that
+  // silently stopped breaking its rule, or a break that only stopped the build, would
+  // otherwise be reported as a fired falsification.
+  let guards = 0;
+  let fired = 0;
+  const check = (label, ok) => {
+    guards++;
+    if (ok) fired++;
+    console.log(`${ok ? 'guard' : 'GUARD FAILED'} ${label}`);
+  };
+
+  const sample = [
+    'running 24 tests',
+    'test extract::tests::a_split_rar_is_refused_by_name_and_writes_nothing_next_to_itself ... FAILED',
+    'test extract::tests::an_empty_rar_and_a_fake_rar_say_so_and_invent_no_folder ... ok',
+    'failures:',
+    '',
+    'test result: FAILED. 23 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out',
+    '',
+    'error: test failed, to rerun pass `-p goonflow-desktop --lib`',
+  ].join('\n');
+
+  const ghost = {
+    name: 'self-check',
+    file: 'tools/mutate.js',
+    // Built at runtime on purpose: written as a literal it would sit in this file and be
+    // found, which is exactly the trap this guard was written to catch.
+    edits: [{ from: ['absent', 'anchor', 'not-in-any-file'].join('-'), to: 'x' }],
+    expect: 'extract::tests::whatever',
+  };
+  check('an anchor that is not in the file is reported stale, not as a pass', verifyCase(ghost).length > 0);
+
+  const twice = {
+    name: 'self-check',
+    file: 'tools/mutate.js',
+    edits: [{ from: 'const', to: 'const' }],
+    expect: 'x',
+  };
+  check('an anchor that hits twice is reported as ambiguous, not applied on a guess', verifyCase(twice).length > 0);
+
+  check('a crate that stopped compiling is not counted as a fired case', compileErrors('error: could not compile `goonflow-desktop` (lib test) in 4.2s').length > 0);
+  check('the named test is read out of a cargo run', failedTests(sample).has('extract::tests::a_split_rar_is_refused_by_name_and_writes_nothing_next_to_itself'));
+  check('a run where the named test passed is not credited as a fire', !failedTests(sample.replace(/FAILED/g, 'ok')).has('extract::tests::a_split_rar_is_refused_by_name_and_writes_nothing_next_to_itself'));
+  check('a cargo "test failed" summary line is not read as a compile error', compileErrors('error: test failed, to rerun pass').length === 0);
+
+  console.log(`${fired}/${guards} self-check guards OK`);
+  console.log(fired === guards ? 'VERDICT: every guard can fire' : 'VERDICT: a guard stopped working');
+  process.exit(fired === guards ? 0 : 1);
+}
+
 if (arg('--run') < 0) {
-  console.log('usage: node tools\\mutate.js --verify | --list | --run [--only name,name]');
+  console.log('usage: node tools\\mutate.js --verify | --list | --self-check | --run [--only name,name]');
   process.exit(2);
 }
 

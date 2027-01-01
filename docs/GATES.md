@@ -122,7 +122,7 @@ push, queued as one background job
 | --- | --- |
 | three-state reporting, a skipped half is never green, no unmeasured cause named | `docs/DEVELOPMENT.md` invariant 42 |
 | every new test shown able to fail, with a byte-exact restore | a check that cannot fail is not a pass |
-| `char-audit` and `ctrl-scan` | a `›`-style glyph and a stray control byte each slipped past once, and neither check sees the other's damage |
+| `char-audit` and `ctrl-scan` | a guillemet got into a shipped file once, and a stray control byte got into a doc once; `char-audit` sees glyph classes and not bytes, `ctrl-scan` sees bytes and not glyph classes, so neither covers the other's damage. This very file carried a forbidden glyph on its first landing and the bare audit caught it |
 | the ~1 s node checks | they have caught real drift for a few seconds each |
 | a test deletes only the `%TEMP%\goon-*` folder it made; a probe stops only its own processes | `docs/DEVELOPMENT.md` invariant 43, `tools/probe-guard.js` |
 | no real local path in a committed file | `crates/goon-core/src/audit.rs::fixture_urls_in_the_repo_are_never_real` reads the tracked tree |
