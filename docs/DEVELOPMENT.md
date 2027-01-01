@@ -666,7 +666,12 @@ tools/
   `items.fact_tags`, with the triggers that hold it and the two indexes for its order; v17 (#125)
   adds `items.last_launched` — guarded `ALTER`, no `DEFAULT`, no index, so a game already in the
   vault is *never launched* rather than launched on 1 January 1970 and the step costs the migration
-  nothing at any library size. Invariant 46 says why that order ships without an index. The v10 tag
+  nothing at any library size. v18 (#75) adds
+   `media.path` — the bare name a file-class row's bytes are filed under inside the folder the user
+   picked, NULL for a vault row whose `data` still holds the bytes: guarded `ALTER`, no `DEFAULT`
+   (absent is the honest answer for a row that never left the vault, the same trick as v17), no
+   index, and the step costs the migration nothing at any library size. Invariant 53 is the rule
+   that ships with it. Invariant 46 says why that order ships without an index. The v10 tag
   rebuild is
   the one structural migration: it reuses every old tag id so `item_tags` never
   off for exactly the `DROP`/`RENAME` swap (a `DROP TABLE tags` would otherwise
@@ -1886,6 +1891,27 @@ tools/
     rar *unpacking* in `extract.rs`, which is the one module allowed to create a file; `archive.rs`
     gained no write call for either container.
     `docs/TESTING.md` item 70 carries the measurements and the numbers they set.
+
+53. **Big clips may live as plain files in a folder the user picked; the vault keeps only a
+    name** (#75, #102). Ruling 2026-12-31: bytes go in the vault, and on disk for games and animated
+    content over a size the user sets, in a folder the user picks, default stated. What keeps the
+    must-stay-true rules true without anyone having to remember them: `storage_class` is the only
+    place family and size meet, inside the store, over-not-at, so no caller can forget a parameter;
+    a still picture and a thumb never land there and the stream still writes only socket bytes
+    (invariant 48 unchanged); the row holds a bare name inside the app's own `goon-media/` subfolder
+    and `data` stays a zero-length BLOB, so the database carries no location and leaks nothing
+    viewable (v18); the store's `.part`-then-rename is the only write, every failure path deletes
+    its `.part`, and what no row names is swept when the folder is set — the only sweep, not one
+    per unlock; Nuke destroys the folder through the one `erase_everything` the crypto-erase drill
+    proves, never a second implementation; scrub-on-lock removes only `Thumbs.db` inside the
+    subfolder — Explorer's copy of what the user looked at, never the originals; and a missing file
+    names itself rather than answering empty. Not measured: real Explorer behaviour (the test
+    plants the file), a store killed between write and insert, and a file-row read against a
+    BLOB-row read — so the 32 MiB default is an estimate, printed as such in Settings and named in
+    `DEFAULT_SPILL_MB`. Moving the picked folder later is neither implemented nor ruled (#101's
+    move rule was never extended here); a row's bare name means a moved folder simply stops
+    playing. `docs/TESTING.md` item 105 carries the fifteen falsifications behind each rule.
+
 ## 5. Testing
 
 **Which gate runs when is `docs/GATES.md`** — Tier 1 per change (the row seconds sum to **6 s**,

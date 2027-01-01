@@ -7197,6 +7197,62 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               `tools/gate-w139rev.log`, `tools/gate-w139t1.log`, `tools/gate-w139t2.log`, and this
               item.
 
+105. **Do big clips really live as plain files in a folder you pick, with the rest still sealed?**
+              (#75 + #102: the storage class, the Settings pair, v18)
+
+              Ruling (2026-12-31): bytes go in the vault, and on disk for games and animated content
+              over a size the user sets, in a folder the user picks, default stated. The shape that
+              shipped: `storage_class` (`media.rs`) is the only place family and size meet, decided
+              **inside the store** at store time, over-not-at (`len == threshold` stays in the vault).
+              A video row is animated content; a `full` image row only when its own container says it
+              moves; a `thumb` - always a re-encoded still - never, and a still picture never lands on
+              disk. A file row's `data` is a **zero-length BLOB** and its `path` holds a **bare name**
+              inside the app's own `goon-media/` subfolder - the database carries no location and leaks
+              nothing viewable - with the existing `bytes` fact as its size (`IFNULL(bytes, length(data))`
+              is now every size read). `SCHEMA_VERSION` **17 -> 18**: guarded `ALTER`, no `DEFAULT`, no
+              index (`docs/DEVELOPMENT.md` invariant 53).
+
+              | gate | exit | what the program answered |
+              | --- | --- | --- |
+              | `gate.ps1 -Tier 2 -Tag w75102c -Crates goon-core,goonflow-desktop -Ui` | `0` | 20 rows: `test-goon-core` **266 / 0 / 3** (+11 new, 8 s), `test-goonflow-desktop` **268 / 0 / 13** (+3 new, 172 s - the 13 **skipped, not green**), clippy clean both crates, svelte `0 0`, bundle `index-CMulaEv4.js` 182.59 kB; `core-audit` answered `0` at **466 s**, over its 300 s budget - a cold rebuild, 4 s warm at Tier 3 |
+              | the first Tier-2 attempt `w75102b` | `1` | `fmt` plus four clippy findings (`obfuscated_if_else`, `err_expect` x2, `collapsible_if`), all in the new code, all fixed - reported red, not quietly re-run until green |
+              | `gate.ps1 -Tier 3 -Tag w75102t3` at `16caf5f`, once for this push | `0` | 19 rows, every one answered: workspace **865 s** `583 passed / 0 failed / 16 ignored` (the 16 **skipped, not green**), workspace clippy **459 s**, svelte `0 0`, `plan-refs exit=1 want=1` standing (FAILED count 116 where `w139t3` printed 115 - cause not measured), `tier-3-measured-head=16caf5f17eaf8fc0374c5a3f4776bdcd858de916` |
+              | `node tools\command-readers.js` | `0` | **98** commands (95 + the three Settings ones), `invoke()` naming a command that is not registered: 0, forgiven list unchanged |
+              | `node tools\wire-readers.js` | `4` | 68 rows, **363 keys**; all six new `MediaStoreSettings` keys have a reader; findings unchanged at **65** - nothing was deleted to silence this |
+              | `wire-readers --self-check`, `char-audit`, `doc-headings`, `mutate --verify` / `--self-check` | all `0` | 21/21 guards; `191 file(s) audited CLEAN`; `17 file(s) audited CLEAN`; 17/17 anchorable, 0 stale; 16/16 guards |
+
+              **Fifteen falsifications in shipping code, each with a green baseline on the same
+              filter first** - and the baseline was not ceremony. The first batch **measured
+              nothing**: `--exact` with a bare test name matches zero tests, so all fifteen runs
+              printed `0 passed; 269 filtered out` and read as fires. Rebuilt with full
+              `module::tests::name` paths, all fifteen fired, every restore byte-exact (`media.rs`
+              `af14d313...`, `db.rs` `991e3c0a...`, desktop `lib.rs` `9b928ce8...`); the reviewing
+              session re-ran three of them independently (`file-row-keeps-a-copy`,
+              `v18-adds-a-default`, `nuke-skips-the-media-folder`) and they fired again. One break
+              did not fire for a real reason - a guard that was **unreachable-by-construction**,
+              because `put_video` stamps `probed_at` on every file row it writes; the test now
+              plants the unmeasured file row the guard exists for (the shape a folder restored from
+              a copy leaves). Both lessons are rules in `docs/GATES.md` section 2.
+
+              | not measured | why |
+              | --- | --- |
+              | a file-class read against a BLOB read | no cost measurement ran, so the **32 MiB default is an estimate** - stated in Settings and named in `DEFAULT_SPILL_MB`, not measured |
+              | real Explorer in the picked folder | the test **plants** a `Thumbs.db`; it never drives Explorer |
+              | a store killed by a real process death between the file write and the row insert | the half-write case plants a `.part`, it kills nothing |
+              | `media_serve` streaming a file-class clip into a live player | the unit path is measured; no live webview run |
+              | `disk_usage` on a real vault | the Settings figures read `IFNULL(bytes, length(data))` over rows this suite wrote |
+              | a sweep of orphans on unlock | **not implemented** - `sweep_orphans` has exactly one caller, `set_media_store_folder`; residue lives until a folder is set again or until Nuke, which the nuke test measures destroys it |
+              | moving the picked folder later | neither implemented nor ruled; a bare name means a moved folder stops playing - #101's move rule was never extended to media |
+
+              ## Try it
+
+              Settings -> Local files -> **Media on disk**: the chip says `no folder - everything
+              stays in the vault` until you pick one; the MB box answers the printed default when
+              blank; **Clear** sends new items back to the vault, and files already out there stop
+              playing until a folder is picked again - the button says so. Evidence:
+              `tools/gate-w75102c.log`, `tools/gate-w75102t3.log`, the baseline and break logs under
+              `%TEMP%\goon-75102\falsify\`, and invariant 53.
+
 ## 4. House rules that prevent whole classes of damage
 
 These rules were missing for eleven days. `d776aea` (2026-12-21, "Records for the

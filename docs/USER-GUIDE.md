@@ -79,7 +79,10 @@ place, and **Scrub now** clears the browsing data of whichever profile the app i
 - **Nuke** (bottom of the lock screen, and on the setup/reconnect screens):
   crypto-erase. Every running import/fetch is cancelled first, then the key is
   shredded, then every vault file is
-  overwritten with random bytes and deleted. Type `NUKE` to confirm — it is
+  overwritten with random bytes and deleted — and if
+   *Media on disk* is on, the folder you picked goes through the same
+   overwrite-then-delete; the crypto-erase drill proves that path.
+   Type `NUKE` to confirm — it is
   **irreversible**. Use it if you forgot the passphrase or want a clean start.
 - **Forget pointer** (reconnect screen): deletes only the app's `flow.cfg`
   pointer — touches no vault files. The escape hatch when the pointer points
@@ -90,7 +93,9 @@ place, and **Scrub now** clears the browsing data of whichever profile the app i
   Where the app writes* names which. Every picture the app downloads is fetched in Rust, never
   through that web view, so fetched art is not what sits there) and **Windows Explorer's thumbnail
   caches**, which *do* hold previews of game and video files on any drive. Files Explorer is
-  actively holding are reported, not forced. Tick *scrub on every lock* and the same
+  actively holding are reported, not forced. When *Media on disk* is on,
+the scrub also removes the `Thumbs.db` Explorer writes inside the app's subfolder in your picked
+folder — that one file, never the originals. Tick *scrub on every lock* and the same
   cleanup runs whenever you Lock or hit the panic key - so "locked" really means cleared.
   Sweep of Jump Lists, Recent and Prefetch is designed but **not built**.
 - Forgotten passphrase ≠ lost content forever only via backups: without it the
@@ -498,7 +503,8 @@ proxy if you set one).
   the proposal away. Nothing ever links itself. f95 search runs only with your
   saved f95 cookie (Settings tab); without it, DLsite matching still works.
 - **Settings** (tab): grouped, top to bottom — *Game sites*, *Repack mirrors*,
-  *Imageboards*, *Local files*, *Network* (proxy), *Privacy* (panic key, the
+  *Imageboards*, *Local files*, *Media on disk* (big
+  clips play from a folder you pick; off until you pick one), *Network* (proxy), *Privacy* (panic key, the
   crypto-erase drill, the scrubber, the decoy title) and *Browser* (the clip
   extension’s pairing). The *cookie* and *install* how-tos are collapsed rows.
   Per site: turn it on or off, set how
@@ -619,6 +625,9 @@ proxy if you set one).
   is up to you — rename the vault folder/app exe to taste; the pointer file
   contains no secrets.
 - `flow.cfg` (beside the exe) reveals only *where* a vault is. Nuke clears it.
+- The one opt-in exception to the line above: *Media on disk* keeps big clips as plain
+  files in a folder you picked. The database still holds no copy of them, and Nuke
+  destroys those files too (§2).
 
 ## 6. Troubleshooting
 
