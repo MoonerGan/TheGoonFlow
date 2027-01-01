@@ -230,6 +230,13 @@ function Tier-Cheap() {
   # This one prints a line per doctored copy rather than a total, so the row counts the lines.
   Run-Node 'job-kind-self' 'tools\job-kind-check.js --self-check' 0 60 '#break \d+ .*answered exit 1'
   Run-Node 'extension-self' 'tools\extension-check.js --self-check' 0 120 '(\d+)/(\d+) guard cases OK'
+  # The byte rule in the audit (#138) is only as good as the copies it doctores itself, so the
+  # guard runs in the gate rather than being remembered.
+  Run-Node 'char-self' 'tools\char-audit.js --self-check' 0 120 '(\d+)/(\d+) guard cases OK'
+  # A heading with nothing under it is a lost section body: this found 37 lines of house rules
+  # that a docs round deleted on 2026-12-21 and eleven days of rounds did not notice.
+  Run-Node 'doc-headings' 'tools\doc-headings.js' 0 60 '(\d+) file\(s\) audited'
+  Run-Node 'doc-headings-self' 'tools\doc-headings.js --self-check' 0 120 '(\d+)/(\d+) guard cases OK'
   Run-Node 'query-suggest' 'tools\query-suggest-check.js' 0 60 '(\d+) arithmetic cases OK'
   Run-Node 'slide-pace' 'tools\slide-pace-check.js' 0 60 '(\d+) assertions OK'
 }
