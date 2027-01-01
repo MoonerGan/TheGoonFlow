@@ -671,7 +671,11 @@ tools/
    picked, NULL for a vault row whose `data` still holds the bytes: guarded `ALTER`, no `DEFAULT`
    (absent is the honest answer for a row that never left the vault, the same trick as v17), no
    index, and the step costs the migration nothing at any library size. Invariant 53 is the rule
-   that ships with it. Invariant 46 says why that order ships without an index. The v10 tag
+   that ships with it. v19 (#112) adds `items.group_key` / `items.group_page` — the gallery a
+   clipped e-hentai page belongs to and the page its link names, NULL for every row that is not
+   one page of a gallery: guarded `ALTER`, no `DEFAULT` (a `''` would name a gallery the row
+   never named), no index, no backfill, and the step again costs nothing at any library size.
+   Invariant 46 says why that order ships without an index. The v10 tag
   rebuild is
   the one structural migration: it reuses every old tag id so `item_tags` never
   off for exactly the `DROP`/`RENAME` swap (a `DROP TABLE tags` would otherwise

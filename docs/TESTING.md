@@ -7254,6 +7254,58 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               `tools/gate-w75102c.log`, `tools/gate-w75102t3.log`, the baseline and break logs under
               `%TEMP%\goon-75102\falsify\`, and invariant 53.
 
+106. **Can a gallery's clipped pages be one tile without the list forgetting it is a list of rows?**
+              (#112: grouping, the toolbar switch, v19)
+
+              The shape that shipped: `items.group_key` (`<site>:<gallery id>`) and `items.group_page`
+              (the page the slideshow URL names) are stamped at clip time for e-hentai only - a booru
+              `remote_id` is a post id, and a key made from it would state two posts as two pages of one
+              gallery. `SCHEMA_VERSION` **19**: guarded `ALTER`, two NULL columns, no `DEFAULT` (a `''`
+              would name a gallery a row never named - pinned), no index (invariant 46 again), no
+              backfill (old clipped pages do not group until re-clipped; the card's claim covers new
+              clips). The grouped read is one window pass: `GROUP_PAGES` = `SUM(group_page IS NOT NULL)`
+              over the gallery's partition, `_rn = 1` picks the group's entry, and a row naming no page
+              **leads** its group - a deliberate exception to invariant 46's nulls-last, since nothing
+              sorts by `group_page`. **The OFF position reads the untouched pre-grouping statement:
+              `git diff --numstat` shows 0 deletions in both Rust crates**, and a test pins the exact
+              pre-switch row order. Totals and *Select all* count rows in both positions, pinned; the
+              tile's ` · N pages` counts clipped pages only, and `EhShow.pages` is deliberately not used.
+
+              | gate | exit | what the program answered |
+              | --- | --- | --- |
+              | `gate.ps1 -Tier 2 -Tag g112c -Crates goon-core,goonflow-desktop` | `0` | 18 rows: `test-goon-core` **272 / 0 / 3** (+6 new), `test-goonflow-desktop` **270 / 0 / 13** (+2 new, the 13 **skipped, not green**), clippy both clean, svelte `0 0`, bundle `index-CAPx94cW.js` 182.94 kB, `core-audit` 458 s OVER-BUDGET - cold rebuild, a gate-budget note not a grouping measurement |
+              | the two intermediate passes `g112` / `g112b` | `1` | reported red, not re-run until quiet: the repo's own `audit::fixture_urls_in_the_repo_are_never_real` refused three fixtures shaped like real content (`?nl=9000009-40602-3`, `post/show/4242`, `D:/art/one.png` - fixed to placeholder shapes with the same structure), `fmt` wanted five lines reformatted, clippy wanted a `type GroupRow` alias, and `-Crates a,b` passed through `-File` flattens to one fake package name, so that pass's `test-*` rows are **not measured** |
+              | `gate.ps1 -Tier 3 -Tag g112t3` at `627c4f7`, once for this push | `0` | 19 rows, every one answered: workspace **904 s** `591 passed / 0 failed / 16 ignored` (the 16 **skipped, not green**), workspace clippy **468 s** (`in 7m 48s`), `core-audit` 4 s warm, svelte `0 0`, bundle `index-CAPx94cW.js` 182.94 kB, `plan-refs exit=1 want=1` standing, `tier-3-measured-head=627c4f7772f0573b97188e049a4c9a1f51a82753` |
+              | `gate.ps1 -Tier mutate -Tag g112mut` at the same SHA | `0` | verify `17 17 0`, self-check `16 16`, run **17 fired / 17 measured / 17 in this run** in **747 s** - the slowest yet, and the shape is in the log: the desktop baseline cost 576 s (270 / 0 / 13 with all 9 named tests green before any break) and the broken run 139 s with 12 named failures; why that baseline did not reuse the tier before it is **not measured** |
+              | `command-readers` / `wire-readers` | `0` / `4` | 98 commands, 0 broken (the `grouped` parameter rides `search_items`); the new `pages` key has a reader, findings unchanged at 65 |
+
+              **Seventeen falsifications, each with a green baseline on the same `--exact` filter: 16
+              fired**, every restore byte-exact (`db.rs a43bf9d0...`, `ingest.rs a3ff5123...`,
+              `bookmarks.rs 00fe8d65...`). Two of them had to be re-planted to fire for the **right**
+              reason: F9's first form broke SQL syntax, and the runner's first pass mislabelled all
+              sixteen fires as `CARGO-COMPILE-ERROR` because it read cargo's `error: test failed`
+              summary line as a build break - only `error[Exxx]` / `could not compile` is one, and both
+              readings are now rules in `docs/GATES.md` section 2. The reviewing session re-ran four
+              independently: migration-ships-a-`DEFAULT`, the page-count CASE, the site gate, and after
+              one malformed break of its own (reported not-measured, retried) all four **FIRED**.
+
+              | not measured | why |
+              | --- | --- |
+              | grouped read at 100 k rows | no such vault built; the window runs over the whole match set - one pass over the result, not an early-stopping index walk. Same debt #125 and #75 carry |
+              | the stamp in the clip path | `clip()` needs `classify` + `fetch_meta`, the network; the bookmark stamp is the offline half that was measured |
+              | the tile text and the checkbox in a real DOM | `svelte-check` and `vite-build` only |
+              | the `eh_is_show` guard inside `eh_page_index` | its break did not fire: no non-`/s/` e-hentai URL in the repo's evidence ends its last segment in `-<digits>`, so the state may be unconstructible. Kept as insurance pending an operator ruling on whether such a URL exists |
+              | the gallery's own page count on the tile | `EhShow.pages` read at clip time, not used; whether the tile should wear the site's count looks like its own card |
+              | merging a gallery across e-hentai and exhentai | not assumed: the key keeps the site, two hosts are two groups today |
+              | grouping off in the games grid | no keys stamped there, so no switch - a global switch would offer a control that does nothing |
+
+              ## Try it
+
+              Clip two or more slideshow pages of one e-hentai gallery: one tile, ` - 2 pages`, the count
+              line never moves. Untick **group galleries** and every page is back in the old order -
+              older clips do not group, there is no backfill. Evidence: `tools/gate-g112c.log`,
+              `tools/gate-g112t3.log`, the baseline and break logs, and this item.
+
 ## 4. House rules that prevent whole classes of damage
 
 These rules were missing for eleven days. `d776aea` (2026-12-21, "Records for the

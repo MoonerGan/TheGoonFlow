@@ -327,6 +327,10 @@ proxy if you set one).
 - Grid of cards (thumbnail + title + kind/version/status). **Games**: click opens
   the editor. **Media**: click opens the **full viewer**. Cards arrive live
   during imports.
+- **group galleries** (media toolbar): one tile per e-hentai gallery, wearing the
+  number of its clipped pages. Off is one tile per page — and off is what you get
+  by default. The count line and *Select all* count pages either way; pages
+  clipped before this existed are not grouped (no backfill).
 - **Media viewer**: the real image from the encrypted vault (full-res when it
   was stored), not a re-download. **← / →** step through the pictures *inside* one
   item first and then through the current grid (filters included). **Zoom** with
