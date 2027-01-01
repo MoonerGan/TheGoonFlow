@@ -29,7 +29,9 @@ node tools\slide-pace-check.js                                         # #123: t
 node tools\extension-check.js                                          # #70: the two clip extension trees must still be one program - byte-identical files, or a difference the tool names; the same context-menu ids, route names, fetch call sites and host grants on both sides, and every route and cookie host also present in companion.rs. Quote both counts ("50 parity case(s), 5 documented delta(s), 0 failure(s)"). --self-check doctores copies of both trees under %TEMP% and prints "8/8 guard cases OK"; same rule as probe-guard-check - a parity check that never fired is not a pass
 node tools\doc-headings.js                                        # every tracked markdown file: a heading with nothing of its own between it and the next heading at its level or above is a finding, because that is the shape a lost section body takes. Measured 2027-01-01: **17 file(s) audited, CLEAN**, exit `0` — and on the bytes before this round it named `docs\TESTING.md:6935`, the house-rules section that `d776aea` had emptied on 2026-12-21 and eleven days of rounds read as a stub. A line inside a fenced block is not a heading; a parent whose content is its own `###` children is not empty. Exit 0 nothing to inspect / 1 a heading with nothing under it / 2 nothing was read
 node tools\doc-headings.js --self-check                           # its own guards, run for real on doctored copies under `%TEMP%\goon-doc-head-*` (the folder is deleted on the way out): a lost body must be found, a parent with children must not, a table must count as body, a hash inside a fence must not be a heading, a path never opened must answer 2. Measured **7/7 guard cases OK**, exit `0`. The fence case had to be rewritten first — the first version answered `CLEAN` whether the rule worked or was switched off, which is the same trap as a test that cannot fail
-powershell -ExecutionPolicy Bypass -File tools\gate.ps1 -Tier 1 -Tag <t>   # the cheap tier, run on every change: fmt, ctrl-scan, char-audit (twice — once over the tracked tree, once over the files named with `-Audit`, which is how a new untracked file gets looked at) and char-audit's self-check, command-readers, job-kind-check and its self-check, extension-check self-check, doc-headings and its self-check, query-suggest-check, slide-pace-check, and goon-core's `audit::`. One row per check: name, the exit the program returned, what was wanted, seconds, a number pulled out of that program's own log by an ASCII-only pattern, and the log holding the rest. Measured as `m137t1` and `flow2`: 11 rows; as `flow9` with `-Audit`: **14 rows, every exit `0`, row seconds summing to 3**, and the same tier again after the docs round (`flow10`) answered `0` with 5 s of row seconds. Exit `0` every row answered what was wanted / `1` a row did not / `2` another gate holds the lock / `4` a row could not be measured, so nothing is claimed about it
+node tools\wire-readers.js                                              # #139: every row the app sends to a client, its whole key set, and who reads each key. 95 commands -> 67 rows -> 356 keys, read under the name serde puts on the wire; a key no client code reads is a finding, and 48 of the 65 findings are named only in the `api.ts` mirror, which is not a reader. Exit 0 every key read / 4 a key has no reader, which is the finding this tool exists to print / 2 a row, reader tree or file was never opened, so no key may be called read or unread. Bare run measured 2027-01-01: **65 key(s) have no reader**, 2 keys not measured (a `BTreeMap` field and an untagged enum), 0 rows never read
+node tools\wire-readers.js --self-check                                 # 21 guard cases on doctored fixture crates under `%TEMP%\goon-wire-readers-*`, deleted on the way out: a rename is the wire key, a skipped field is not a key, a comment and a TypeScript mirror are not readers, a method call is not a read, an apostrophe in prose cannot blank the reads after it, a string spanning 36 lines is a mangle and not a string, and a row, command fn or reader tree that was never read stops the run answering at all. Measured **21/21 guard cases OK**, exit `0`, 0 scratch folders left. This is the row Tier 1 runs, not the bare sweep: a sweep row would be red until every finding is ruled on and green when the list empties, which proves nothing
+powershell -ExecutionPolicy Bypass -File tools\gate.ps1 -Tier 1 -Tag <t>   # the cheap tier, run on every change: fmt, ctrl-scan, char-audit (twice - once over the tracked tree, once over the files named with `-Audit`, which is how a new untracked file gets looked at) and char-audit's self-check, command-readers, job-kind-check and its self-check, extension-check self-check, doc-headings and its self-check, wire-readers' self-check, query-suggest-check, slide-pace-check, and goon-core's `audit::`. One row per check: name, the exit the program returned, what was wanted, seconds, a number pulled out of that program's own log by an ASCII-only pattern, and the log holding the rest. Measured as `m137t1` and `flow2`: 11 rows; as `flow9` with `-Audit`: 14 rows, 3 s of row seconds; after the docs round (`flow10`): 5 s; as `w139rev` with the wire-readers guard row: **15 rows, every exit `0`, 6 s of row seconds**. Exit `0` every row answered what was wanted / `1` a row did not / `2` another gate holds the lock / `4` a row could not be measured, so nothing is claimed about it
 powershell -ExecutionPolicy Bypass -File tools\gate.ps1 -Tier 2 -Tag <t>   # Tier 1 plus the crates this card touched (`cargo test -p <crate> --lib`, `cargo clippy -p <crate> --all-targets -- -D warnings`, with the crates-rechecked count printed so a warm run says it is warm) and, when a file under `apps\desktop\src` changed, svelte-check and the bundle. Measured as `m137rev`: 15 rows, all exit `0` — 265/0/13 desktop lib in 80 s, clippy in 9 s with 19 crates re-checked, svelte-check 0 errors 0 warnings, `index-BoZHhe2Z.js` 179.82 kB. `-Tier 3` is the whole workspace and runs **once per push**; `-Tier mutate` runs the standing falsifications. Which tier runs when, and why, is `docs\GATES.md`
 node tools\mutate.js --verify                                       # the standing falsification catalogue without touching a file: every case's anchor must be present and hit exactly once, **and the test each case names must exist in the tracked tree** (`git grep` for `fn <name>`). Exit 0 every case anchorable / 1 a case is stale and must be re-anchored before `--run` can prove anything. Measured 2026-12-31: 12 cases, 12/12 anchorable, 0 stale; 2027-01-01: **17 cases, 17/17 anchorable, 0 stale**, exit `0`; the name half found a case pointing at `tests::…` when the test sits in `mod integration_tests`, which no build was needed to learn
 node tools\mutate.js --self-check                                   # the catalogue's own guards, run for real and cheap: an anchor that is absent must be reported stale rather than passed, an anchor that hits twice must be reported ambiguous, a case naming a test that is not in the tree must be stale, a crate that stopped compiling or a build script that died must not be credited as a fired case, a red baseline is never green, a named test that did not run in the baseline is named before any break, a test line the `sqlcipher_mlock` refusal was spliced into still counts as having run, and a failing test is still named when its cargo line lost the marker. Measured 2026-12-31: **6/6 guards OK**, then **16/16** after the round item 100 records, exit `0` both times. It found its own fixtures broken twice — the absent-anchor fixture was sitting in the file it was testing, and one guard's comment quoted the anchor it tested — which is what the guard is for
@@ -7104,6 +7106,95 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               | whether anything **else** that commit lost | measured as far as a heading comparison reaches: `d776aea` removed 46 headings in `docs\probes\filter-ui-probe.md`, and **0 of the 46** have wording that is absent from that file today - they came back renumbered, and the file grew from 52 headings to 75. Its other three files added far more than they took (15/3, 7/2, 172/38). What this cannot see is a lost paragraph under a heading that stayed: that is a line-by-line read of the commit against its parent, and nobody ran one |
               | whether the same damage sits in another section | measured across every tracked doc: **12 files, one heading with nothing under it** - `docs\TESTING.md:6 935`, this one. A parent heading whose content is its own `###` children is not counted, which is what the first pass got wrong: it reported five plan-doc headings that are fine |
               | whether the lost rules were broken during the eleven days | no measurement would mean anything here: several of them describe things that did not happen, and an absence cannot be proven from a clean tree |
+
+104. **Can the app be shown to send keys that nobody reads?** (#139: a wire sweep that prints
+              findings rather than deleting them; the gate row carries the guard run, not the
+              sweep)
+
+              `tools\wire-readers.js` (new file, 1 570 lines, 80 008 bytes). One sweep: the 95 commands
+              `tauri::generate_handler!` registers -> 95 command fns read -> 67 rows on the wire
+              (66 structs, 1 enum) -> **356 keys counted**, 111 renamed by serde, 0 silently
+              skipped, 1 field whose keys are dynamic. **291 keys have a reader, 65 do not**, across
+              20 rows. The sweep answers exit `4` by design - a key with no reader is the finding
+              this card exists to print, and every one of them is a ruling for you, not an action
+              for the tool. Nothing was deleted.
+
+              Three findings were checked by hand here rather than taken on the tool's word:
+
+              | finding | what `git grep` answers |
+              | --- | --- |
+              | `FactsReport` - 31 keys, **30 with no reader** (`facts.rs:46`) | `GamesView.svelte:299` and `MediaView.svelte:279` call `await measureFiles()` and drop the report; the only client line naming any of the row is the `api.ts` type |
+              | `imagesFound` (`EnrichReport`, `ingest.rs:2671`, sent by `re_enrich_item`) | **zero hits** in `apps` or `extensions` - the one place it appears is a Rust comment saying the mirror never declared it |
+              | `BookmarkReport.tagsAdded`, `FactsReport.diskChanged` | one hit each, both in `apps/desktop/src/lib/api.ts` - named only where it is declared, and a mirror is not a reader |
+
+              **Why the gate row runs `--self-check` and not the sweep**: while any key has no
+              reader the sweep answers `4`, so a `want=4` row would be red on every run until you
+              ruled on all 65 and green the moment the list emptied, which proves nothing either way.
+              The guard count is the stable quantity. Tier 1 is 15 rows now.
+
+              | check | exit | what it answered |
+              | --- | --- | --- |
+              | `node tools\wire-readers.js` (bare sweep, re-run here on the reviewed bytes) | `4` | `65 wire key(s) have no reader` (keys not measured: 2, rows never read: 0) |
+              | `node tools\wire-readers.js --self-check` | `0` | **21/21 guard cases OK** - 20 fixture crates plus the missing-reader-tree case, which is counted outside the loop; 0 `goon-wire-readers-*` folders left behind |
+              | `gate.ps1 -Tier 1 -Tag w139rev -Audit tools/wire-readers.js,tools/gate.ps1` | `0` | 15 rows, every exit `0`, **6 s of row seconds**; `wire-readers exit=0 want=0 data=21 21` |
+              | `gate.ps1 -Tier 2 -Tag w139t2 -Crates goonflow-desktop` (the worker's run, at the bytes before review) | `0` | 17 rows, **104 s** of row time: `test-goonflow-desktop data=265 0 13` in 98 s - the 13 are **skipped, not green** - and `clippy-goonflow-desktop` with `crates-checked=3` |
+              | `cargo test -p goon-core --lib` | `0` | 255 passed; 0 failed; 3 ignored |
+              | `cargo test -p goon-core --lib audit::` with the new tool staged | `0` | 4 passed; 0 failed - the fixture audit reads the **tracked** tree, so this is the row that says the new file carries no real path or URL |
+              | `node tools\char-audit.js` (bare) | `0` | `190 file(s) audited` / `CLEAN` (189 at `1e905c3` plus this file) |
+              | `node tools\mutate.js --verify` / `--self-check` after the new tracked file | `0` / `0` | 17/17 anchorable, 0 stale; 16/16 guards OK |
+
+              Four real bugs were found and fixed while the tool was being written, each now a guard
+              case: a blanker that appended instead of blanking in place (it lost 640 bytes over
+              `lib.rs`, so every `rename_all` read as none); a helper fn of the same name as a
+              command taken as a second wire row (30 of 95 commands read as ambiguous); an attribute
+              walk that stopped at `async` (24 of the 95 commands looked unattributed); and a prose
+              apostrophe that opened a string frame to the next quote in the file (it blanked
+              `GamesView.svelte` lines 201-303 and printed five read keys as findings).
+
+              **The falsification re-run here, with the tool's own `--self-check` as the narrow
+              filter and a control run on clean bytes.** The first pass broke the wrong place three
+              times and printed `DID NOT FIRE` - see `docs\GATES.md` section 2: the tool has two blankers
+              whose prose sounds the same and whose rules are not, and the fixtures test the client
+              one. The table is what the anchors do on the lines the fixtures actually read
+              (`A651638C…C478`, every restore byte-exact):
+
+              | break | exit | what failed |
+              | --- | --- | --- |
+              | control, nothing broken | `0` | 21/21 guard cases OK - the run can say *did not fire*, which is what makes the rows below mean something |
+              | `rename_all` never applied | `1` | **FIRED** - 7/21 OK |
+              | an explicit `#[serde(rename = "…")]` never applied | `1` | **FIRED** - 20/21 |
+              | a client comment counts as a read | `1` | **FIRED** - 20/21 |
+              | a prose apostrophe runs to the next quote | `1` | **FIRED** - 20/21 |
+              | a string spanning the file is not a gap | `1` | **FIRED** - 20/21, but only **after review added the case**; see below |
+              | a reader tree never opened still answers | `1` | **FIRED** - 18/21 |
+
+              **A shipped rule with no fixture reaching it, found by trying to break it.** The rule
+              "a string spanning more lines than any real string here spans is a mangle, so the file
+              is unread" was in the tool and guarded nothing: with the span check disabled the guard
+              run still answered `20/20`, exit `0` - a mangled reader file would have printed findings
+              from half the file without naming what it had skipped. Case 21 was written in review
+              (a 36-line template in a fixture view), the guard run answers `21/21`, and breaking the
+              rule now fires it. No file in this repo trips the rule today, so it is dormant on the
+              real tree and proven only by the fixture - that is stated rather than glossed.
+
+              | not measured | why |
+              | --- | --- |
+              | whether those 65 keys are dead weight | the tool can show that no client code names a key; only you can rule on whether it should be deleted, wired up, or left as a wire the companion or an MCP caller reads. **Nothing here deletes a field** |
+              | shared key names | 52 names are carried by more than one row and 48 are read somewhere: a read in one row is credited to every row carrying the name, so a finding could hide. The tool prints this as a blind spot rather than resolving it; it cannot invent a finding either |
+              | `BookmarkReport.by_site` and `CursorValue` | a `BTreeMap<String, usize>` field's keys are named by data at run time, and an untagged enum carries variant tags, not a key set. Both printed as **not measured**, and they are why the sweep cannot answer `0` for those rows |
+              | the gate's own exit-2 path | the Tier-1 row runs the guard case, so a reader tree that cannot be opened never reaches the gate row; proven only by `--self-check` |
+              | the `--readers` flag with other trees | the default trees and the fixtures are what was measured |
+              | the row-graph walk stopping at a skipped field | the worker's break of that line printed no change in any fixture output, so it is **not measured** - that line only stops recursion, it is not the rule that decides what is a wire key |
+              | the app in a window | not opened; this is a source-level sweep, and 13 ignored desktop tests are **skipped, not green** |
+
+              ## Try it
+
+              `node tools\wire-readers.js` prints the 67-row table and the 65 findings (exit `4`).
+              `node tools\wire-readers.js --self-check` prints `21/21 guard cases OK`. Pick one
+              finding and check it yourself: `git grep tagsAdded apps extensions` answers one hit,
+              in `apps/desktop/src/lib/api.ts`, which is the declaration. Evidence:
+              `tools/gate-w139rev.log`, `tools/gate-w139t1.log`, `tools/gate-w139t2.log`, and this
+              item.
 
 ## 4. House rules that prevent whole classes of damage
 

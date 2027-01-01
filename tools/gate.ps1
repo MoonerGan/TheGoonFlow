@@ -237,6 +237,10 @@ function Tier-Cheap() {
   # that a docs round deleted on 2026-12-21 and eleven days of rounds did not notice.
   Run-Node 'doc-headings' 'tools\doc-headings.js' 0 60 '(\d+) file\(s\) audited'
   Run-Node 'doc-headings-self' 'tools\doc-headings.js --self-check' 0 120 '(\d+)/(\d+) guard cases OK'
+  # The wire sweep itself answers 4 while any key has no reader, which is the finding this card
+  # exists to print, so the row carries the guard run: a stable count of doctored fixtures that the
+  # sweep can still tell a wire key from a Rust field, a mirror, a comment, and a row it never read.
+  Run-Node 'wire-readers' 'tools\wire-readers.js --self-check' 0 120 '(\d+)/(\d+) guard cases OK'
   Run-Node 'query-suggest' 'tools\query-suggest-check.js' 0 60 '(\d+) arithmetic cases OK'
   Run-Node 'slide-pace' 'tools\slide-pace-check.js' 0 60 '(\d+) assertions OK'
 }
