@@ -7378,6 +7378,79 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               gone, the line says nothing more. **Default** walks it home the same way. Pick a folder inside
               the current one and the ask refuses it; unplug the target drive before the next start and the
               app runs from the default with a one-line reason, your choice intact.
+
+108. **Can a pasted e-hentai gallery link hand over the whole gallery - real metadata, a
+              full-res picture, every page - without inventing one url?** (#140: the base clip, the grid
+              pager, the honest short list)
+
+              The shape that shipped: the base `/g/<gid>/<token>/` clip stores the gallery's **own first page**,
+              full-size, through the same `eh_page_art` slideshow read a Sources button already used (#46) -
+              the cover sprite box still parses (`EhGallery.cover`, its own tests green) but its sheet is
+              **never fetched again**, because the box is a smaller copy of that same first page. The `1 - 20`
+              Sources list is fixed by **walking the gallery's own grid pagination**: `eh_pager_pages` reads
+              only `?page=`/`&page=` query links (a `var startpage=1` script and a `jump_to_page=9` form field
+              are not the pager talking), drops page 1 and duplicates, and `eh_all_pages` fetches
+              `{gallery}?page=N` per numbered page, reading each with the same `eh_slides` reader. Deriving
+              `<gid>-N` was **rejected with evidence**: the grid hands out a different image key per grid page
+              (fixture: `aaaaaaaaaa` on pages 1-3, `bbbbbbbbbb` on 4-6), so a derived link is a guess at a key
+              only the page could state - the standing rule is the key comes from the page. The walk is paid
+              for like every other fetch: one lane slot per grid page read (the per-request counting #57's
+              comment named as closing its compromise), room computed from the site's **own** rate
+              (`eh_grid_room`: e-hentai's default 10.5 s lane buys 6 grid pages out of the 60 s
+              `EH_GRID_BUDGET_MS`; rate 0 means only the `EH_GRID_PAGE_CAP` of 25 grid pages - 500 links -
+              binds), and a walk that stops short says `the first N of M page(s) are listed under Sources`
+              instead of letting a short list look complete (#60's one-carrier rule holds: the count still
+              rides in the sentence, not a second number field). A refused or unanswered grid page shortens
+              the list and keeps the clip; a Stop or vault lock part-way keeps what was read.
+
+              | the card's ask | what shipped | status |
+              | --- | --- | --- |
+              | "ignore the thumbnail" | the cover sheet is never fetched: the loopback case asserts the request log **never touches** the sheet url | pinned |
+              | "nothing else populating" | title and tags populate end-to-end (the loopback case asserts `report.title` and `report.tags`, not just parser units); the picture is page 1's own art, hash and byte length asserted | pinned - **except category**, which no `Meta`/`ClipReport` field carries today: not invented, so that half of the symptom stays open and reads as its own small card |
+              | "sources shows only 1 - 20" | every page of the gallery is listed, capped by lane and 25 grid pages, the short case honest in its sentence | pinned offline |
+              | how much a base clip downloads | **one** picture; downloading a gallery stays Store/select's job | **a named default, not a ruling** - the card asked nothing about it |
+
+              | gate | exit | what the program answered |
+              | --- | --- | --- |
+              | Tier 2 `card140c` (final state; `card140`/`card140b` answered all-rows-wanted on intermediate states) | `0` | `test-goon-core` **272 / 0 / 3** baseline unchanged, `test-goonflow-desktop` **290 / 0 / 13** (+5 new; the 13 **skipped, not green**), clippy both crates clean, svelte `0 0`, bundle unchanged, `command-readers` 100, `core-audit` `0` at **468 s OVER-BUDGET** - the same test-profile build #101's round measured at 495 s; the mechanism is still **not measured**, only the repetition |
+              | `gate.ps1 -Tier 3 -Tag c140t3` at `eff9fc7`, once for this push | `0` | 19 rows, every one answered: workspace **921 s** `611 passed / 0 failed / 16 ignored` (+5 from this card; the 16 **skipped, not green**), workspace clippy **467 s**, `core-audit` **4 s warm** (the 468 s test-profile build this card's Tier 2 paid was already amortized inside Tier 3's workspace row), svelte `0 0`, bundle `index-Bku4z2yz.js` 185.68 kB unchanged, `tier-3-measured-head=eff9fc7063ac1e7b5264d3e3d2fa8aa1e019efc0` |
+              | `gate.ps1 -Tier mutate -Tag c140mut` at the same SHA | `0` | verify `17 17 0`, self-check `16 16`, run **17 fired / 17 measured / 17 in this run** in **770 s** - the standing catalogue cleared the pager code without one anchor moving |
+
+              **Four falsifications by the worker on `ingest.rs`, one shared green baseline** (`6 passed;
+              0 failed` over `the_grid both_source_sentences a_base_gallery_clip
+              a_gallery_pages_candidate`), each break `exit=101` with no `error[Exxx]`, each restore
+              byte-exact (`ingest.rs 1bb5fd1a…4537d`): the grid walk contributing no later links, the base
+              link taking the cover sheet again, the pager reader stopping requiring a query parameter, and
+              the note always claiming the whole list. The reviewing session re-ran three of them
+              independently: all three **fired** - the pager break lets a `jump_to_page=9` form field read as a
+              page link, the cover break trips the loopback case's request log (which must never touch the
+              sheet), and the always-complete note breaks the short-sentence check. One shared baseline green
+              before each break (`6 passed; 0 failed`), three restores byte-exact (`1bb5fd1a…4537d`); this
+              session's wrapper answered exit `1` where the worker's direct cargo runs answered `101` - the
+              green-to-red transition, not the number, is the falsification
+
+              **One existing case changed truth and the worker rewrote it to the new truth instead of
+              deleting the claim:** `a_gallery_pages_candidate_stores_because_its_page_names_its_own_art` -
+              a gallery re-fetch now vaults page 1, so `classify_item` answers `Already` and the request log
+              grows to gallery → page → art. The **list-only** half the case was written for stays measured
+              as a real state, not a fixture: the test deletes the media row it just caused (the state every
+              pre-#140 gallery clip is actually in) and re-runs Store selected through the same `eh` door
+              the Sources button uses.
+
+              | not measured | why |
+              | --- | --- |
+              | a live e-hentai fetch | no network this session; parse, paginate, store and note measured on the loopback stand-in (`meta.proxy_url`, 127.0.0.1). `eh_live_clip_rehearsal` is that half - still `#[ignore]`d, so **skipped, not green**; its wording was updated to the new truth |
+              | the real pager markup and the `&nl=` jump-to-last tail | the fixture carries the shape the code's earlier live evidence recorded, not a fresh capture |
+              | a nonzero-lane walk's wall-clock cost | the loopback runs with the polite box at 0, so no wait happens; `eh_grid_room`'s arithmetic is measured, waiting is not |
+              | category populating | no `Meta`/`ClipReport` category field exists; not invented. The operator's "nothing else populating" is met for title/tags/picture/pages; category reads as its own card |
+              | `media::crop_tile` has **no production caller** left (only its own tests in `media.rs`), and `eh_cover_tile` still runs inside `parse_eh_gallery` but **nothing consumes** the box it parses, so the sheet is never fetched | kept: parse and tests stay green (a lib `pub` fn cannot trip `-D warnings`), deleting them is its own decision - recorded here so the dead edge is on the map, and the stale doc lines that described the crop were fixed in this round's docs pass |
+
+              ## Try it
+
+              Paste a gallery link with more pages than one grid page holds: the item arrives with the real
+              title and tags and a full-size page 1, Sources lists the gallery's pages (with a lane-paced huge
+              gallery, the sentence says which part it managed), and the request never asks for the cover sheet.
+              A `/s/` page link behaves exactly as before. Live acceptance: paste the operator's own gallery url.
 ## 4. House rules that prevent whole classes of damage
 
 These rules were missing for eleven days. `d776aea` (2026-12-21, "Records for the

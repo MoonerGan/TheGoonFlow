@@ -2195,7 +2195,10 @@ Set-Location apps\desktop
     `url(<sheet>) -200px 0 no-repeat`. So a preview is (sheet, x, y, w, h) and the
     only honest cover is a **crop** (`media::crop_tile`, which refuses a box that
     does not fit the sheet instead of clamping it). `gdtm` and `og:image` are gone
-    from the page.
+    from the page. **Since #140 the clip does not use this box**: the gallery's own
+    page 1 is the item's picture and the sheet is never fetched; `crop_tile` has no
+    production caller and the parsed cover has no consumer — both kept with green
+    tests, deleting either is its own decision.
   - **`/g/<gid>/` without the gallery key is a bare apache 404 (236 B)**
     (*re-measured*) — that is exactly the `http 404 Not Found` #46 was filed with.
     The key is read **out of the page that links the gallery**
