@@ -23,6 +23,7 @@ mod mods;
 mod queue;
 mod video;
 mod videothumb;
+mod webprofile;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
@@ -305,6 +306,16 @@ pub struct AppState {
     exe_dir: PathBuf,
     /// #61: where this run's own data lives, and why. The webview's profile is what this is about.
     app_data: app_dirs::AppData,
+    /// #101: the folder this start handed the windows as their webview data directory.
+    /// `Some` only when a chosen folder replaced the default; `None` is tauri's own
+    /// answer, which is #61's folder. Every window takes this same one — one profile,
+    /// shared — which is what makes "the scrub clears the session" one answer instead
+    /// of one per window.
+    web_data_dir: Option<PathBuf>,
+    /// #101: why this start did NOT use the chosen folder — a drive that went away
+    /// between the ask and the start — in the words the OS used. `None` is the ordinary
+    /// case. The screen says this line; nothing here falls back in silence.
+    web_data_note: Option<String>,
     companion: Option<companion::CompanionInfo>,
     /// #66: the one-click pairing offers alive right now, and what the last
     /// paired browser said about itself. Shares its life with `companion`: no
@@ -339,6 +350,18 @@ impl std::ops::Deref for AppState {
     type Target = Core;
     fn deref(&self) -> &Self::Target {
         &self.core
+    }
+}
+
+impl AppState {
+    /// #101: the folder this run's browser profile actually sits in — the chosen folder
+    /// when it was usable this start, the app's own data folder otherwise. It is read
+    /// from what the windows were handed, never re-derived from a constant or from
+    /// `%LOCALAPPDATA%`: the folder is a property of this machine and of this person's
+    /// choice, so every answer about the profile (the advanced section, and anything
+    /// that clears it) comes through here.
+    fn web_profile_dir(&self) -> PathBuf {
+        webprofile::running_dir(Path::new(&self.app_data.path), self.web_data_dir.as_deref())
     }
 }
 
@@ -415,6 +438,43 @@ fn app_status(state: tauri::State<'_, AppState>) -> AppStatus {
 #[tauri::command]
 fn default_vault_dir(state: tauri::State<'_, AppState>) -> String {
     state.exe_dir.join("goonflow-vault").display().to_string()
+}
+
+/// #101: what the advanced section says about the browser profile — where this run
+/// keeps it, what this machine's default is, and whether a move waits for the next
+/// start or failed on the way. The answer comes from the setting plus what this start
+/// actually handed the windows, never from a re-derived constant: the folder is a
+/// property of the machine and of this person's choice, and the scrub's promise
+/// ("the web session is cleared wherever the profile lives") leans on that.
+#[tauri::command]
+fn get_profile_location(state: tauri::State<'_, AppState>) -> webprofile::ProfileInfo {
+    webprofile::info(
+        Path::new(&state.app_data.path),
+        &state.web_profile_dir(),
+        state.web_data_note.clone(),
+    )
+}
+
+/// #101: ask for the profile to live in another folder, or back in the default one.
+/// Nothing copies here — a webview is open (this answers *from* one), and a profile
+/// being written to cannot be verified as a complete copy. The ask writes the
+/// intention; the next start finishes it, before any window exists. The reply says as
+/// much: `pending` is the folder it will move to.
+///
+/// `async` for the same reason the window commands are: the ask probes the folder the
+/// person picked, by writing in it, and a folder on a drive that went away can take a
+/// while to answer. A plain command runs on the thread that owns the event loop, and
+/// that is not where waiting belongs (see the note on `open_window`).
+#[tauri::command]
+async fn set_profile_location(
+    state: tauri::State<'_, AppState>,
+    folder: Option<String>,
+) -> Result<webprofile::ProfileInfo, String> {
+    webprofile::set(
+        Path::new(&state.app_data.path),
+        &state.web_profile_dir(),
+        folder.as_deref(),
+    )
 }
 
 /// #99: which bytes this window is running.
@@ -1009,6 +1069,7 @@ fn placement_anchor(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
 /// Not on the event-loop thread — the caller decides where it runs, and that is load-bearing:
 /// see the note on the `open_window` command below and on the single-instance callback in `run`.
 fn open_extra_window(app: &tauri::AppHandle, title: String) -> Result<WindowInfo, String> {
+    use tauri::Manager;
     let anchor = placement_anchor(app);
     let label = next_window_label(app);
 
@@ -1058,6 +1119,16 @@ fn open_extra_window(app: &tauri::AppHandle, title: String) -> Result<WindowInfo
         .visible(true);
         if let Some((x, y)) = spot {
             b = b.position(x, y);
+        }
+        // #101: a window opened later shares the profile the first one was given. Left
+        // to itself tauri would root it at the app's local-data folder, so a second
+        // window would browse a *different* profile than the one the app says it uses —
+        // and the scrub, which clears every window's session, would clear a folder no
+        // window is browsing.
+        if let Some(st) = app.try_state::<AppState>() {
+            if let Some(dir) = st.web_data_dir.as_ref() {
+                b = b.data_directory(dir.clone());
+            }
         }
         b.build()
     };
@@ -4026,6 +4097,36 @@ pub fn run() {
     ctx.config_mut().app.app_directories_override =
         data_root.map(tauri::utils::config::AppDirectoriesOverride::Root);
 
+    // #101: where the browser profile lives, settled before a window exists. A change
+    // made in the running app is only an intention until this moment: every window is a
+    // webview, and WebView2 holds the profile's files open, so a copy taken now cannot
+    // be verified as complete. Startup is the one moment the old folder is free, so the
+    // copy, the check, the switch and the delete all happen here, and a move that
+    // cannot finish leaves the old profile in place and says so.
+    let app_dir = PathBuf::from(&app_data.path);
+    if let Some(reason) = webprofile::settle(&app_dir) {
+        eprintln!("web profile: the move did not finish: {reason}");
+    }
+    // A chosen folder this start cannot write is not used, and the reason is kept to
+    // show — the same rule #61 wrote for the app's own folder, because tauri's answer
+    // to a path WebView2 cannot use is to log and fall back silently.
+    let (web_data_dir, web_data_note) = webprofile::usable_for_start(&app_dir);
+    // Only the replaced-default case writes a data directory into the config: the
+    // default run keeps taking tauri's own answer exactly as #61 left it. An absolute
+    // `dataDirectory` is passed through unchanged (tauri-2.12.5 `src/webview/mod.rs:398`,
+    // and `src/manager/webview.rs:562` respects a data directory the caller set), which
+    // is what lets every window share one profile folder. A window opened later takes
+    // the same folder from `AppState`, and both paths are said out loud: a profile
+    // living somewhere other than where this app says it lives is what #61 was raised
+    // about, and silence is how it happens.
+    if let Some(dir) = web_data_dir.as_ref() {
+        let pointed = webprofile::point_windows(Some(dir), &mut ctx.config_mut().app.windows);
+        eprintln!(
+            "web profile: {pointed} config window(s) rooted at {} (chosen folder)",
+            dir.display()
+        );
+    }
+
     // Resolve vault at startup: pointer → volume label/path; fallback to a
     // default folder beside the exe (handy for dev and single-folder use).
     let mut vault_root = goon_locator::load(&exe_dir).and_then(|p| goon_locator::resolve(&p));
@@ -4058,6 +4159,8 @@ pub fn run() {
         core,
         exe_dir,
         app_data,
+        web_data_dir,
+        web_data_note,
         companion,
         pairing,
         locked,
@@ -4242,6 +4345,8 @@ pub fn run() {
             get_media_store_settings,
             set_media_store_folder,
             set_media_store_threshold,
+            get_profile_location,
+            set_profile_location,
             mcp_pointer::get_mcp_settings,
             mcp_pointer::set_mcp_enabled,
             list_jobs,
@@ -4668,6 +4773,10 @@ mod integration_tests {
                 path: tmp.join(app_dirs::APP_DATA_DIR_NAME).display().to_string(),
                 reason: Some("fixture: this vault never started a webview".to_string()),
             },
+            // #101: no webview started here either, so nothing overrode the default
+            // folder and no move is waiting.
+            web_data_dir: None,
+            web_data_note: None,
             companion: None,
             pairing: None,
             locked: Arc::new(AtomicBool::new(false)),

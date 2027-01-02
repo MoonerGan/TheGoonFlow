@@ -42,6 +42,7 @@
   // cookie stale) stays here, where it can still be read after the moment passes.
   import { loadPlayback, playback, savePlayback } from "../lib/playback.svelte";
   import { bad, info, toast, warn } from "../lib/toast.svelte";
+  import ProfileLocation from "./ProfileLocation.svelte";
 
   let siteInfos = $state<SiteInfo[]>([]);
   let siteSettings = $state<Record<string, SiteSetting>>({});
@@ -691,12 +692,12 @@
 
 <!-- #61: the app's own data — config, caches, logs and the browser profile — is supposed to stay
      beside the exe, and a window that could not do that says so here as well as in the warning. -->
-<div class="group-title" title="where this run keeps its own data, including the browser profile">
+<div class="group-title" title="where this run keeps its own data; the browser profile has its own line below, because it may live elsewhere">
   Where the app writes
 </div>
 {#if appData}
   {#if appData.inside}
-    <p class="hint" title="every app directory, including the browser profile, lives under this folder">
+    <p class="hint" title="config, caches and logs all live under this folder">
       {appData.path}
     </p>
   {:else}
@@ -707,3 +708,8 @@
 {:else}
   <p class="hint">this window cannot say where its own data lives</p>
 {/if}
+
+<!-- #101: the same advanced control first-run setup offers: where the browser profile is,
+     and the choice to move it. The move runs at the next start, before any window holds the
+     folder, which is the only moment a copy of it can be checked as complete. -->
+<ProfileLocation />

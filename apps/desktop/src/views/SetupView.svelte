@@ -9,6 +9,7 @@
   } from "../lib/api";
   import { nukeVaultWithErase } from "../lib/session";
   import AppDataNote from "../components/AppDataNote.svelte";
+  import ProfileLocation from "../components/ProfileLocation.svelte";
 
   let {
     mode,
@@ -147,6 +148,16 @@
     <!-- #61: the browser profile is being created this very run, so a folder that cannot hold it is
          worth saying here, before there is a vault and before there is a Settings panel to open -->
     <AppDataNote data={status.appData} />
+
+    <!-- #101: the advanced section. Nothing here is a decision the first run needs — the
+         default keeps the profile in the app's own folder — but a person who wants it on
+         another drive can say so before the first window's session is written anywhere.
+         The same control lives in Settings, and a change made there moves the profile on
+         the next start. -->
+    <div class="group-title" title="nothing to decide to get started; this is where the choices live">
+      Advanced
+    </div>
+    <ProfileLocation />
 
     <hr style="border: none; border-top: 1px solid var(--border); margin: 1.5rem 0" />
 

@@ -222,6 +222,8 @@ mod tests {
                 path: data.display().to_string(),
                 reason: None,
             },
+            web_data_dir: None,
+            web_data_note: None,
             companion: companion.map(|port| crate::companion::CompanionInfo {
                 port,
                 token: "pointer-test-token".into(),

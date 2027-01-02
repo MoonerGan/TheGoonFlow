@@ -41,7 +41,7 @@ pub struct AppData {
 /// Can a folder hold a browser profile here? Asked by writing, not by reading attributes: a
 /// directory's read-only attribute on Windows does not stop files being created inside it, so an
 /// attribute test would answer "yes" to a folder that refuses the write.
-fn write_probe(dir: &Path) -> Result<(), String> {
+pub(crate) fn write_probe(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let file = dir.join(format!("goon-probe-{}.tmp", std::process::id()));
     let written = std::fs::write(&file, b"probe");

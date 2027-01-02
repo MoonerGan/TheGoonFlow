@@ -809,6 +809,22 @@ export const setMediaStoreFolder = (folder: string | null) =>
 export const setMediaStoreThreshold = (mb: number) =>
   invoke<MediaStoreSettings>("set_media_store_threshold", { mb });
 
+// ---------- browser profile location (#101) ----------
+/** Where this machine keeps the webview's profile (`EBWebView` inside `path`). The
+ *  default is the app's own data folder; a chosen folder replaces it. A move asked for
+ *  here runs at the next app start, while no window holds the folder. */
+export type ProfileInfo = {
+  path: string;
+  defaultPath: string;
+  isDefault: boolean;
+  pending: { from: string; to: string } | null;
+  failed: { to: string; reason: string } | null;
+  note: string | null;
+};
+export const getProfileLocation = () => invoke<ProfileInfo>("get_profile_location");
+export const setProfileLocation = (folder: string | null) =>
+  invoke<ProfileInfo>("set_profile_location", { folder });
+
 // ---------- deniability / decoy chrome (#27) ----------
 export type ChromeInfo = { decoy: string | null };
 export const getChrome = () => invoke<ChromeInfo>("get_chrome");

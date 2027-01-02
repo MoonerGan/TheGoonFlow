@@ -103,6 +103,8 @@ set_playback_settings     write
 get_media_store_settings  read
 set_media_store_folder    write
 set_media_store_threshold write
+get_profile_location      read
+set_profile_location      write
 list_jobs                 read
 cancel_job                write
 get_mcp_settings          read
