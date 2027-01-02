@@ -1470,7 +1470,7 @@ mod tests {
 
     /// An e-hentai gallery page: the name, the page count, and one slideshow link
     /// per page. Deliberately **no cover box** (`eh_cover_tile` finds none), so the
-    /// only thing this page teaches the item is the list of page links.
+    /// picture this item ends up with can only have come from the first page link (#140).
     const EH_GRID: &str = r##"<html><body><h1 id="gn">Fake Gallery</h1>
 <table><tr><td>Length:</td><td class="gdt2">2 pages</td></tr></table>
 <div id="gdt"><div class="gdtm"><div><a href="http://e-hentai.org/s/aaaaaaaaaa/9000009-1">1</a></div></div>
@@ -1491,6 +1491,63 @@ mod tests {
 </body></html>"##;
 
     const EH_ART_1: &str = "http://ehgt.org/f/9000009-1.png";
+
+    // ---------- #140: a gallery that needs the grid's pager ----------
+    //
+    // Six pages at three links a grid page is two grid pages, so one read of the url the
+    // operator pastes names half of them — the `1 - 20` the card was filed as. The second
+    // grid page's links carry a **different image key**, which is why the code reads the
+    // grid rather than writing `<gid>-N` out of a guess. And it has a cover box on purpose:
+    // the thing #140 must not store is exactly what this fixture offers.
+
+    const EH2_GALLERY: &str = "http://e-hentai.org/g/9000010/0123456789/";
+    const EH2_GALLERY_PAGE_2: &str = "http://e-hentai.org/g/9000010/0123456789/?page=2";
+    const EH2_PAGE_1: &str = "http://e-hentai.org/s/aaaaaaaaaa/9000010-1";
+    const EH2_PAGE_2: &str = "http://e-hentai.org/s/aaaaaaaaaa/9000010-2";
+    const EH2_PAGE_3: &str = "http://e-hentai.org/s/aaaaaaaaaa/9000010-3";
+    const EH2_PAGE_4: &str = "http://e-hentai.org/s/bbbbbbbbbb/9000010-4";
+    const EH2_PAGE_5: &str = "http://e-hentai.org/s/bbbbbbbbbb/9000010-5";
+    const EH2_PAGE_6: &str = "http://e-hentai.org/s/bbbbbbbbbb/9000010-6";
+    const EH2_SHEET: &str = "http://ehgt.org/w/02/546/9000010-aaaaaaaaaa.png";
+    const EH2_ART_1: &str = "http://ehgt.org/f/9000010-1.png";
+    const EH2_ART_REST: &str = "http://ehgt.org/f/9000010-4.png";
+
+    /// The grid page the pasted url answers: the name, the stated page count, the cover
+    /// box, three page links, and the pager link to the rest of the gallery.
+    const EH2_GRID_1: &str = r##"<html><body><h1 id="gn">Fake Paged Gallery</h1>
+<table><tr><td>Length:</td><td class="gdt2">6 pages</td></tr></table>
+<div id="taglist"><a id="ta_artist:fakeartist" href="https://e-hentai.org/tag/artist:fakeartist">artist:fakeartist</a>
+<a id="ta_parody:fakeparody" href="https://e-hentai.org/tag/parody:fakeparody">parody:fakeparody</a></div>
+<div id="gd1"><div style="width:250px;height:131px;background:transparent url(http://ehgt.org/w/02/546/9000010-aaaaaaaaaa.png) -0px 0 no-repeat"></div></div>
+<div id="gdt"><div class="gdtm"><div><a href="http://e-hentai.org/s/aaaaaaaaaa/9000010-1">1</a></div></div>
+<div class="gdtm"><div><a href="http://e-hentai.org/s/aaaaaaaaaa/9000010-2">2</a></div></div>
+<div class="gdtm"><div><a href="http://e-hentai.org/s/aaaaaaaaaa/9000010-3">3</a></div></div></div>
+<div class="gpc"><a href="http://e-hentai.org/g/9000010/0123456789/?page=2">2</a></div>
+</body></html>"##;
+
+    /// The second grid page, which the code only ever sees if it follows the pager. Its
+    /// links carry their own keys, which no reader could know without asking.
+    const EH2_GRID_2: &str = r##"<html><body><h1 id="gn">Fake Paged Gallery</h1>
+<table><tr><td>Length:</td><td class="gdt2">6 pages</td></tr></table>
+<div id="gdt"><div class="gdtm"><div><a href="http://e-hentai.org/s/bbbbbbbbbb/9000010-4">4</a></div></div>
+<div class="gdtm"><div><a href="http://e-hentai.org/s/bbbbbbbbbb/9000010-5">5</a></div></div>
+<div class="gdtm"><div><a href="http://e-hentai.org/s/bbbbbbbbbb/9000010-6">6</a></div></div></div>
+<div class="gpc"><a href="http://e-hentai.org/g/9000010/0123456789/?page=1">1</a></div>
+</body></html>"##;
+
+    /// Page 1's slideshow page: the full-size art it shows, and the gallery link with its
+    /// key. The count in `i5` is what the report sentence carries.
+    const EH2_SHOW_1: &str = r##"<html><head><title>Fake Paged Gallery page 1</title></head><body>
+<div id="i3"><img id="img" src="http://ehgt.org/f/9000010-1.png"></div>
+<div id="i5"><a href="http://e-hentai.org/g/9000010/0123456789/">gallery</a> <span>1</span> / <span>6</span></div>
+</body></html>"##;
+
+    /// Any other page's slideshow shell. It names different art bytes, so a clip that
+    /// stored the wrong page could not pass as having stored page 1.
+    const EH2_SHOW_REST: &str = r##"<html><head><title>Fake Paged Gallery page 4</title></head><body>
+<div id="i3"><img id="img" src="http://ehgt.org/f/9000010-4.png"></div>
+<div id="i5"><a href="http://e-hentai.org/g/9000010/0123456789/">gallery</a> <span>4</span> / <span>6</span></div>
+</body></html>"##;
 
     // ---------- a danbooru-family post page (the shape a booru bookmark is) ----------
     //
@@ -1611,6 +1668,32 @@ mod tests {
                         EH_SHOW.as_bytes().to_vec(),
                     ),
                     EH_ART_1 => ("200 OK", "image/png", png_body(16)),
+                    // #140: the paged gallery. The grid's second page answers only when
+                    // asked with its pager number, and the cover sheet is answered too, so
+                    // a clip that still fetched it would be caught by the request log.
+                    EH2_GALLERY => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        EH2_GRID_1.as_bytes().to_vec(),
+                    ),
+                    EH2_GALLERY_PAGE_2 => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        EH2_GRID_2.as_bytes().to_vec(),
+                    ),
+                    EH2_PAGE_1 => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        EH2_SHOW_1.as_bytes().to_vec(),
+                    ),
+                    EH2_PAGE_2 | EH2_PAGE_3 | EH2_PAGE_4 | EH2_PAGE_5 | EH2_PAGE_6 => (
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        EH2_SHOW_REST.as_bytes().to_vec(),
+                    ),
+                    EH2_SHEET => ("200 OK", "image/png", png_body(20)),
+                    EH2_ART_1 => ("200 OK", "image/png", png_body(21)),
+                    EH2_ART_REST => ("200 OK", "image/png", png_body(22)),
                     // The booru file urls: plain-HTTP targets, so the proxy serves
                     // them like any other file here.
                     R34_FILE_VIDEO => ("200 OK", "video/webm", webm_body()),
@@ -3558,7 +3641,9 @@ mod tests {
     /// is the same lie in a different costume: the Sources button stores exactly such a
     /// link today, through the `eh_is_show` branch of `ingest::fetch_one`
     /// (`ingest.rs:1768`, branch at `:1815`), so Store selected has to accept what that
-    /// door accepts.
+    /// door accepts. #140 changed what the re-fetch itself stores — the gallery's own first
+    /// page — so this case now measures both states: an item that already has its picture,
+    /// and an item that only has the list.
     #[tokio::test]
     async fn a_gallery_pages_candidate_stores_because_its_page_names_its_own_art() {
         let (core, tmp) = crate::scratch_core("bulk-refetch-gallery", true);
@@ -3603,16 +3688,39 @@ mod tests {
                 [EH_PAGE_1, EH_PAGE_2],
                 "a gallery keeps its page links, which is what #53 says is worth keeping"
             );
+            // #140 changed this half of the case. This fixture never had a cover box, and
+            // that used to be why a re-fetch stored nothing; what a gallery link stores now
+            // is the gallery's own first page, full-size, box or no box. The pages are
+            // still only listed — page 2 is never fetched (#53).
             assert!(
-                !vaulted(conn, "b-gallery"),
-                "the fixture gallery has no cover box, so a re-fetch stores nothing here"
+                vaulted(conn, "b-gallery"),
+                "a re-fetch of a gallery link stores that gallery's first page"
             );
             let (_t, d) = classify_item(conn, "b-gallery");
             assert_eq!(
                 d,
-                Decision::Applicable(Action::Picture(EH_PAGE_1.into())),
-                "a gallery page link is fetchable, because its page states its own art"
+                Decision::Already,
+                "#140: the re-fetch put the gallery's first page in the vault, so there is \
+                 nothing left for Store selected to fetch — and no second download either"
             );
+        }
+        assert_eq!(
+            asked(&host),
+            [EH_GALLERY, EH_PAGE_1, EH_ART_1].map(str::to_string),
+            "the gallery, that page, and the art that page named — page 2 was never asked for"
+        );
+
+        // The claim this case was written for is still worth measuring, and #140 leaves it
+        // a real state rather than a contrived one: a gallery clipped by an older build has
+        // the page list and no stored page. Take back the row the re-fetch just wrote and
+        // Store selected has to do the whole job through the same eh door the Sources
+        // button uses (`ingest::fetch_one`).
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            conn.execute("DELETE FROM media WHERE item_id = ?1", params!["b-gallery"])
+                .unwrap();
+            assert!(!vaulted(conn, "b-gallery"), "the item is back to list-only");
         }
 
         let stored = store_selected(&core, vec!["b-gallery".into()])
@@ -3635,11 +3743,95 @@ mod tests {
                 "page 2 was never fetched: one picture per click (#53)"
             );
         }
-        // gallery page, the slideshow page, the art that page named — and page 2 was
-        // not asked for at all.
+        // The gallery, that page, its art — twice over, once by the re-fetch (#140) and
+        // once by Store selected. Page 2 was never asked for at all.
         assert_eq!(
             asked(&host),
-            [EH_GALLERY, EH_PAGE_1, EH_ART_1].map(str::to_string)
+            [EH_GALLERY, EH_PAGE_1, EH_ART_1, EH_PAGE_1, EH_ART_1].map(str::to_string)
+        );
+        drop(host);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// #140, measured end to end on a loopback stand-in: pasting a **base** gallery url
+    /// used to store a crop of the cover sprite and list `1 - 20` — the grid page the url
+    /// happens to name. So all three are asserted here: the item gets the name and tags that
+    /// page states, every page of the gallery ends up under Sources, and the picture in the
+    /// vault is page 1's own full-size art. The request log carries the last part of the
+    /// claim: the cover sheet this fixture goes out of its way to offer is never asked for.
+    #[tokio::test]
+    async fn a_base_gallery_clip_lists_every_page_and_stores_page_one_not_the_cover() {
+        let (core, tmp) = crate::scratch_core("bulk-eh-pager", true);
+        let host = serve_pages();
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            point_at_host(conn, &host);
+            polite(conn, "ehentai");
+        }
+
+        let report = ingest::clip(&core, EH2_GALLERY.to_string())
+            .await
+            .expect("clipping an e-hentai gallery works");
+        assert!(report.created, "the gallery becomes an item: {report:?}");
+        assert_eq!(
+            report.title, "Fake Paged Gallery",
+            "the name the gallery page states lands on the item"
+        );
+        assert_eq!(
+            report.tags, 2,
+            "the tags on that page land as tags, not only in a sentence: {report:?}"
+        );
+        assert!(
+            report.stored_image,
+            "the clip has to put a picture in the vault: {report:?}"
+        );
+        let note = report.note.clone().unwrap_or_default();
+        assert!(
+            note.contains("page 1 stored from e-hentai's image host"),
+            "the sentence must say which page became the picture: {note}"
+        );
+        assert!(
+            note.contains("the gallery has 6 page(s)"),
+            "and the whole gallery's count, not the 3 this one grid page named: {note}"
+        );
+
+        {
+            let inner = core.inner.lock().unwrap();
+            let conn = &inner.opened.as_ref().unwrap().conn;
+            let cands = db::source_images_for(conn, &report.item_id);
+            assert_eq!(
+                cands.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(),
+                [EH2_PAGE_1, EH2_PAGE_2, EH2_PAGE_3, EH2_PAGE_4, EH2_PAGE_5, EH2_PAGE_6],
+                "Sources must hold every page of the gallery: the second grid page's links \
+                 carry keys only that page could state"
+            );
+            let (hash, len): (String, i64) = conn
+                .query_row(
+                    "SELECT hash, bytes FROM media WHERE item_id = ?1 AND kind = 'full'",
+                    params![report.item_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .expect("the item has a stored picture");
+            assert_eq!(
+                hash,
+                goon_core::media::sha256_hex(&png_body(21)),
+                "the vault holds page 1's own art, which is the only thing that answers to \
+                 the art url that page named"
+            );
+            assert_eq!(len, png_body(21).len() as i64, "and all of it, not a crop");
+        }
+
+        let hits = asked(&host);
+        assert_eq!(
+            hits,
+            [EH2_GALLERY, EH2_GALLERY_PAGE_2, EH2_PAGE_1, EH2_ART_1].map(str::to_string),
+            "the gallery, the grid page its own pager links, page 1's slideshow page, and the \
+             art that page named — one picture stored, the rest only listed (#53)"
+        );
+        assert!(
+            !hits.iter().any(|u| u.starts_with(EH2_SHEET)),
+            "the cover sheet is never fetched: #140 stores the page, not a smaller copy of it"
         );
         drop(host);
         std::fs::remove_dir_all(&tmp).ok();

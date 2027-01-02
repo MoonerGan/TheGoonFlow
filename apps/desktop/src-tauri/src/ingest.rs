@@ -935,6 +935,8 @@ pub struct EhGallery {
     pub tags: Vec<String>,
     /// declared page count (`Length: 20 pages`), `None` when the row is absent
     pub pages: Option<u32>,
+    /// the cover sprite box. Parsed, and never stored: #140 takes the gallery's own first
+    /// page for the picture, because this box is a smaller copy of that same page.
     pub cover: Option<EhTile>,
     /// the slideshow link of every page on this grid page, in order
     pub slides: Vec<String>,
@@ -1121,6 +1123,206 @@ pub fn parse_eh_gallery(html: &str) -> EhGallery {
     }
 }
 
+/// #140: how far one read walks the gallery grid to build the source list.
+///
+/// Every grid page is a request. `clip` claims the site's lane once for the whole clip, and
+/// its own comment says the compromise is only closed by "counting requests inside the
+/// fetchers rather than at the call site" — a walk is that counting, so it claims a lane
+/// slot per grid page it reads, the way `queue.rs` asks of every fetch (e-hentai at a hard
+/// ~10 s). What still needs bounding is how long one clip may wait, which is what
+/// [`EH_GRID_BUDGET_MS`] is for; this is the ceiling however fast the lane runs, and at the
+/// grid size `eh_pages` measured (`Showing 1 - 20 of N images`) it is 500 page links. A walk
+/// that stops short of the count the page states says so in the note instead of leaving a
+/// short list looking complete.
+const EH_GRID_PAGE_CAP: u32 = 25;
+
+/// The longest a clip's grid walk waits on the site's lane. At e-hentai's default 10.5 s
+/// that buys 6 grid pages; an operator who sets the site's rate lower gets more of the
+/// gallery inside the same wait, up to the cap, and the note always says which part of the
+/// gallery the list holds.
+const EH_GRID_BUDGET_MS: i64 = 60_000;
+
+/// How many grid pages one clip can afford at the site's own rate, lane wait included. A
+/// rate of 0 (the polite box emptied) means no waiting, so only the cap applies.
+fn eh_grid_room(rate_ms: i64) -> u32 {
+    if rate_ms <= 0 {
+        return EH_GRID_PAGE_CAP;
+    }
+    (1 + (EH_GRID_BUDGET_MS / rate_ms) as u32).min(EH_GRID_PAGE_CAP)
+}
+
+/// The gallery grid's own page numbers, read off the numbers its pager links (#140).
+///
+/// One grid page names part of the gallery and nothing else, which is the `1 - 20` the
+/// operator read under Sources, and the page itself says what else there is to read:
+/// `?page=2`, `?page=3`, and a jump-to-last link whose tail is the `&nl=<gid>-<token>-<n>`
+/// shape #46 found on a live show link. Only a **query parameter** counts: the slideshow
+/// page's script carries `var startpage=1`, the same letters meaning something else. A
+/// gallery whose page links no other grid page has one, which is the common case and costs
+/// no extra request.
+pub fn eh_pager_pages(html: &str) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    let mut at = 0usize;
+    while let Some(i) = html[at..].find("page=") {
+        let i = at + i;
+        at = i + "page=".len();
+        let before = &html[..i];
+        if !before.ends_with('?') && !before.ends_with('&') {
+            continue;
+        }
+        let digits: String = html[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        let Ok(n) = digits.parse::<u32>() else {
+            continue;
+        };
+        // Page 1 is the page already in hand; asking for it again is a wasted request.
+        if n >= 2 && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// #140: which grid pages to read for one item's source list, and whether reading them
+/// covers the gallery.
+///
+/// `have` is how many page links the grid page in hand named, which is the grid's own page
+/// size taken from what the page handed out rather than from a constant of ours. `pages` is
+/// what the gallery declares (`Length: 4350 pages`), so it says how many pages exist;
+/// `pager` are the later grid pages that page links, and its highest number is the grid's
+/// last page when the declared row is missing. The two agree on a normal gallery and the
+/// larger wins, because under-reading the grid is the bug this card is about. `room` is how
+/// many grid pages this clip can afford, in the same unit as `grid` — page 1 is already in
+/// hand, so a room of 1 buys nothing beyond it.
+fn eh_grid_walk(have: usize, pages: Option<u32>, pager: &[u32], room: u32) -> (Vec<u32>, bool) {
+    if have == 0 {
+        // Nothing to divide by: the page in hand named no page, so there is no grid to walk.
+        return (Vec::new(), pages.is_none_or(|p| p == 0));
+    }
+    let declared = pages.map(|p| p.div_ceil(have as u32)).unwrap_or(0);
+    let grid = declared.max(pager.last().copied().unwrap_or(1));
+    if grid <= 1 {
+        return (Vec::new(), true);
+    }
+    let last = grid.min(EH_GRID_PAGE_CAP).min(room.max(1));
+    ((2..=last).collect(), last >= grid)
+}
+
+/// #140: every page link the gallery holds, not just the ones on the grid page in hand.
+///
+/// The mechanism is **the grid's own pagination**: each later grid page is fetched at the url
+/// the gallery is being served from, with the `page=` number its pager links, and its
+/// slideshow links are read out of it by the same reader. The other way, writing
+/// `<gid>-N` for N in 1..=pages, invents the image key that sits in front of it, which the
+/// grid hands out per page (`eh_slides` reads them off page 1 and they differ), and a source
+/// the site will not open is a worse answer than a short list that says it is short. Each
+/// read waits its turn on the site's lane, the way a job's reads do.
+///
+/// Returns the links in page order, and whether they cover the page count the gallery
+/// declares.
+async fn eh_all_pages(
+    client: &reqwest::Client,
+    gallery: &str,
+    html: &str,
+    g: &EhGallery,
+    ctx: &FetchCtx<'_>,
+    site: &str,
+) -> (Vec<String>, bool) {
+    // The lane this site is running at, read the way the batch resolve step reads it
+    // (bulkstore's `Action::Resolve`): from the vault's own setting, briefly, and never
+    // while holding the vault mutex across a fetch (invariant 41).
+    let rate = ctx
+        .core
+        .and_then(|core| {
+            core.inner.lock().ok().and_then(|inner| {
+                inner
+                    .opened
+                    .as_ref()
+                    .map(|o| db::site_rate_ms(&o.conn, site, default_rate_ms(site)))
+            })
+        })
+        .unwrap_or(0);
+    let (walk, walked) = eh_grid_walk(
+        g.slides.len(),
+        g.pages,
+        &eh_pager_pages(html),
+        eh_grid_room(rate),
+    );
+    let mut out = g.slides.clone();
+    if walk.is_empty() {
+        return (out, walked);
+    }
+    // The pager's links are relative to the gallery they sit on, and the gallery url in hand
+    // is that page; its own query tail belongs to the pager, not to the gallery.
+    let base = gallery.split('?').next().unwrap_or(gallery);
+    let mut seen: std::collections::HashSet<String> = out.iter().cloned().collect();
+    let mut complete = walked;
+    for n in walk {
+        // One lane slot per grid page read — the per-request counting #57's comment said
+        // closing its compromise would mean. A Stop or a vault lock part-way through ends
+        // the walk, not the clip: what was already read is still the list, and the note
+        // says it is short.
+        if let Some(core) = ctx.core {
+            let gone = || match core.inner.try_lock() {
+                Ok(guard) => guard.opened.is_none(),
+                Err(_) => false,
+            };
+            if !core.queue.reserve(site, rate, gone).await {
+                complete = false;
+                break;
+            }
+        }
+        let url = format!("{base}?page={n}");
+        let page = match get_text(client, &url, gallery, ctx.cookie).await {
+            Ok(t) => t,
+            // A grid page that will not answer shortens the list; it does not lose the pages
+            // already read, and the clip still gets the gallery it did read.
+            Err(_) => {
+                complete = false;
+                break;
+            }
+        };
+        let more = eh_slides(&page);
+        if more.is_empty() {
+            complete = false;
+            break;
+        }
+        for s in more {
+            if seen.insert(s.clone()) {
+                out.push(s);
+            }
+        }
+        if g.pages.is_some_and(|p| out.len() >= p as usize) {
+            break;
+        }
+    }
+    if let Some(p) = g.pages {
+        complete = out.len() >= p as usize;
+    }
+    (out, complete)
+}
+
+/// The sentence both e-hentai fetch paths give back once a page's art is in the vault: which
+/// page became the picture, and where the rest of the gallery lives. `listed` is what Sources
+/// will offer and `total` what the page declares; when the grid walk stopped short the
+/// sentence names both numbers instead of claiming the list is the gallery (#140).
+fn eh_art_note(page: &str, mime: &str, listed: usize, total: u32, complete: bool) -> String {
+    if complete || listed >= total as usize {
+        format!(
+            "{page} stored from e-hentai's image host as {mime}; the gallery has {total} \
+             page(s), listed under Sources where any one of them can be stored"
+        )
+    } else {
+        format!(
+            "{page} stored from e-hentai's image host as {mime}; the first {listed} of {total} \
+             page(s) are listed under Sources"
+        )
+    }
+}
+
 /// True when a link is e-hentai's slideshow page (`/s/<imgkey>/<gid>-<page>`)
 /// rather than a gallery page. The slideshow page is not decoration: it carries
 /// the full-size art of one page (#46, measured below).
@@ -1299,18 +1501,20 @@ async fn eh_gallery(
     }
 
     let g = parse_eh_gallery(&gallery_html);
+    // #140: the source list is every page of the gallery, not only the ones on the grid page
+    // this url happens to name. Each page stays a candidate, as #53 says: the link, never the
+    // per-request image url the page would hand out (one picture per click).
+    let (slides, complete) = eh_all_pages(client, &gallery, &gallery_html, &g, ctx, site).await;
     let mut m = Meta {
         title: g.title.clone(),
         tags: g.tags.clone(),
-        // Every page of the gallery is a candidate: the link, never the
-        // per-request image url it would hand out (#53 — one picture per click).
-        images: g.slides.clone(),
+        images: slides,
         ..Default::default()
     };
-    let pages = g
-        .pages
-        .map(|p| p.to_string())
-        .unwrap_or_else(|| g.slides.len().to_string());
+    // The count the gallery states, with the list read as the fallback for a page whose
+    // `Length:` row is not there. It reaches the user inside the note, which has been the
+    // only carrier of a picture count since #60 deleted the duplicate number field.
+    let total = g.pages.unwrap_or(m.images.len() as u32);
 
     if show_link {
         // The link names one page, so that page's own art is the picture.
@@ -1323,12 +1527,12 @@ async fn eh_gallery(
                         .page
                         .map(|p| format!("page {p}"))
                         .unwrap_or_else(|| "a page".into());
-                    m.note = Some(format!(
-                        "{page} stored from e-hentai's image host as {mime}; the gallery has \
-                         {} page(s), listed under Sources where any one of them can be stored",
-                        show.pages
-                            .map(|p| p.to_string())
-                            .unwrap_or_else(|| pages.clone())
+                    m.note = Some(eh_art_note(
+                        &page,
+                        mime,
+                        m.images.len(),
+                        show.pages.unwrap_or(total),
+                        complete,
                     ));
                 }
             }
@@ -1342,41 +1546,43 @@ async fn eh_gallery(
         return Ok(m);
     }
 
-    match g.cover {
-        Some(tile) => match get_bytes(client, &tile.sheet, &gallery, ctx.cookie).await {
-            Ok(sheet) => match media::crop_tile(&sheet, tile.x, tile.y, tile.w, tile.h) {
-                Ok(t) => {
-                    m.thumb_bytes = Some(t.bytes.clone());
-                    m.store_bytes = Some(t.bytes);
-                    m.note = Some(format!(
-                        "cover cut out of e-hentai's gallery sheet ({}x{} from a {} B sheet); \
-                         {pages} page(s) listed under Sources, where any one of them can be \
-                         stored — a gallery page is only ever a preview",
-                        t.width,
-                        t.height,
-                        sheet.len()
+    // #140: the base gallery link stores the gallery's own first page, full-size, and the
+    // cover box is never taken. That box is a smaller copy of this same page, which is what
+    // the operator reported as "a low resolution image of the thumbnail and nothing else
+    // populating", so the sprite sheet the cover used to be cut out of is not asked for at
+    // all: the first page link goes through the same slideshow read a Sources button uses
+    // (#46: that page names the full-size art of the page it is).
+    match m.images.first().cloned() {
+        Some(first) => match eh_page_art(client, &first, &gallery, ctx).await {
+            Ok((bytes, show)) => {
+                if let Some(mime) = store_bytes_in(&mut m, bytes, media::MAX_MEDIA_BYTES) {
+                    let page = show
+                        .page
+                        .map(|p| format!("page {p}"))
+                        .unwrap_or_else(|| "page 1".into());
+                    m.note = Some(eh_art_note(
+                        &page,
+                        mime,
+                        m.images.len(),
+                        show.pages.unwrap_or(total),
+                        complete,
                     ));
                 }
-                Err(e) => {
-                    m.note = Some(format!(
-                        "e-hentai's gallery sheet arrived but the cover box could not be cut from \
-                     it ({e}) — the title and tags were stored"
-                    ))
-                }
-            },
+            }
             Err(e) => {
                 m.note = Some(format!(
-                    "the gallery sheet at {} could not be fetched ({e}) — the title was stored",
-                    tile.sheet
-                ))
+                "the gallery was read, but its first page's own art could not be taken ({e}) — \
+                 the title, the tags and every page link were stored"
+            ))
             }
         },
         None => {
             if m.title.is_some() {
-                m.note = Some(format!(
-                    "e-hentai gallery page named no cover box to take a picture from \
-                     ({pages} page(s) listed under Sources)"
-                ));
+                m.note = Some(
+                    "the gallery page named no page of its own, so there was nothing to store \
+                     and nothing to list under Sources"
+                        .into(),
+                );
             }
         }
     }
@@ -3884,6 +4090,117 @@ mod tests {
         assert!(eh_tile("width:720px;height:80px;margin:0 auto").is_none());
     }
 
+    /// #140: one grid page names part of the gallery, which is the `1 - 20` the operator
+    /// read under Sources, and the page says what else there is to read. The reader has to
+    /// take the pager's numbers and nothing else: the slideshow page's own script carries
+    /// `var startpage=1`, the same letters meaning something else entirely.
+    #[test]
+    fn the_grid_pager_gives_its_page_numbers_and_nothing_else() {
+        let html = r##"<a href="https://e-hentai.org/g/9000009/0123456789/?page=1">1</a>
+<a href="https://e-hentai.org/g/9000009/0123456789/?page=3">3</a>
+<a href="https://e-hentai.org/g/9000009/0123456789/?page=2">2</a>
+<a href="https://e-hentai.org/g/9000009/0123456789/?page=4&nl=9000009-0123456789-4">last</a>
+<a href="https://e-hentai.org/g/9000009/0123456789/?page=2">2 again</a>
+<a href="https://e-hentai.org/inc/exhstats.php?page=">beacon</a>
+<script>var startpage=1; var pop=0;</script>"##;
+        assert_eq!(
+            eh_pager_pages(html),
+            [2, 3, 4],
+            "sorted, deduped, page 1 dropped because it is the page in hand, and `startpage=` \
+             is not a pager link"
+        );
+        // A gallery that fits on one grid page links no other: no walk, no extra request.
+        assert!(
+            eh_pager_pages("<div id=\"gdt\"><div class=\"gdtm\"><a href=\"x\">1</a></div></div>")
+                .is_empty(),
+            "a one-page gallery costs one read"
+        );
+        // A `page=` that is part of a name rather than a query parameter is not the pager
+        // talking, whatever number sits after it.
+        assert!(
+            eh_pager_pages("<input name=\"jump_to_page=9\">").is_empty(),
+            "a form field is not a page link"
+        );
+    }
+
+    /// #140: how far one read walks, and when it has to admit the list is short. The
+    /// count the gallery states decides when the list is finished; the site's own lane
+    /// decides how far one clip is willing to go, with a cap as the ceiling.
+    #[test]
+    fn the_grid_walk_covers_the_declared_pages_and_says_when_it_stops_short() {
+        // Everything on the grid page in hand: nothing to ask for.
+        assert_eq!(eh_grid_walk(20, Some(20), &[], 25), (Vec::new(), true));
+        // 45 pages at the 20 links a grid page handed out is three grid pages.
+        assert_eq!(eh_grid_walk(20, Some(45), &[2, 3], 25), (vec![2, 3], true));
+        // No `Length:` row: the last grid page the pager links is all the page states.
+        assert_eq!(
+            eh_grid_walk(20, None, &[2, 3, 4], 25),
+            (vec![2, 3, 4], true)
+        );
+        // 4350 pages is 218 grid pages. One clip reads 25 of them — 500 links — and the
+        // sentence says which part of the gallery a person is looking at.
+        let (walk, complete) = eh_grid_walk(20, Some(4350), &[2, 218], 25);
+        assert_eq!(
+            (walk.len(), walk.first(), walk.last()),
+            (24, Some(&2u32), Some(&25u32)),
+            "the walk is 2..=cap, capped"
+        );
+        assert!(!complete, "500 links out of 4350 pages is not the gallery");
+        // The lane's room stops the walk earlier than the cap does, and that is still a
+        // short list that says it is short.
+        assert_eq!(
+            eh_grid_walk(20, Some(4350), &[2, 218], 4),
+            (vec![2, 3, 4], false),
+            "a clip that can afford four grid pages reads those four"
+        );
+        // A grid page that named no links while declaring 20 pages is not "done".
+        assert_eq!(eh_grid_walk(0, Some(20), &[2], 25), (Vec::new(), false));
+        // Nothing named and nothing declared: nothing to cover, so nothing missing.
+        assert_eq!(eh_grid_walk(0, None, &[], 25), (Vec::new(), true));
+    }
+
+    /// #140: the walk's room is paid for out of the site's own lane, so the rate in the
+    /// polite box decides how much of a huge gallery one clip is willing to wait for.
+    #[test]
+    fn the_grid_room_is_paid_for_out_of_the_sites_own_lane() {
+        assert_eq!(eh_grid_room(10_500), 6, "e-hentai's default lane");
+        assert_eq!(eh_grid_room(1_000), 25, "a faster lane gets to the cap");
+        assert_eq!(
+            eh_grid_room(0),
+            25,
+            "no lane at all means only the cap binds"
+        );
+        assert_eq!(
+            eh_grid_room(120_000),
+            1,
+            "a lane slower than the whole budget buys no extra read"
+        );
+    }
+
+    /// #140: both sentences the two fetch paths give back still name the page count where
+    /// the report's reader finds it, and the short one says which part of the gallery it
+    /// is. #60 deleted the duplicate number, so the sentence is the only carrier.
+    #[test]
+    fn both_source_sentences_name_the_count_the_report_reader_reads() {
+        let full = eh_art_note("page 1", "image/png", 6, 6, true);
+        assert!(
+            full.contains("the gallery has 6 page(s), listed under Sources"),
+            "{full}"
+        );
+        assert_eq!(named_picture_count(&full), Some(6));
+
+        let short = eh_art_note("page 1", "image/png", 500, 4350, false);
+        assert!(
+            short.contains("the first 500 of 4350 page(s) are listed under Sources"),
+            "{short}"
+        );
+        assert_eq!(
+            named_picture_count(&short),
+            Some(4350),
+            "the count a person reads is the gallery's, not the list's"
+        );
+    }
+
     /// #46/#50: `attachments.f95zone.to/…_first.jpg` answers `image/avif`.
     /// What gets stored and what goes to the thumbnailer follows the bytes.
     #[test]
@@ -4773,16 +5090,20 @@ mod tests {
         assert!(gallery.created, "the gallery must become an item");
         assert!(
             gallery.stored_image,
-            "the cover must be cut out of the gallery sheet (#46: no <img> to fetch)"
+            "the gallery's own first page must reach the vault full-size (#140: never the \
+             cover crop, which is a smaller copy of that page)"
         );
         assert!(gallery.thumb, "and it must decode into a grid tile");
         assert!(
             gallery.tags > 0,
             "the tags are on the gallery page: {gallery:?}"
         );
-        // Every page of the gallery is a candidate, none of them fetched. The count is
-        // in the sentence, which is the half that reaches a person; #60 deleted the
-        // duplicate `images_found` number rather than adding a second carrier.
+        // Every page of the gallery is a candidate, none of them fetched. The grid walk that
+        // finds them reads the gallery's own later grid pages, so a big gallery costs this
+        // rehearsal several reads of the *grid*, never of the pages themselves; a list that
+        // stopped at the cap says so in the sentence. The count is in that sentence, which is
+        // the half that reaches a person; #60 deleted the duplicate `images_found` number
+        // rather than adding a second carrier.
         assert!(
             named_picture_count(&gallery_note).is_some_and(|n| n >= 20),
             "the gallery note must name its page count, in words: {gallery_note}"
