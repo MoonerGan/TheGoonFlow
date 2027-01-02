@@ -7306,6 +7306,78 @@ Rewriting `main`'s history is a separate operator decision, recorded on #84 with
               older clips do not group, there is no backfill. Evidence: `tools/gate-g112c.log`,
               `tools/gate-g112t3.log`, the baseline and break logs, and this item.
 
+
+107. **Can the browser profile move to a folder the user picks without the app ever
+              lying about where it is?** (#101: first-run *Advanced*, Settings, the deferred move)
+
+              The shape that shipped: `browser.cfg` — a plaintext file beside `flow.cfg`, `chrome.cfg`, and
+              `mcp.json` — holds the chosen folder, a waiting move, and the reason a move failed, and nothing
+              else; a test reads the JSON keys to pin exactly that shape. `webprofile::settle` runs in `run()`
+              **before any window exists**: copy the `EBWebView` subtree, verify every file at its exact byte
+              size, write the switch, and only then delete the old copy — a leftover from a switch that landed
+              but a delete that did not keeps `pending` + `failed` and the next start sweeps it. A chosen
+              folder this start cannot write is not used **in silence**: `usable_for_start` returns the OS's
+              words and the screen prints them (#61's rule applied to the moved profile). Every window is
+              rooted at one folder — startup windows through `point_windows` over the app's own
+              `tauri.conf.json`, later windows through `open_extra_window` reading `AppState.web_data_dir` —
+              because the scrub clears the session through every window and a window browsing elsewhere is a
+              session the scrub would miss. The default run writes nothing into the config: tauri's own answer
+              (#61's folder) stands untouched. The move mechanism is **defer to the next start**, with the
+              reason measured rather than assumed: `share_mode(0x3)` — how a live webview holds its files —
+              refuses `remove_dir_all` with os error 32, `share_mode(0)` blocks the *copy* instead, and a plain
+              `File::open` blocks nothing (std asks for delete sharing), so a "complete copy" verified over a
+              live profile is worth nothing. No `SCHEMA_VERSION` bump: the answer is machine-local, next to the
+              other plaintext pointers, because the setup screen is itself a webview and exists before any vault.
+
+              | gate | exit | what the program answered |
+              | --- | --- | --- |
+              | `gate.ps1 -Tier 2 -Tag card101t -Crates goon-core,goonflow-desktop -Ui -Audit webprofile.rs,ProfileLocation.svelte -Force`, invoked through `-Command` | `0` | every row answered: `test-goon-core` **272 / 0 / 3**, `test-goonflow-desktop` **285 / 0 / 13** (+15 new — the 13 **skipped, not green**), clippy clean both crates (after two real findings fixed, not silenced), svelte `0 0`, bundle `index-Bku4z2yz.js` 185.68 kB, `command-readers` **100** (the two new commands ride `command-kinds.txt`: `get_profile_location` read, `set_profile_location` write), `core-audit` `0` with its own row answering `4 / 0` in 0.20 s — the row still printed `OVER-BUDGET(300s)` at **495 s**, all of it **test-profile build**, three consecutive tier rows each paying it; why those artifacts do not reuse is **not measured** |
+              | `gate.ps1 -Tier 3 -Tag c101t3` at `c573785`, once for this push | `0` | 19 rows, every one answered: workspace **963 s** `606 passed / 0 failed / 16 ignored` (+15 from this card; the 16 **skipped, not green**), workspace clippy **472 s**, `core-audit` **4 s warm** - the 495 s test-profile build Tier 2 had paid was already amortized inside Tier 3's workspace row, and why those artifacts do not cross tier rows is **not measured** - svelte `0 0`, bundle `index-Bku4z2yz.js` 185.68 kB unchanged, `tier-3-measured-head=c57378527da2b98d8e764d33f072e622bf5144c5` |
+              | `gate.ps1 -Tier mutate -Tag c101mut` at the same SHA | `0` | verify `17 17 0`, self-check `16 16`, run **17 fired / 17 measured / 17 in this run** in **778 s** - the standing catalogue cleared the new module without one anchor moving |
+              | `command-readers` / bare `wire-readers` | `0` / `4` | 100 commands, 0 broken; findings unchanged at **65** — none of the nine new wire keys (`path`, `defaultPath`, `isDefault`, `pending`, `failed`, `note`, `from`, `to`, `reason`) is flagged; **no field deleted to silence a finding** |
+
+              **Eleven falsifications by the worker, each with a green baseline on the same `--exact` filter,
+              all re-run on the final bytes** (`webprofile.rs ee958df6ef31a578…`): every baseline `ok. 1
+              passed`, every break `exit=101` with no `error[Exxx]`, 11/11 restores byte-exact. The promises
+              they fire on: resolve from the setting not a constant (F1), delete only after the verify (F2),
+              verify as the sole switch gate (F3), every shipped window rooted (F4), an unwriteable chosen
+              folder unused and saying why (F5), the intent file refusing a secret (F6), an unfinished move
+              keeping `pending`+`failed` (F7), the next start sweeping the leftover (F8), a relative name
+              refused on read (F9) and at the ask before the OS is touched (F11), nested folders refused both
+              directions (F10). F11's residue was measured *before* its break: `create_dir_all` on the typed
+              name answers `InvalidFilename` (os 123) and leaves nothing in the tree. The reviewing session
+              re-ran three independently — the verify-gate, the no-secret shape, and the rooted-windows wiring:
+              all three **fired**: the verify-gate bypass lands the short-copy test on `expect("the move must answer that it failed")`; the injected `token` prints `["dir","failed","pending","token"]` against the pinned triple; the unrooted windows print `left: 0, right: 1` against the window count this app ships. Baselines green on the same `--exact` filter (`1 passed; 297 filtered out`), three restores byte-exact (`ee958df6ef31a578…`). Break rows answered exit `1` through the reviewing session's powershell wrapper carrying cargo's `test result: FAILED` row - the worker's direct cargo runs answered `101` for the same failures; the number depends on the wrapper, the green-to-red transition does not
+
+              Two findings this round earned their own records: **`gate.ps1 -File` binds `-Crates a,b` as one
+              string** — cargo's own line `error: invalid character ',' in package name:
+              'goon-core,goonflow-desktop'`, exit `101`, the same trap #112's `g112b` hit from the other side —
+              which is why the green Tier 2 above is invoked through `-Command`; now **#143**, with both
+              incidents and the note that the `crates=a,b` log line cannot distinguish one fake element from
+              two real ones. And #117's `VirtualLock` line reached a new scale: one desktop `--lib` stream
+              measured **393,861,068 bytes / 4,099,899 lines**, enough that a node `spawnSync` runner with a
+              256 MB `maxBuffer` died of ENOBUFS, killed cargo, and answered `exit=null` with no `test result:`
+              row — two runs read *not measured* before it was diagnosed; the numbers are on **#117**. The
+              reviewing session's own first runner attempt died to a cousin of a known trap: `--exact` is a
+              libtest flag and belongs **after** `--` — cargo answered `unexpected argument` in 209 bytes six
+              times and all six rows said *not measured* until fixed.
+
+              | not measured | why |
+              | --- | --- |
+              | a live WebView2 really rooting at the chosen folder | no live-app run; the wiring is proven against tauri-2.12.5's own source (an absolute `data_directory` passes through unchanged) and the app's shipped window list, which is static evidence, not a running window |
+              | a real scrub against a window pointed at a moved profile | F1/F4 pin the answer path; `do_scrub` is pre-existing and untouched, and no break was planted against its `ws.iter().all(…)` line |
+              | why `core-audit` pays ~495 s of test-profile build in each tier row | the filtered log keeps only verdict rows; the invalidation mechanism is not measured |
+              | whether the nuke should erase the profile folder too | nuke never claimed it and this card changed nothing it claims — its drills pass in the 285-test green; whether it *should* reach here is an operator question |
+              | the 13 skipped desktop tests | **skipped, not green** |
+
+              ## Try it
+
+              Settings — beside *Where the app writes* — or first-run **Advanced**: the **Browser profile**
+              line names the folder this run uses. Press **Move…**, pick a folder, and it says
+              `moves to X on the next start`; restart and the session is under `X\EBWebView`, the old copy is
+              gone, the line says nothing more. **Default** walks it home the same way. Pick a folder inside
+              the current one and the ask refuses it; unplug the target drive before the next start and the
+              app runs from the default with a one-line reason, your choice intact.
 ## 4. House rules that prevent whole classes of damage
 
 These rules were missing for eleven days. `d776aea` (2026-12-21, "Records for the

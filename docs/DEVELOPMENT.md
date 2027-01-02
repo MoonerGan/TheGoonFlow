@@ -857,6 +857,8 @@ tools/
     read while locked (dressing the *locked* window is the point), so it must
     never gain anything but a display title. Renaming the exe/folder must
     keep working: everything resolves relative to `exe_dir`.
+    `browser.cfg` (#101) joins that class of sibling plaintext: the chosen browser-profile folder, a
+    waiting move, and the reason — three JSON keys a test pins, so no field can grow a secret.
 20. **A launch recipe may only use an interface the tool really has (#33).**
     Probe, don't assume: NW.js `MToolClient` builds ship `nw.dll` +
     `package.json` next to `MTool.exe` and have no `argv` handling, so passing

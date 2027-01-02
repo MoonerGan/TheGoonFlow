@@ -41,6 +41,12 @@ one line on the screen you are on — creating a vault, reconnecting one, or the
 screen — the same line in the top bar, and the folder named under
 *Settings → Where the app writes*. Nothing of yours is stored as readable art in either
 place, and **Scrub now** clears the browsing data of whichever profile the app is using.
+- **Browser profile location** (#101): that default is a default, not a lock-in. First-run **Advanced**,
+  and the same line under *Settings → Where the app writes*, name the folder the web view uses and let
+  you move it to any folder you pick. The move happens at the **next app start**, before any window
+  opens: every file copied, each checked at its exact size, and only then the old copy deleted. If the
+  folder is a drive that went away, the app starts on the default with a one-line reason and your choice
+  stands. **Scrub now** clears whichever folder that line names.
 
 ## 2. Lock, unlock, and the nuke
 
